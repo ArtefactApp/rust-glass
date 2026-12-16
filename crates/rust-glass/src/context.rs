@@ -245,6 +245,8 @@ pub(crate) struct ImageUpload {
     pub w: u32,
     pub h: u32,
     pub rgba: Vec<u8>,
+    pub mipmaps: bool,
+    pub update: bool,
 }
 
 /// The state of one window. Every widget reads and writes it.
@@ -282,6 +284,7 @@ pub struct Context {
     pub host_commands: Vec<HostCommand>,
     pub(crate) uploads: Vec<ImageUpload>,
     pub(crate) removed_images: Vec<ImageId>,
+    pub(crate) recycled_image_buffers: Vec<Vec<u8>>,
     /// Caret of the focused text field, where an input method shows its
     /// candidates. The field sets it every frame it has focus.
     pub ime_area: Option<Rect>,
@@ -370,6 +373,7 @@ impl Context {
             host_commands: Vec::new(),
             uploads: Vec::new(),
             removed_images: Vec::new(),
+            recycled_image_buffers: Vec::new(),
             ime_area: None,
             next_image: 1,
             states: HashMap::new(),
@@ -1255,8 +1259,44 @@ impl Context {
     pub fn add_image(&mut self, width: u32, height: u32, rgba: Vec<u8>) -> ImageId {
         let id = ImageId(self.next_image);
         self.next_image += 1;
-        self.uploads.push(ImageUpload { id, w: width, h: height, rgba });
+        self.uploads.push(ImageUpload { id, w: width, h: height, rgba, mipmaps: true, update: false });
         id
+    }
+
+    /// Adds a dynamic image (e.g. a video frame) without generating CPU mipmaps.
+    pub fn add_dynamic_image(&mut self, width: u32, height: u32, rgba: Vec<u8>) -> ImageId {
+        let id = ImageId(self.next_image);
+        self.next_image += 1;
+        self.uploads.push(ImageUpload { id, w: width, h: height, rgba, mipmaps: false, update: false });
+        id
+    }
+
+    /// Updates an existing image in place on the GPU (or recreates it if dimensions changed).
+    pub fn update_image(&mut self, id: ImageId, width: u32, height: u32, rgba: Vec<u8>) {
+        if id.0 == 0 {
+            return;
+        }
+        if let Some(pending) = self.uploads.iter_mut().find(|u| u.id == id) {
+            pending.w = width;
+            pending.h = height;
+            let prev = std::mem::replace(&mut pending.rgba, rgba);
+            if !pending.mipmaps || pending.update {
+                self.recycle_uploaded_buffer(prev);
+            }
+            return;
+        }
+        self.uploads.push(ImageUpload { id, w: width, h: height, rgba, mipmaps: false, update: true });
+    }
+
+    /// Takes back a recycled RGBA buffer from a completed dynamic upload or update, if available.
+    pub fn take_recycled_image_buffer(&mut self) -> Option<Vec<u8>> {
+        self.recycled_image_buffers.pop()
+    }
+
+    pub(crate) fn recycle_uploaded_buffer(&mut self, rgba: Vec<u8>) {
+        if self.recycled_image_buffers.len() < 4 && rgba.capacity() > 0 {
+            self.recycled_image_buffers.push(rgba);
+        }
     }
 
     /// Frees an image added with [`Self::add_image`]. Drawing it afterwards shows

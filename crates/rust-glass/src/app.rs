@@ -392,9 +392,22 @@ impl<A: App> Host<A> {
         let ui_ms = (ui_done - now).as_secs_f32() * 1000.0;
         self.info.ui_ms = smooth(self.info.ui_ms, ui_ms);
 
-        for u in self.ctx.uploads.drain(..) {
-            let id = live.renderer.add_image(u.w, u.h, &u.rgba);
-            debug_assert_eq!(id, u.id);
+        self.ctx.recycled_image_buffers.clear();
+        for u in std::mem::take(&mut self.ctx.uploads) {
+            if u.update {
+                live.renderer.update_image(u.id, u.w, u.h, &u.rgba);
+                self.ctx.recycle_uploaded_buffer(u.rgba);
+            } else {
+                let id = if u.mipmaps {
+                    live.renderer.add_image(u.w, u.h, &u.rgba)
+                } else {
+                    live.renderer.add_dynamic_image(u.w, u.h, &u.rgba)
+                };
+                debug_assert_eq!(id, u.id);
+                if !u.mipmaps {
+                    self.ctx.recycle_uploaded_buffer(u.rgba);
+                }
+            }
         }
         for id in self.ctx.removed_images.drain(..) {
             live.renderer.remove_image(id);

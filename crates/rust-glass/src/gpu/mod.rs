@@ -1149,8 +1149,61 @@ impl Renderer {
 
     /// Upload an RGBA8 image (not premultiplied).
     pub fn add_image(&mut self, w: u32, h: u32, rgba: &[u8]) -> ImageId {
-        assert_eq!(rgba.len(), (w * h * 4) as usize, "image data does not match its size");
-        let levels = 32 - w.max(h).max(1).leading_zeros();
+        self.add_image_with_mipmaps(w, h, rgba, true)
+    }
+
+    /// Upload a dynamic RGBA8 image without CPU mipmaps.
+    pub fn add_dynamic_image(&mut self, w: u32, h: u32, rgba: &[u8]) -> ImageId {
+        self.add_image_with_mipmaps(w, h, rgba, false)
+    }
+
+    /// Update an existing GPU image in place, recreating only if dimensions changed.
+    pub fn update_image(&mut self, id: ImageId, w: u32, h: u32, rgba: &[u8]) {
+        if id.0 == 0 {
+            return;
+        }
+        assert_eq!(rgba.len(), (w as usize) * (h as usize) * 4, "image data does not match its size");
+        let Some((tex, _)) = self.images.get(&id.0) else {
+            return;
+        };
+        let size = tex.size();
+        let mip_count = tex.mip_level_count();
+        if size.width == w && size.height == h {
+            self.write_texture(tex, 0, 0, 0, w, h, 4, rgba);
+            if mip_count > 1 {
+                let (mut lw, mut lh) = (w, h);
+                let mut level: Vec<u8> = Vec::new();
+                for m in 1..mip_count {
+                    let src: &[u8] = if m == 1 { rgba } else { &level };
+                    let (nw, nh, next) = halve(src, lw, lh);
+                    self.write_texture(tex, m, 0, 0, nw, nh, 4, &next);
+                    (lw, lh, level) = (nw, nh, next);
+                }
+            }
+        } else {
+            let entry = self.create_image_entry(w, h, rgba, mip_count > 1);
+            self.images.insert(id.0, entry);
+        }
+        self.damage.valid = false;
+    }
+
+    fn add_image_with_mipmaps(&mut self, w: u32, h: u32, rgba: &[u8], mipmaps: bool) -> ImageId {
+        let entry = self.create_image_entry(w, h, rgba, mipmaps);
+        let id = self.next_image;
+        self.next_image += 1;
+        self.images.insert(id, entry);
+        ImageId(id)
+    }
+
+    fn create_image_entry(
+        &self,
+        w: u32,
+        h: u32,
+        rgba: &[u8],
+        mipmaps: bool,
+    ) -> (wgpu::Texture, wgpu::BindGroup) {
+        assert_eq!(rgba.len(), (w as usize) * (h as usize) * 4, "image data does not match its size");
+        let levels = if mipmaps { 32 - w.max(h).max(1).leading_zeros() } else { 1 };
         let t = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("image"),
             size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
@@ -1163,13 +1216,15 @@ impl Renderer {
         });
         self.write_texture(&t, 0, 0, 0, w, h, 4, rgba);
         // Smaller versions, so scaled down images stay smooth.
-        let (mut lw, mut lh) = (w, h);
-        let mut level: Vec<u8> = Vec::new();
-        for m in 1..levels {
-            let src: &[u8] = if m == 1 { rgba } else { &level };
-            let (nw, nh, next) = halve(src, lw, lh);
-            self.write_texture(&t, m, 0, 0, nw, nh, 4, &next);
-            (lw, lh, level) = (nw, nh, next);
+        if levels > 1 {
+            let (mut lw, mut lh) = (w, h);
+            let mut level: Vec<u8> = Vec::new();
+            for m in 1..levels {
+                let src: &[u8] = if m == 1 { rgba } else { &level };
+                let (nw, nh, next) = halve(src, lw, lh);
+                self.write_texture(&t, m, 0, 0, nw, nh, 4, &next);
+                (lw, lh, level) = (nw, nh, next);
+            }
         }
         let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("image"),
@@ -1179,10 +1234,7 @@ impl Renderer {
                 resource: wgpu::BindingResource::TextureView(&t.create_view(&Default::default())),
             }],
         });
-        let id = self.next_image;
-        self.next_image += 1;
-        self.images.insert(id, (t, group));
-        ImageId(id)
+        (t, group)
     }
 
     pub fn remove_image(&mut self, id: ImageId) {

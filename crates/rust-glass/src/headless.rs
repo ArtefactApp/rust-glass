@@ -80,8 +80,17 @@ impl Headless {
         let t0 = std::time::Instant::now();
         run_ui(&mut self.ctx, app, &self.info, size, self.ppp, self.time, events);
         self.info.ui_ms = t0.elapsed().as_secs_f32() * 1000.0;
-        for u in self.ctx.uploads.drain(..) {
-            self.renderer.add_image(u.w, u.h, &u.rgba);
+        self.ctx.recycled_image_buffers.clear();
+        for u in std::mem::take(&mut self.ctx.uploads) {
+            if u.update {
+                self.renderer.update_image(u.id, u.w, u.h, &u.rgba);
+                self.ctx.recycle_uploaded_buffer(u.rgba);
+            } else if u.mipmaps {
+                self.renderer.add_image(u.w, u.h, &u.rgba);
+            } else {
+                self.renderer.add_dynamic_image(u.w, u.h, &u.rgba);
+                self.ctx.recycle_uploaded_buffer(u.rgba);
+            }
         }
         self.renderer.upload_atlas(&mut self.ctx.text);
         for id in self.ctx.removed_images.drain(..) {

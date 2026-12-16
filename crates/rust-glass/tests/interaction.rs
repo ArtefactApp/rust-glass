@@ -800,3 +800,25 @@ fn state_outlives_many_frames_of_a_busy_window() {
     rig.frame(&[], &mut |ctx: &mut Context| kept.set(ctx.try_get::<u32>(id)));
     assert_eq!(kept.get(), Some(42));
 }
+
+#[test]
+fn dynamic_image_update_coalesces_and_recycles_buffers() {
+    let mut rig = Rig::new();
+    let img_id = Cell::new(None);
+    let recycled_in_frame = Cell::new(false);
+    rig.frame(&[], &mut |ctx: &mut Context| {
+        let id = ctx.add_dynamic_image(2, 2, vec![1u8; 16]);
+        img_id.set(Some(id));
+        ctx.update_image(id, 2, 2, vec![2u8; 16]);
+        ctx.update_image(id, 2, 2, vec![3u8; 16]);
+        recycled_in_frame.set(ctx.take_recycled_image_buffer().is_some());
+    });
+    assert!(recycled_in_frame.get());
+    let id = img_id.get().unwrap();
+    let took_after = Cell::new(false);
+    rig.frame(&[], &mut |ctx: &mut Context| {
+        took_after.set(ctx.take_recycled_image_buffer().is_some());
+        ctx.update_image(id, 4, 4, vec![4u8; 64]);
+    });
+    assert!(took_after.get());
+}
