@@ -48,6 +48,7 @@ pub mod headless;
 pub mod icon;
 pub mod input;
 pub mod material;
+pub mod motion;
 pub mod paint;
 pub mod text;
 pub mod theme;
@@ -68,6 +69,7 @@ pub use context::{Context, Id, Order, Response, Sense, Waker};
 pub use geometry::{Rect, Vec2, rect, vec2};
 pub use icon::Icon;
 pub use material::{Corner, Glass, GlassShape, Material};
+pub use motion::{Curve, MotionStyle};
 pub use paint::{ImageId, Painter};
 pub use theme::{Surface, Theme};
 pub use ui::{Ui, Widget};
@@ -77,6 +79,7 @@ pub use winit;
 /// Everything an app usually needs: `use rust_glass::prelude::*;`
 pub mod prelude {
     pub use crate::animation::{Spring, Tuning};
+    pub use crate::motion::{Curve, MotionStyle};
     pub use crate::text::{TextAlign, TextStyle, Weight};
     pub use crate::ui::Align;
     pub use crate::widgets::button::{Button, ButtonGroup, ButtonKind, ButtonSize, SplitButton};

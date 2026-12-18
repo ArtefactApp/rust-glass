@@ -810,6 +810,11 @@ impl Context {
         s
     }
 
+    /// The motion style in effect, see [`Theme::motion_style`].
+    pub fn motion(&self) -> crate::motion::MotionStyle {
+        self.theme.motion_style()
+    }
+
     /// Returns `tuning` as it should be used: unchanged, or short and without
     /// overshoot when [`Theme::reduce_motion`] is on.
     pub fn tuning(&self, tuning: Tuning) -> Tuning {

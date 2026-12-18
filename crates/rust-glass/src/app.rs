@@ -399,7 +399,14 @@ impl<A: App> Host<A> {
             Live { window, gpu, surface: None, format, renderer, cursor: Cursor::Default, access, ime: None };
         live.attach(surface, o.vsync)?;
         #[cfg(target_os = "android")]
-        crate::android::request_insets(&self.android);
+        {
+            crate::android::request_insets(&self.android);
+            // Removed animations make the motion calm until the user picks a
+            // style of their own.
+            if crate::android::animations_off(&self.android) {
+                self.ctx.theme.reduce_motion = true;
+            }
+        }
         Ok(live)
     }
 

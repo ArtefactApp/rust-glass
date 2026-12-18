@@ -157,6 +157,11 @@ pub(crate) fn set_dark(app: &AndroidApp, dark: bool) {
     call_activity(app, "glassDarkTheme", Some(if dark { "1" } else { "0" }));
 }
 
+/// The system's "remove animations" setting is on.
+pub(crate) fn animations_off(app: &AndroidApp) -> bool {
+    call_activity(app, "glassAnimationsOff", None).as_deref() == Some("1")
+}
+
 /// Moves the app to the background, as Back does on an app's first screen.
 pub(crate) fn move_to_back(app: &AndroidApp) {
     call_activity(app, "glassMoveToBack", None);

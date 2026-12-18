@@ -2,6 +2,7 @@
 
 use crate::color::Color;
 use crate::material::Material;
+use crate::motion::{Curve, MotionStyle};
 
 /// Appearance and accessibility settings. Change them through
 /// [`Context::theme`](crate::Context::theme) at any time.
@@ -25,6 +26,17 @@ pub struct Theme {
     pub reduce_motion: bool,
     /// Strengthens outlines and edges.
     pub increase_contrast: bool,
+    /// The user's motion style, or `None` until they choose one: then
+    /// [`MotionStyle::BOUNCY`], or [`MotionStyle::CALM`] while
+    /// [`Self::reduce_motion`] is on (the system asks to remove animations).
+    /// See [`Self::motion_style`].
+    pub motion: Option<MotionStyle>,
+    /// Multiplies the duration of every tween of flat surfaces, from 0.3 to 3.
+    pub motion_duration: f32,
+    /// The curve of screen transitions.
+    pub motion_curve: Curve,
+    /// Plays haptic feedback. See [`Context::haptic`](crate::Context::haptic).
+    pub haptics: bool,
 
     /// Material of controls and bars.
     pub regular: Material,
@@ -61,6 +73,10 @@ impl Default for Theme {
             reduce_transparency: false,
             reduce_motion: false,
             increase_contrast: false,
+            motion: None,
+            motion_duration: 1.0,
+            motion_curve: Curve::DRAWER,
+            haptics: true,
             regular: Material::REGULAR,
             clear: Material::CLEAR,
             thick: Material::THICK,
@@ -79,6 +95,16 @@ impl Default for Theme {
 impl Theme {
     /// The default of [`Theme::glass_tint`], between clear and tinted.
     pub const DEFAULT_GLASS_TINT: f32 = 0.35;
+
+    /// The motion style in effect: the user's choice, else Bouncy, or Calm
+    /// while the system asks to remove animations.
+    pub fn motion_style(&self) -> MotionStyle {
+        match self.motion {
+            Some(m) => m,
+            None if self.reduce_motion => MotionStyle::CALM,
+            None => MotionStyle::BOUNCY,
+        }
+    }
 
     /// How far the tint setting is past the default, from 0 to 1.
     pub(crate) fn tint_above_default(&self) -> f32 {

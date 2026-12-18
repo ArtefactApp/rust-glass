@@ -444,6 +444,13 @@ public class GlassActivity extends GameActivity {
         }
     }
 
+    /** "1" when the system's "remove animations" is on. Called by the library. */
+    public String glassAnimationsOff() {
+        float scale = android.provider.Settings.Global.getFloat(
+                getContentResolver(), android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1.0f);
+        return scale == 0.0f ? "1" : "0";
+    }
+
     /** Moves the app to the background. Called by the library on Back. */
     public String glassMoveToBack() {
         runOnUiThread(() -> moveTaskToBack(true));
