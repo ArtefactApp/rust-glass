@@ -59,6 +59,17 @@ public class GlassActivity extends GameActivity {
             ((PerformanceHintManager.Session) session).reportActualWorkDuration(durationNanos);
         }
 
+        /** With the GPU's share, so the system raises the GPU clock too. API 35. */
+        static void reportWithGpu(Object session, long cpuNanos, long gpuNanos) {
+            android.os.WorkDuration w = new android.os.WorkDuration();
+            long total = cpuNanos + gpuNanos;
+            w.setWorkPeriodStartTimestampNanos(System.nanoTime() - total);
+            w.setActualTotalDurationNanos(total);
+            w.setActualCpuDurationNanos(cpuNanos);
+            w.setActualGpuDurationNanos(gpuNanos);
+            ((PerformanceHintManager.Session) session).reportActualWorkDuration(w);
+        }
+
         static void close(Object session) {
             ((PerformanceHintManager.Session) session).close();
         }
@@ -144,14 +155,21 @@ public class GlassActivity extends GameActivity {
         }
     }
 
-    /** Reports CPU time used to draw one frame. Called on the render thread. */
-    public void glassReportFrameWork(long durationNanos) {
+    /**
+     * Reports the CPU and GPU time used to draw one frame, the GPU's 0 when it
+     * is not known. Called on the render thread.
+     */
+    public void glassReportFrameWork(long cpuNanos, long gpuNanos) {
         Object session = performanceHintSession;
         if (session == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
             return;
         }
         try {
-            PerformanceHints.report(session, Math.max(1L, durationNanos));
+            if (gpuNanos > 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                PerformanceHints.reportWithGpu(session, Math.max(1L, cpuNanos), gpuNanos);
+            } else {
+                PerformanceHints.report(session, Math.max(1L, cpuNanos));
+            }
         } catch (Exception | LinkageError e) {
             Log.w(TAG, "cannot report frame work", e);
             performanceHintSession = null;

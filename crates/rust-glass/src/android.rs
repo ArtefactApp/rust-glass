@@ -156,8 +156,9 @@ pub(crate) fn start_performance_hint(app: &AndroidApp) -> bool {
     call_activity(app, "glassStartPerformanceHint", None).as_deref() == Some("1")
 }
 
-/// Reports the CPU work used to draw a frame to the activity's hint session.
-pub(crate) fn report_frame_work(app: &AndroidApp, duration_nanos: i64) {
+/// Reports the CPU and GPU work of a frame to the activity's hint session.
+/// The GPU's is 0 when it is not measured.
+pub(crate) fn report_frame_work(app: &AndroidApp, cpu_nanos: i64, gpu_nanos: i64) {
     use jni::objects::JObject;
     use jni::strings::JNIString;
     use jni::{JValue, JavaVM};
@@ -171,7 +172,12 @@ pub(crate) fn report_frame_work(app: &AndroidApp, duration_nanos: i64) {
         // SAFETY: a global reference held by android-activity.
         let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr().cast()) };
         let method = JNIString::from("glassReportFrameWork");
-        env.call_method(&activity, &method, jni::jni_sig!("(J)V"), &[JValue::Long(duration_nanos)])?;
+        env.call_method(
+            &activity,
+            &method,
+            jni::jni_sig!("(JJ)V"),
+            &[JValue::Long(cpu_nanos), JValue::Long(gpu_nanos)],
+        )?;
         Ok(())
     });
     if let Err(e) = result

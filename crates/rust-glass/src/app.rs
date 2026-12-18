@@ -549,8 +549,12 @@ impl<A: App> Host<A> {
         self.info.encode_ms = smooth(self.info.encode_ms, encode_ms);
         #[cfg(target_os = "android")]
         if self.performance_hint {
-            let work_nanos = ((ui_ms + encode_ms).max(0.0) * 1_000_000.0) as i64;
-            crate::android::report_frame_work(&self.android, work_nanos);
+            // The GPU's time comes a frame or two late; close enough for the
+            // system to raise its clock while an animation runs.
+            let cpu = ((ui_ms + encode_ms).max(0.0) * 1_000_000.0) as i64;
+            let gpu =
+                live.renderer.frame_stats.gpu_ms_last.map_or(0, |ms| (ms.max(0.0) * 1_000_000.0) as i64);
+            crate::android::report_frame_work(&self.android, cpu, gpu);
         }
         self.info.gpu = live.renderer.frame_stats;
         let last = FrameTimes { ui_ms, encode_ms, gpu_ms: self.info.gpu.gpu_ms_last, interval_ms: interval };
