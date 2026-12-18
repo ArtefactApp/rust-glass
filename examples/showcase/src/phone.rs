@@ -170,7 +170,6 @@ fn card(ui: &mut Ui, i: usize) -> bool {
     let about =
         ui.layout_text(ABOUT[i], &TextStyle::new(ui.ctx.theme.body_size - 2.0).wrap(rect.width() - 28.0));
     let mut p = ui.painter();
-    p.shadow(rect.translate(vec2(0.0, 3.0)), 22.0, 14.0, Color::black(0.10));
     p.fill(rect, 22.0, fill);
     let badge = Rect::from_min_size(rect.min + vec2(14.0, 14.0), vec2(36.0, 36.0));
     p.fill(badge, Corner::Capsule, accent.alpha(0.16));
