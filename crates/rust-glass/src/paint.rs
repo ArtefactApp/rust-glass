@@ -590,7 +590,8 @@ impl Painter<'_> {
         // The light of a press covers small controls and stays a spot on
         // large ones.
         let (glow_at, glow) = g.glow.unwrap_or((c, 0.0));
-        let glow_radius = (bounds.width().max(bounds.height()) * 0.5).clamp(22.0, 70.0);
+        let glow_radius =
+            g.glow_radius.unwrap_or_else(|| (bounds.width().max(bounds.height()) * 0.5).clamp(22.0, 70.0));
         let inst = GlassInst {
             bounds: self.px(bounds.expand(grow + g.fuse * 0.3)),
             clip: self.px(self.clip),

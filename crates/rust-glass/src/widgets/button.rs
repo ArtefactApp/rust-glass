@@ -47,6 +47,7 @@ pub enum ButtonSize {
 ///     // Share.
 /// }
 /// # }
+
 /// ```
 #[derive(Clone, Debug)]
 pub struct Button<'a> {
@@ -59,6 +60,8 @@ pub struct Button<'a> {
     width: Option<f32>,
     selected: bool,
     id: Option<Id>,
+    long_press: bool,
+    beat: bool,
 }
 
 impl<'a> Button<'a> {
@@ -74,6 +77,8 @@ impl<'a> Button<'a> {
             width: None,
             selected: false,
             id: None,
+            long_press: false,
+            beat: false,
         }
     }
     /// Round button with only an icon.
@@ -129,6 +134,21 @@ impl<'a> Button<'a> {
         self.min_width = width;
         self
     }
+    /// Lets a finger that rests on the button bloom it. When the bloom has
+    /// grown past half, letting go reports
+    /// [`Response::long_pressed`](crate::Response::long_pressed) instead of
+    /// a click.
+    pub fn long_press(mut self) -> Self {
+        self.long_press = true;
+        self
+    }
+    /// Reports the click one beat (300 ms) after the tap, so the press and
+    /// its spring back are seen before the screen leaves. For Back. A
+    /// second tap within the beat does nothing.
+    pub fn back_beat(mut self) -> Self {
+        self.beat = true;
+        self
+    }
     /// Makes the button exactly `width` points wide.
     pub fn width(mut self, width: f32) -> Self {
         self.width = Some(width);
@@ -170,9 +190,35 @@ impl Widget for Button<'_> {
             Some(id) => id,
             None => ui.next_id(),
         };
-        let r = ui.interact(id, rect, Sense::Click);
+        let mut r = ui.interact(id, rect, Sense::Click);
+        let strength = if ui.enabled { 1.0 } else { 0.0 };
+        let gel = PressEffect::update_with(ui.ctx, &r, strength, self.long_press);
+        // A tap only while the bloom stayed under half; past it the release
+        // is the long press.
+        if self.long_press && r.clicked && gel.bloomed {
+            r.clicked = false;
+            r.long_pressed = true;
+        }
         if r.clicked && self.kind != ButtonKind::Plain {
             ui.ctx.haptic(crate::haptics::Feel::Tap);
+        }
+        if self.beat {
+            let key = id.with("beat");
+            let mut at: Option<f64> = ui.ctx.get(key);
+            if r.clicked && at.is_none() {
+                at = Some(ui.ctx.time);
+            }
+            r.clicked = false;
+            if let Some(t) = at {
+                let left = BEAT - (ui.ctx.time - t);
+                if left <= 0.0 {
+                    r.clicked = true;
+                    at = None;
+                } else {
+                    ui.ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+                }
+            }
+            ui.ctx.set(key, at);
         }
         if let Some(n) = ui.access(id, Role::Button, rect) {
             n.label(if self.label.is_empty() { self.icon.map_or("", Icon::name) } else { self.label });
@@ -187,8 +233,6 @@ impl Widget for Button<'_> {
             ui.ctx.cursor = Cursor::Pointer;
         }
 
-        let strength = if ui.enabled { 1.0 } else { 0.0 };
-        let gel = PressEffect::update(ui.ctx, &r, strength);
         let on_glass = ui.surface.is_glass();
         let accent = ui.ctx.theme.accent;
         let fill = match self.kind {
@@ -256,6 +300,10 @@ pub fn tinted(mut m: Material, c: Color) -> Material {
     m.shadow_tint = 0.7;
     m
 }
+
+/// How long a Back-style button waits before it reports the click, in
+/// seconds. See [`Button::back_beat`].
+pub const BEAT: f64 = 0.300;
 
 /// A row of icon buttons on one piece of glass.
 pub struct ButtonGroup<'a> {

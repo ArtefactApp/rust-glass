@@ -433,6 +433,8 @@ pub struct Glass {
     /// touches, in points, and how strong the light is, from 0 to 1. Set by
     /// [`PressEffect::apply`](crate::widgets::press::PressEffect::apply).
     pub glow: Option<(Vec2, f32)>,
+    /// Radius of [`Self::glow`] in points; `None` sizes it to the glass.
+    pub glow_radius: Option<f32>,
     /// Measure the backdrop for this slot.
     pub(crate) stat_key: Option<u64>,
 }
@@ -454,6 +456,7 @@ impl Glass {
             brightness: 0.0,
             light_bend: 0.0,
             glow: None,
+            glow_radius: None,
             stat_key: None,
         }
     }

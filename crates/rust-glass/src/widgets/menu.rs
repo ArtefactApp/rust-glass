@@ -160,6 +160,8 @@ impl<'a> MenuButton<'a> {
         }
         if r.clicked && !ui.ctx.popup_open(r.id) {
             ui.ctx.set_popup(r.id, true);
+            // The menu covers it: no ringing under it.
+            PressEffect::settle(ui.ctx, r.id);
         }
         let open = ui.ctx.popup_open(r.id);
         let role = if self.chevron { Role::ComboBox } else { Role::Button };

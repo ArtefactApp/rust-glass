@@ -401,14 +401,14 @@ fn shade(g: Glass, p: vec2f) -> vec4f {
         let rim_a = clamp(g.rim * (key * profile + dir * halo), 0.0, 1.0) * op;
         c = mix(c, rim_rgb, rim_a);
 
-        c = mix(c, vec3f(1.0), g.brightness * op);
-
-        // Press light: spreads from the touch through the body and catches
-        // the rim nearby.
+        // Press feedback: an even white wash, and a light under the finger
+        // that fades to nothing at its radius. Both add light.
+        c = c + vec3f(g.brightness * op);
         if (g.glow > 0.001) {
-            let q = (p - g.glow_pos) / max(g.glow_radius, 1.0);
-            let w = g.glow * exp(-dot(q, q) * 1.6);
-            c = mix(c, vec3f(1.0), clamp(w * mix(0.42, 0.30, g.tint.z) + w * profile * 0.6, 0.0, 1.0) * op);
+            let d = length(p - g.glow_pos);
+            let r = max(g.glow_radius, 1.0);
+            let w = g.glow * smoothstep(r, r * 0.5, d);
+            c = c + vec3f(w * op);
         }
 
         let fade = smoothstep(0.0, 0.25, op);

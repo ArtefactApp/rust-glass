@@ -113,6 +113,10 @@ pub struct Response {
     /// The widget was clicked, with the pointer, the keyboard or a screen
     /// reader.
     pub clicked: bool,
+    /// A long press on the widget ended this frame. Only widgets that bloom
+    /// on a long press report it, such as
+    /// [`Button::long_press`](crate::widgets::button::Button::long_press).
+    pub long_pressed: bool,
     /// The press this frame is the second of a double click.
     pub double_clicked: bool,
     /// The secondary button was pressed over the widget.
@@ -138,6 +142,7 @@ impl Response {
             pressed: false,
             released: false,
             clicked: false,
+            long_pressed: false,
             double_clicked: false,
             secondary_clicked: false,
             focused: false,
@@ -939,6 +944,7 @@ impl Context {
             pressed: held && self.input.pressed,
             released: held && self.input.released,
             clicked: pointer_click || key_click,
+            long_pressed: false,
             double_clicked: held && self.input.pressed && self.input.double_clicked,
             secondary_clicked: hovered && self.input.secondary_clicked,
             focused,

@@ -106,7 +106,8 @@ fn page_screen(app: &mut Showcase, ctx: &mut Context, info: &FrameInfo, page: Pa
     let bar = Rect { min: safe.min + vec2(12.0, 6.0), max: vec2(safe.max.x - 12.0, safe.min.y + BAR - 4.0) };
     region(ctx, "phone bar", bar, |ui| {
         ui.horizontal(|ui| {
-            if ui.add(Button::new("").icon(Icon::ChevronLeft)).clicked() {
+            // The press is seen before the page leaves.
+            if ui.add(Button::new("").icon(Icon::ChevronLeft).back_beat()).clicked() {
                 app.nav.open = None;
                 ui.ctx.request_repaint();
             }
@@ -164,8 +165,9 @@ fn card(ui: &mut Ui, i: usize) -> bool {
     if r.hovered() {
         ui.ctx.cursor = rust_glass::context::Cursor::Pointer;
     }
-    let press = ui.ctx.animate_bool(r.id.with("press"), r.held, Tuning::SNAP);
-    let rect = r.rect.scale_from_center(1.0 - 0.035 * press, 1.0 - 0.035 * press);
+    // A flat card sinks a little under the finger.
+    let sink = rust_glass::widgets::press::flat_press(ui.ctx, &r);
+    let rect = r.rect.scale_from_center(sink, sink);
     let dark = ui.ctx.theme.dark;
     let fill = ui.ctx.theme.background_color().alpha(if dark { 0.78 } else { 0.86 });
     let accent = ui.ctx.theme.accent;
