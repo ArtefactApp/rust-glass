@@ -928,6 +928,13 @@ impl Context {
         }
     }
 
+    /// Sets the insets of the safe area: left, top, right and bottom in
+    /// points, then the height of the soft keyboard. The window host sets
+    /// them; tests and renders of a phone layout set them by hand.
+    pub fn set_insets(&mut self, insets: [f32; 5]) {
+        self.insets = insets;
+    }
+
     /// Lets `id` take keyboard focus with Tab. Call it every frame the widget is
     /// visible.
     pub fn focusable(&mut self, id: Id) {

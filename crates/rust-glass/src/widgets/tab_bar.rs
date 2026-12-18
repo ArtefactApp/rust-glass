@@ -17,12 +17,20 @@ use crate::widgets::thumb::{ThumbFlex, drag_target, load_thumb, store_thumb, thu
 pub struct TabBar<'a> {
     selected: &'a mut usize,
     tabs: &'a [(Icon, &'a str)],
+    max_width: Option<f32>,
 }
 
 impl<'a> TabBar<'a> {
     /// Creates a tab bar with an icon and a label per tab.
     pub fn new(selected: &'a mut usize, tabs: &'a [(Icon, &'a str)]) -> Self {
-        Self { selected, tabs }
+        Self { selected, tabs, max_width: None }
+    }
+
+    /// Keeps the bar at most `width` points wide, as on a phone: the tabs
+    /// move closer together, and the selection narrows only if it must.
+    pub fn max_width(mut self, width: f32) -> Self {
+        self.max_width = Some(width);
+        self
     }
 
     /// Shows the bar centered on `center`, above the content. Returns `true`
@@ -31,10 +39,22 @@ impl<'a> TabBar<'a> {
         let n = self.tabs.len().max(1);
         // Neighbouring selections overlap a little, as the pill is wider than
         // the distance between tabs.
-        let pitch = 77.0;
-        let pill = vec2(86.0, 54.0);
+        let mut pitch = 77.0;
+        let mut pill = vec2(86.0, 54.0);
         let pad = 4.0;
-        let blob = vec2(112.0, 77.0);
+        let mut blob = vec2(112.0, 77.0);
+        let wide = pitch * (n - 1) as f32 + pill.x + pad * 2.0;
+        if let Some(max) = self.max_width
+            && max < wide
+            && n > 1
+        {
+            // Closer tabs first; the pill keeps a little more than a pitch.
+            pitch = ((max - pill.x - pad * 2.0) / (n - 1) as f32).max(44.0);
+            if pitch * (n - 1) as f32 + pill.x + pad * 2.0 > max {
+                pill.x = (max - pad * 2.0 - pitch * (n - 1) as f32).max(pitch);
+            }
+            blob.x = pill.x + 26.0;
+        }
         let size = vec2(pitch * (n - 1) as f32, 0.0) + pill + Vec2::splat(pad * 2.0);
         let bar = Rect::from_center_size(center, size).snap(ctx.pixels_per_point);
         let center = bar.center();
