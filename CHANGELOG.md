@@ -4,6 +4,19 @@ All notable changes are listed here. Format: Keep a Changelog.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-18
+
+### Changed
+- The color picker opens again; calmer sheets on touch; slower lens trips
+- build.sh builds for the x86_64 emulator too; a test of quick taps in nested scroll areas
+- Showcase: a Motion & Haptics page; tinted menu buttons, long-press context menus
+- The morph menu: rust-glass's menu with Artefact's motion
+- Button: no blank line inside its documentation
+- Drag physics: a damped follower, squash and stretch, a lens that ticks
+- The glass press: swell, lean, jelly wobble, light, long press bloom
+- Haptics: twelve feels, played as touch feedback on Android
+- Motion settings: MotionStyle presets and the named springs and tweens
+
 ## [0.4.0] - 2026-11-28
 
 ### Added
@@ -158,7 +171,8 @@ First public release.
 - Menus stay attached to a button that scrolls or moves.
 - Springs no longer jump the last fraction of a point when they settle.
 
-[Unreleased]: https://github.com/MasterKPG/rust-glass/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/MasterKPG/rust-glass/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/MasterKPG/rust-glass/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/MasterKPG/rust-glass/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/MasterKPG/rust-glass/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/MasterKPG/rust-glass/compare/v0.1.1...v0.2.0
