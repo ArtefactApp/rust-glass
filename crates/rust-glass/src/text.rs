@@ -256,6 +256,10 @@ impl TextEngine {
     /// Loads the system fonts and picks the interface font of the platform.
     pub fn new() -> Self {
         let mut db = fontdb::Database::new();
+        // fontdb knows no font folders on Android.
+        #[cfg(target_os = "android")]
+        crate::android::load_fonts(&mut db);
+        #[cfg(not(target_os = "android"))]
         db.load_system_fonts();
         let has =
             |db: &fontdb::Database, name: &str| db.faces().any(|f| f.families.iter().any(|x| x.0 == name));
@@ -265,6 +269,8 @@ impl TextEngine {
         let sans = pick(
             &db,
             &[
+                #[cfg(target_os = "android")]
+                "Roboto",
                 "SF Pro Text",
                 ".SF NS",
                 "Inter",
@@ -279,7 +285,16 @@ impl TextEngine {
         .unwrap_or_else(|| "sans-serif".into());
         let mono = pick(
             &db,
-            &["SF Mono", "Cascadia Mono", "Consolas", "JetBrains Mono", "Menlo", "DejaVu Sans Mono"],
+            &[
+                "SF Mono",
+                "Cascadia Mono",
+                "Consolas",
+                "JetBrains Mono",
+                "Menlo",
+                "DejaVu Sans Mono",
+                "Roboto Mono",
+                "Droid Sans Mono",
+            ],
         )
         .unwrap_or_else(|| "monospace".into());
         let mut fonts = FontSystem::new_with_locale_and_db("en-US".into(), db);

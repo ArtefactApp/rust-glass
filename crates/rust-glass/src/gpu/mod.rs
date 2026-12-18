@@ -48,9 +48,20 @@ pub struct Gpu {
 }
 
 impl Gpu {
+    /// Backends tried first. Android prefers Vulkan; see [`Self::FALLBACK`].
+    pub const BACKENDS: wgpu::Backends =
+        if cfg!(target_os = "android") { wgpu::Backends::VULKAN } else { wgpu::Backends::PRIMARY };
+    /// Backends tried when none of [`Self::BACKENDS`] has an adapter.
+    pub const FALLBACK: wgpu::Backends =
+        if cfg!(target_os = "android") { wgpu::Backends::GL } else { wgpu::Backends::empty() };
+
     pub fn instance() -> wgpu::Instance {
+        Self::instance_with(Self::BACKENDS)
+    }
+
+    pub fn instance_with(backends: wgpu::Backends) -> wgpu::Instance {
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-        desc.backends = wgpu::Backends::PRIMARY;
+        desc.backends = backends;
         if cfg!(not(debug_assertions)) {
             desc.flags = wgpu::InstanceFlags::empty();
         }

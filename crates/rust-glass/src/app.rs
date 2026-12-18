@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
-use winit::dpi::{LogicalPosition, LogicalSize, PhysicalSize};
+use winit::dpi::{LogicalSize, PhysicalSize};
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key as WKey, NamedKey};
@@ -143,6 +143,11 @@ pub struct Options {
     /// Title bar background for the light and the dark theme. Windows 11
     /// only; elsewhere the system draws the title bar.
     pub title_bar_colors: Option<[Color; 2]>,
+    /// Phones and tablets: where the safe area of the screen has fewer points
+    /// than this, the interface is drawn smaller until this much fits, so a
+    /// layout made for a desktop window still fits. Ignored on desktop, where
+    /// [`Self::min_size`] limits the window instead.
+    pub min_points: Option<(f32, f32)>,
 }
 
 impl Default for Options {
@@ -157,6 +162,7 @@ impl Default for Options {
             icon: None,
             title_bar_follows_theme: true,
             title_bar_colors: None,
+            min_points: None,
         }
     }
 }
@@ -222,8 +228,10 @@ pub(crate) fn run_ui(
 struct Live {
     window: Arc<Window>,
     gpu: Gpu,
-    surface: wgpu::Surface<'static>,
-    config: wgpu::SurfaceConfiguration,
+    /// The surface and its configuration. `None` while the app is in the
+    /// background: Android takes the surface of the window away then.
+    surface: Option<(wgpu::Surface<'static>, wgpu::SurfaceConfiguration)>,
+    format: wgpu::TextureFormat,
     renderer: Renderer,
     cursor: Cursor,
     access: accesskit_winit::Adapter,
@@ -241,7 +249,16 @@ struct Host<A: App> {
     start: Instant,
     last: Instant,
     info: FrameInfo,
+    #[cfg(not(target_os = "android"))]
     clipboard: Option<arboard::Clipboard>,
+    #[cfg(target_os = "android")]
+    android: android_activity::AndroidApp,
+    #[cfg(target_os = "android")]
+    keyboard: crate::android::Keyboard,
+    /// The finger that moves the pointer, of those on the screen.
+    finger: Option<u64>,
+    /// Pointer events come from a touch screen.
+    touch: bool,
     redraw: bool,
     was_animating: bool,
     error: Option<String>,
@@ -257,9 +274,42 @@ struct Host<A: App> {
 /// # Errors
 ///
 /// Returns an error when the window or the GPU cannot be set up.
+#[cfg(not(target_os = "android"))]
 pub fn run(options: Options, app: impl App + 'static) -> Result<(), String> {
-    let start = Instant::now();
     let el = EventLoop::<HostEvent>::with_user_event().build().map_err(|e| e.to_string())?;
+    run_on(el, options, app)
+}
+
+/// Runs `app` in the activity of `android` until the activity ends. Call it
+/// from `android_main`. The activity must extend `dev.rustglass.GlassActivity`.
+///
+/// # Errors
+///
+/// Returns an error when the GPU cannot be set up.
+#[cfg(target_os = "android")]
+pub fn run(
+    android: android_activity::AndroidApp,
+    options: Options,
+    app: impl App + 'static,
+) -> Result<(), String> {
+    use winit::platform::android::EventLoopBuilderExtAndroid;
+    android_logger::init_once(
+        android_logger::Config::default().with_max_level(log::LevelFilter::Info).with_tag("rust-glass"),
+    );
+    let el = EventLoop::<HostEvent>::with_user_event()
+        .with_android_app(android.clone())
+        .build()
+        .map_err(|e| e.to_string())?;
+    run_on(el, options, app, android)
+}
+
+fn run_on(
+    el: EventLoop<HostEvent>,
+    options: Options,
+    app: impl App + 'static,
+    #[cfg(target_os = "android")] android: android_activity::AndroidApp,
+) -> Result<(), String> {
+    let start = Instant::now();
     let mut host = Host {
         app,
         ctx: Context::new(),
@@ -270,7 +320,14 @@ pub fn run(options: Options, app: impl App + 'static) -> Result<(), String> {
         start,
         last: Instant::now(),
         info: FrameInfo::default(),
+        #[cfg(not(target_os = "android"))]
         clipboard: None,
+        #[cfg(target_os = "android")]
+        android,
+        #[cfg(target_os = "android")]
+        keyboard: Default::default(),
+        finger: None,
+        touch: false,
         redraw: true,
         was_animating: false,
         error: None,
@@ -307,46 +364,68 @@ impl<A: App> Host<A> {
         };
         let window = Arc::new(el.create_window(attrs).map_err(|e| e.to_string())?);
         let proxy = self.proxy.clone();
-        self.ctx.set_waker(Waker(Arc::new(move || {
+        let waker = Waker(Arc::new(move || {
             let _ = proxy.send_event(HostEvent::Wake);
-        })));
+        }));
+        #[cfg(target_os = "android")]
+        crate::android::set_waker(waker.clone());
+        self.ctx.set_waker(waker);
         // Must exist before the window is shown.
         let access = accesskit_winit::Adapter::with_event_loop_proxy(el, &window, self.proxy.clone());
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         fit_on_screen(&window);
-        let instance = Gpu::instance();
-        let surface = instance.create_surface(window.clone()).map_err(|e| e.to_string())?;
-        let gpu = Gpu::new(instance, Some(&surface), o.low_power)?;
+        let (gpu, surface) = open_gpu(&window, o.low_power)?;
         let caps = surface.get_capabilities(&gpu.adapter);
         let format = caps
             .formats
             .iter()
             .copied()
             .find(|f| matches!(f, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm))
-            .unwrap_or(caps.formats[0]);
-        let size = window.inner_size();
-        let mut config = surface
-            .get_default_config(&gpu.adapter, size.width.max(1), size.height.max(1))
+            .or(caps.formats.first().copied())
             .ok_or("the surface is not supported by the adapter")?;
-        config.format = format;
-        config.present_mode =
-            if o.vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
-        config.desired_maximum_frame_latency = 1;
-        surface.configure(&gpu.device, &config);
         let renderer = Renderer::new(&gpu, format);
         log::info!("rendering on {}", gpu.describe());
-        Ok(Live { window, gpu, surface, config, renderer, cursor: Cursor::Default, access, ime: None })
+        let mut live =
+            Live { window, gpu, surface: None, format, renderer, cursor: Cursor::Default, access, ime: None };
+        live.attach(surface, o.vsync)?;
+        #[cfg(target_os = "android")]
+        crate::android::request_insets(&self.android);
+        Ok(live)
+    }
+
+    /// Pixels per point: the display scale, made smaller on a phone where
+    /// [`Options::min_points`] would not fit.
+    fn ppp(&self, window: &Window) -> f64 {
+        let ppp = window.scale_factor();
+        if cfg!(any(target_os = "android", target_os = "ios"))
+            && let Some((w, h)) = self.options.min_points
+        {
+            // The safe area must fit, not the screen.
+            let s = window.inner_size();
+            #[cfg(target_os = "android")]
+            let [left, top, right, bottom, _] = crate::android::insets().map(f64::from);
+            #[cfg(not(target_os = "android"))]
+            let [left, top, right, bottom] = [0.0; 4];
+            let (sw, sh) = (s.width as f64 - left - right, s.height as f64 - top - bottom);
+            let fit = (sw / w.max(1.0) as f64).min(sh / h.max(1.0) as f64);
+            return ppp.min(fit).max(0.5);
+        }
+        ppp
     }
 
     fn frame(&mut self) {
+        let Some(live) = &self.live else { return };
+        let ppp = self.ppp(&live.window) as f32;
         let Some(live) = &mut self.live else { return };
+        let Some((surface, config)) = &mut live.surface else { return };
         let PhysicalSize { width, height } = live.window.inner_size();
         if width == 0 || height == 0 {
             return;
         }
-        if (width, height) != (live.config.width, live.config.height) {
-            live.config.width = width;
-            live.config.height = height;
-            live.surface.configure(&live.gpu.device, &live.config);
+        if (width, height) != (config.width, config.height) {
+            config.width = width;
+            config.height = height;
+            surface.configure(&live.gpu.device, config);
         }
         let now = Instant::now();
         let mut interval = 0.0;
@@ -363,7 +442,18 @@ impl<A: App> Host<A> {
 
         let stats = live.renderer.poll_stats();
         self.ctx.apply_stats(stats);
-        let ppp = live.window.scale_factor() as f32;
+        #[cfg(target_os = "android")]
+        {
+            let px = crate::android::insets();
+            let insets = px.map(|v| v / ppp);
+            // A field the keyboard now covers scrolls into view.
+            if insets[4] > self.ctx.insets[4]
+                && let Some(f) = self.ctx.focus
+            {
+                self.ctx.reveal = Some((f, 3));
+            }
+            self.ctx.insets = insets;
+        }
         let size = vec2(width as f32, height as f32) / ppp;
         let events = std::mem::take(&mut self.events);
         let time = (now - self.start).as_secs_f64();
@@ -372,6 +462,14 @@ impl<A: App> Host<A> {
             let (ctx, title) = (&self.ctx, &self.options.title);
             live.access.update_if_active(|| ctx.access_update(title));
         }
+        #[cfg(target_os = "android")]
+        {
+            if live.ime.is_some() != self.ctx.ime_area.is_some() {
+                self.keyboard.show(&self.android, self.ctx.ime_area.is_some());
+            }
+            live.ime = self.ctx.ime_area;
+        }
+        #[cfg(not(target_os = "android"))]
         if live.ime != self.ctx.ime_area {
             match self.ctx.ime_area {
                 Some(r) => {
@@ -379,7 +477,7 @@ impl<A: App> Host<A> {
                         live.window.set_ime_allowed(true);
                     }
                     live.window.set_ime_cursor_area(
-                        LogicalPosition::new(r.min.x, r.min.y),
+                        winit::dpi::LogicalPosition::new(r.min.x, r.min.y),
                         LogicalSize::new(r.width().max(1.0), r.height().max(1.0)),
                     );
                 }
@@ -415,15 +513,16 @@ impl<A: App> Host<A> {
         live.renderer.upload_atlas(&mut self.ctx.text);
 
         use wgpu::CurrentSurfaceTexture as C;
-        let frame = match live.surface.get_current_texture() {
+        let Some((surface, config)) = &mut live.surface else { return };
+        let frame = match surface.get_current_texture() {
             C::Success(t) => t,
             C::Suboptimal(t) => {
                 // Use it now, reconfigure on the next frame.
-                live.config.width = 0;
+                config.width = 0;
                 t
             }
             C::Outdated | C::Lost => {
-                live.surface.configure(&live.gpu.device, &live.config);
+                surface.configure(&live.gpu.device, config);
                 self.redraw = true;
                 return;
             }
@@ -489,6 +588,8 @@ impl<A: App> Host<A> {
         }
         self.window_dark = Some(dark);
         live.window.set_theme(Some(if dark { WinitTheme::Dark } else { WinitTheme::Light }));
+        #[cfg(target_os = "android")]
+        crate::android::set_dark(&self.android, dark);
         #[cfg(target_os = "windows")]
         if let Some(colors) = self.options.title_bar_colors {
             use winit::platform::windows::{Color as WinColor, WindowExtWindows};
@@ -504,15 +605,15 @@ impl<A: App> Host<A> {
     fn run_commands(&mut self, el: &ActiveEventLoop) {
         for c in std::mem::take(&mut self.ctx.host_commands) {
             match c {
-                HostCommand::Copy(s) => {
-                    if self.clipboard.is_none() {
-                        self.clipboard = arboard::Clipboard::new().ok();
-                    }
-                    if let Some(cb) = &mut self.clipboard {
-                        let _ = cb.set_text(s);
+                HostCommand::Copy(s) => self.copy(s),
+                HostCommand::OpenUrl(u) => {
+                    if u.starts_with("https://") || u.starts_with("http://") {
+                        #[cfg(target_os = "android")]
+                        crate::android::open_url(&self.android, &u);
+                        #[cfg(not(target_os = "android"))]
+                        open_url(&u);
                     }
                 }
-                HostCommand::OpenUrl(u) => open_url(&u),
                 HostCommand::Close => el.exit(),
                 HostCommand::Hide => {
                     if let Some(l) = &self.live {
@@ -528,6 +629,42 @@ impl<A: App> Host<A> {
                     }
                 }
             }
+        }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn copy(&mut self, s: String) {
+        if self.clipboard.is_none() {
+            self.clipboard = arboard::Clipboard::new().ok();
+        }
+        if let Some(cb) = &mut self.clipboard {
+            let _ = cb.set_text(s);
+        }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn paste(&mut self) -> Option<String> {
+        if self.clipboard.is_none() {
+            self.clipboard = arboard::Clipboard::new().ok();
+        }
+        self.clipboard.as_mut().and_then(|c| c.get_text().ok())
+    }
+
+    #[cfg(target_os = "android")]
+    fn copy(&mut self, s: String) {
+        crate::android::copy(&self.android, &s);
+    }
+
+    #[cfg(target_os = "android")]
+    fn paste(&mut self) -> Option<String> {
+        crate::android::paste(&self.android)
+    }
+
+    /// Pointer events from now on come from a touch screen or not.
+    fn touch_mode(&mut self, touch: bool) {
+        if self.touch != touch {
+            self.touch = touch;
+            self.events.push(Event::Touch(touch));
         }
     }
 
@@ -548,6 +685,8 @@ impl<A: App> Host<A> {
                 NamedKey::End => Key::End,
                 NamedKey::PageUp => Key::PageUp,
                 NamedKey::PageDown => Key::PageDown,
+                // The back gesture closes what Escape closes.
+                NamedKey::BrowserBack | NamedKey::GoBack => Key::Escape,
                 _ => return None,
             },
             WKey::Character(s) => Key::Char(s.chars().next()?.to_ascii_lowercase()),
@@ -579,7 +718,15 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
     }
 
     fn resumed(&mut self, el: &ActiveEventLoop) {
-        if self.live.is_some() {
+        if let Some(live) = &mut self.live {
+            // Back from the background: a new surface for the same window.
+            if live.surface.is_none() {
+                let surface = live.gpu.instance.create_surface(live.window.clone());
+                match surface.map_err(|e| e.to_string()).and_then(|s| live.attach(s, self.options.vsync)) {
+                    Ok(()) => self.redraw = true,
+                    Err(e) => log::error!("cannot draw after resuming: {e}"),
+                }
+            }
             return;
         }
         match self.create(el) {
@@ -603,11 +750,24 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
         }
     }
 
+    fn suspended(&mut self, _: &ActiveEventLoop) {
+        // The surface must go before the activity hands its window back.
+        if let Some(live) = &mut self.live {
+            live.surface = None;
+            live.ime = None;
+        }
+        #[cfg(target_os = "android")]
+        self.keyboard.show(&self.android, false);
+        if self.finger.take().is_some() {
+            self.events.extend([Event::PointerUp, Event::PointerLeft]);
+        }
+    }
+
     fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, ev: WindowEvent) {
         if let Some(l) = &mut self.live {
             l.access.process_event(&l.window, &ev);
         }
-        let ppp = self.live.as_ref().map_or(1.0, |l| l.window.scale_factor());
+        let ppp = self.live.as_ref().map_or(1.0, |l| self.ppp(&l.window));
         let mut dirty = true;
         let label = match &ev {
             WindowEvent::MouseInput { state: ElementState::Pressed, .. } => "press",
@@ -630,26 +790,42 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
                 dirty = false;
             }
             WindowEvent::CursorMoved { position, .. } => {
+                self.touch_mode(false);
                 let p = position.to_logical::<f32>(ppp);
                 self.events.push(Event::PointerMoved(vec2(p.x, p.y)));
             }
             WindowEvent::CursorLeft { .. } => self.events.push(Event::PointerLeft),
             WindowEvent::MouseInput { state, button, .. } => match (state, button) {
+                _ if self.finger.is_some() => dirty = false,
                 (ElementState::Pressed, MouseButton::Left) => self.events.push(Event::PointerDown),
                 (ElementState::Released, MouseButton::Left) => self.events.push(Event::PointerUp),
                 (ElementState::Pressed, MouseButton::Right) => self.events.push(Event::SecondaryDown),
                 _ => dirty = false,
             },
             WindowEvent::Touch(t) => {
+                // The first finger down is the pointer until it lifts; other
+                // fingers are ignored.
+                use winit::event::TouchPhase as P;
                 let p = t.location.to_logical::<f32>(ppp);
-                self.events.push(Event::PointerMoved(vec2(p.x, p.y)));
+                let p = vec2(p.x, p.y);
                 match t.phase {
-                    winit::event::TouchPhase::Started => self.events.push(Event::PointerDown),
-                    winit::event::TouchPhase::Moved => {}
-                    _ => {
-                        self.events.push(Event::PointerUp);
-                        self.events.push(Event::PointerLeft);
+                    P::Started if self.finger.is_none() => {
+                        self.touch_mode(true);
+                        self.finger = Some(t.id);
+                        self.events.extend([Event::PointerMoved(p), Event::PointerDown]);
                     }
+                    P::Moved if self.finger == Some(t.id) => self.events.push(Event::PointerMoved(p)),
+                    P::Ended if self.finger == Some(t.id) => {
+                        self.finger = None;
+                        self.events.extend([Event::PointerMoved(p), Event::PointerUp, Event::PointerLeft]);
+                    }
+                    P::Cancelled if self.finger == Some(t.id) => {
+                        // Lifted away from everything, so nothing is clicked.
+                        self.finger = None;
+                        let away = vec2(-1.0e6, -1.0e6);
+                        self.events.extend([Event::PointerMoved(away), Event::PointerUp, Event::PointerLeft]);
+                    }
+                    _ => dirty = false,
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -675,10 +851,7 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
                 let m = self.ctx.input.modifiers;
                 if let Some(k) = self.key(&event.logical_key) {
                     if k == Key::Char('v') && m.command {
-                        if self.clipboard.is_none() {
-                            self.clipboard = arboard::Clipboard::new().ok();
-                        }
-                        if let Some(t) = self.clipboard.as_mut().and_then(|c| c.get_text().ok()) {
+                        if let Some(t) = self.paste() {
                             self.events.push(Event::Paste(t));
                         }
                     } else {
@@ -716,6 +889,15 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         self.run_commands(el);
+        #[cfg(target_os = "android")]
+        {
+            if self.keyboard.poll(&self.android, &mut self.events) {
+                self.redraw = true;
+            }
+            if crate::android::take_insets().is_some() {
+                self.redraw = true;
+            }
+        }
         let Some(live) = &mut self.live else { return };
         let now = Instant::now();
         if self.wake_at.is_some_and(|at| at <= now) {
@@ -744,7 +926,56 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
     }
 }
 
+impl Live {
+    /// Configures `surface` for the window and keeps it.
+    fn attach(&mut self, surface: wgpu::Surface<'static>, vsync: bool) -> Result<(), String> {
+        let caps = surface.get_capabilities(&self.gpu.adapter);
+        if !caps.formats.contains(&self.format) {
+            return Err(format!("the new surface cannot show {:?}", self.format));
+        }
+        let size = self.window.inner_size();
+        let mut config = surface
+            .get_default_config(&self.gpu.adapter, size.width.max(1), size.height.max(1))
+            .ok_or("the surface is not supported by the adapter")?;
+        config.format = self.format;
+        config.present_mode =
+            if vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
+        config.desired_maximum_frame_latency = 1;
+        surface.configure(&self.gpu.device, &config);
+        self.surface = Some((surface, config));
+        Ok(())
+    }
+}
+
+/// Opens the GPU with a surface for `window`, on the preferred backends or
+/// else the fallback ones.
+fn open_gpu(window: &Arc<Window>, low_power: bool) -> Result<(Gpu, wgpu::Surface<'static>), String> {
+    let mut error = String::from("no backend");
+    for backends in [Gpu::BACKENDS, Gpu::FALLBACK] {
+        if backends.is_empty() {
+            continue;
+        }
+        let instance = Gpu::instance_with(backends);
+        let surface = match instance.create_surface(window.clone()) {
+            Ok(s) => s,
+            Err(e) => {
+                error = e.to_string();
+                continue;
+            }
+        };
+        match Gpu::new(instance, Some(&surface), low_power) {
+            Ok(gpu) => return Ok((gpu, surface)),
+            Err(e) => {
+                log::warn!("{backends:?}: {e}");
+                error = e;
+            }
+        }
+    }
+    Err(error)
+}
+
 /// Center the window on its monitor, smaller if it would not fit.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn fit_on_screen(window: &Window) {
     let Some(m) = window.current_monitor().or_else(|| window.primary_monitor()) else { return };
     let (area, at) = (m.size(), m.position());
@@ -761,10 +992,8 @@ fn fit_on_screen(window: &Window) {
     window.set_outer_position(winit::dpi::PhysicalPosition::new(x, y));
 }
 
+#[cfg(not(target_os = "android"))]
 fn open_url(u: &str) {
-    if !(u.starts_with("https://") || u.starts_with("http://")) {
-        return;
-    }
     #[cfg(target_os = "windows")]
     let r = std::process::Command::new("explorer").arg(u).spawn();
     #[cfg(target_os = "macos")]

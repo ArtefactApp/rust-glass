@@ -36,6 +36,8 @@
 #![warn(missing_docs)]
 
 pub mod accessibility;
+#[cfg(target_os = "android")]
+mod android;
 pub mod animation;
 pub mod app;
 pub mod color;
@@ -57,6 +59,9 @@ pub mod widgets;
 #[doc = include_str!("../GUIDE.md")]
 pub mod guide {}
 
+/// The Android activity glue, for `android_main`.
+#[cfg(target_os = "android")]
+pub use android_activity;
 pub use app::{App, FrameInfo, FrameStats, FrameTimes, Options, Quality, WindowIcon, run};
 pub use color::Color;
 pub use context::{Context, Id, Order, Response, Sense, Waker};
