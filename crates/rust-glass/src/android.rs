@@ -66,6 +66,23 @@ pub extern "system" fn Java_dev_rustglass_GlassActivity_nativeEditorAction(
     }
 }
 
+/// Choices made in the system's text toolbar, oldest first: 1 cut, 2 copy,
+/// 3 paste, 4 select all, 9 the toolbar was dismissed by the system.
+static TEXT_COMMANDS: Mutex<Vec<i32>> = Mutex::new(Vec::new());
+
+/// Called by `GlassActivity` when an item of the text toolbar is chosen.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_rustglass_GlassActivity_nativeTextCommand(
+    _env: *mut c_void,
+    _this: *mut c_void,
+    command: i32,
+) {
+    TEXT_COMMANDS.lock().unwrap_or_else(|e| e.into_inner()).push(command);
+    if let Some(w) = WAKER.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        w.wake();
+    }
+}
+
 /// Insets in pixels, if they changed since the last call.
 pub(crate) fn take_insets() -> Option<[f32; 5]> {
     INSETS_CHANGED
@@ -345,5 +362,82 @@ impl Keyboard {
         self.known = Some(state.clone());
         events.push(Event::ImeEdit(state));
         true
+    }
+}
+
+/// Shows Android's own floating text toolbar for a selection made with a
+/// finger, and turns its choices into edits of the focused field.
+#[derive(Default)]
+pub(crate) struct TextToolbarHost {
+    /// What the toolbar shows now: the request passed to the activity.
+    shown: Option<String>,
+    /// A request the system dismissed (a tap elsewhere, Back, a copy). It
+    /// stays hidden until the selection changes.
+    dismissed: Option<String>,
+}
+
+impl TextToolbarHost {
+    /// Shows, moves or hides the toolbar after a frame. `ppp` converts the
+    /// selection to pixels.
+    pub(crate) fn sync(&mut self, app: &AndroidApp, wanted: Option<&crate::input::TextToolbar>, ppp: f32) {
+        let Some(t) = wanted else {
+            self.dismissed = None;
+            if self.shown.take().is_some() {
+                call_activity(app, "glassHideTextToolbar", None);
+            }
+            return;
+        };
+        let flags = t.cut as i32
+            | (t.copy as i32) << 1
+            | (t.paste as i32) << 2
+            | (t.select_all as i32) << 3
+            | ((!t.selected.is_empty()) as i32) << 4;
+        let r = t.rect;
+        let request = format!(
+            "{},{},{},{},{flags}
+{}",
+            (r.min.x * ppp).round() as i32,
+            (r.min.y * ppp).round() as i32,
+            (r.max.x * ppp).round() as i32,
+            (r.max.y * ppp).round() as i32,
+            t.selected
+        );
+        if self.dismissed.as_ref() == Some(&request) || self.shown.as_ref() == Some(&request) {
+            return;
+        }
+        self.dismissed = None;
+        call_activity(app, "glassShowTextToolbar", Some(&request));
+        self.shown = Some(request);
+    }
+
+    /// Adds the toolbar's choices to `events`: cut, copy and select all as
+    /// their shortcuts, paste as the clipboard's text.
+    pub(crate) fn poll(&mut self, app: &AndroidApp, events: &mut Vec<Event>) -> bool {
+        let commands = std::mem::take(&mut *TEXT_COMMANDS.lock().unwrap_or_else(|e| e.into_inner()));
+        let command = crate::input::Modifiers { ctrl: true, command: true, ..Default::default() };
+        let mut any = false;
+        for c in commands {
+            let shortcut = match c {
+                1 => Some('x'),
+                2 => Some('c'),
+                4 => Some('a'),
+                _ => None,
+            };
+            if let Some(k) = shortcut {
+                events.extend([
+                    Event::Modifiers(command),
+                    Event::Key(Key::Char(k)),
+                    Event::Modifiers(Default::default()),
+                ]);
+            } else if c == 3 {
+                if let Some(t) = paste(app) {
+                    events.push(Event::Paste(t));
+                }
+            } else if c == 9 {
+                self.dismissed = self.shown.take();
+            }
+            any = true;
+        }
+        any
     }
 }

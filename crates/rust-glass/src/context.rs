@@ -325,6 +325,9 @@ pub struct Context {
     /// composing region and kind. The field sets it every frame it has
     /// focus; the window host keeps the keyboard in step with it.
     pub ime_field: Option<crate::input::ImeField>,
+    /// A selection made with a finger that wants the system's text toolbar.
+    /// The focused field sets it; the window host shows the toolbar.
+    pub text_toolbar: Option<crate::input::TextToolbar>,
     next_image: u32,
     /// State by id: the value, and the frame and time it was last used.
     states: HashMap<(Id, TypeId), Stored>,
@@ -425,6 +428,7 @@ impl Context {
             recycled_image_buffers: Vec::new(),
             ime_area: None,
             ime_field: None,
+            text_toolbar: None,
             next_image: 1,
             states: HashMap::new(),
             retention: 300.0,
@@ -486,6 +490,7 @@ impl Context {
         self.hidden = 0;
         self.ime_area = None;
         self.ime_field = None;
+        self.text_toolbar = None;
         self.reveal_rect = None;
         self.input.begin(events, time);
         self.access.nodes.clear();

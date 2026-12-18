@@ -6,7 +6,7 @@ use crate::accessibility::Role;
 use crate::animation::Tuning;
 use crate::color::Color;
 use crate::context::{Cursor, HostCommand, Response, Sense};
-use crate::geometry::{Rect, vec2};
+use crate::geometry::{Rect, Vec2, vec2};
 use crate::icon::Icon;
 use crate::input::Key;
 use crate::material::{Corner, Glass};
@@ -33,7 +33,22 @@ struct Edit {
     blink: f64,
     /// The word a soft keyboard is composing, in bytes. Drawn underlined.
     composing: Option<(usize, usize)>,
+    /// When the pointer last went down on the field.
+    press_at: f64,
+    /// This press became a long press, which selected a word.
+    long: bool,
+    /// The selection was made with a finger: it has handles.
+    touch_select: bool,
+    /// The system's text toolbar is wanted.
+    toolbar: bool,
+    /// The handle being dragged: 1 the start, 2 the end.
+    handle: u8,
 }
+
+/// How long a finger rests before it selects a word, in seconds.
+const LONG_PRESS: f64 = 0.45;
+/// Radius of a selection handle, in points.
+const HANDLE: f32 = 9.0;
 
 impl Edit {
     fn range(&self) -> (usize, usize) {
@@ -185,7 +200,10 @@ impl Widget for TextEdit<'_> {
         let line = (font * 1.28).ceil();
         let h = if multi { line * self.rows as f32 + 22.0 } else { ui.ctx.theme.control_height };
         let w = self.width.unwrap_or_else(|| ui.available_width().clamp(80.0, 420.0));
-        let mut r = ui.allocate_response(vec2(w, h), Sense::Drag);
+        // On a touch screen a finger that moves scrolls what the field is in;
+        // a long press selects instead, as on Android.
+        let touch = ui.ctx.input.touch;
+        let mut r = ui.allocate_response(vec2(w, h), if touch { Sense::Click } else { Sense::Drag });
         let id = r.id;
         ui.ctx.focusable(id);
         let mut e: Edit = ui.ctx.get(id);
@@ -221,6 +239,12 @@ impl Widget for TextEdit<'_> {
             ui.ctx.set_focus(Some(id));
             r.focused = true;
             e.blink = now;
+            e.press_at = now;
+            e.long = false;
+            if touch {
+                e.toolbar = false;
+                e.touch_select = false;
+            }
         }
         if let Some(v) = ui.ctx.take_access_text(id) {
             hist.record(Kind::Other, self.text, &e, now);
@@ -358,8 +382,32 @@ impl Widget for TextEdit<'_> {
             if password { text_ref.char_indices().nth(i / 3).map_or(text_ref.len(), |c| c.0) } else { i }
         };
         let l = ui.layout_text(&shown, &st);
+        let scrolled = if multi { vec2(0.0, e.scroll) } else { vec2(e.scroll, 0.0) };
+        // A finger held still selects the word under it and asks for the
+        // text toolbar.
+        let still = r.pointer.is_some_and(|p| (p - ui.ctx.input.press_origin).length() < 8.0);
+        if touch && r.held && !e.long && still && preedit.is_none() {
+            let held = now - e.press_at;
+            if held >= LONG_PRESS {
+                if let Some(p) = r.pointer {
+                    let at = from_shown(l.hit(p - inner.min + scrolled));
+                    e.anchor = prev_word(text_ref, next(text_ref, at).max(at));
+                    e.cursor = next_word(text_ref, e.anchor).max(e.anchor);
+                    if e.cursor < at {
+                        // Between words: a caret, and the toolbar to paste.
+                        (e.anchor, e.cursor) = (at, at);
+                    }
+                }
+                e.long = true;
+                e.toolbar = true;
+                e.touch_select = true;
+            } else {
+                ui.ctx.request_repaint_after(std::time::Duration::from_secs_f64(LONG_PRESS - held + 0.002));
+            }
+        }
         if r.held
             && preedit.is_none()
+            && !(e.long && still)
             && let Some(p) = r.pointer
         {
             let q = p - inner.min + if multi { vec2(0.0, e.scroll) } else { vec2(e.scroll, 0.0) };
@@ -371,6 +419,17 @@ impl Widget for TextEdit<'_> {
         if r.double_clicked {
             e.anchor = prev_word(text_ref, next(text_ref, e.cursor).max(e.cursor));
             e.cursor = next_word(text_ref, e.anchor);
+            if touch {
+                e.toolbar = true;
+                e.touch_select = true;
+            }
+        }
+        // Typing, or a selection that collapsed, ends the toolbar.
+        if !r.focused || (from_keyboard && *self.text != before) || (e.anchor == e.cursor && !e.long) {
+            e.toolbar = false;
+        }
+        if e.anchor == e.cursor || !r.focused {
+            e.touch_select = false;
         }
 
         // A change made here, not by the keyboard, ends its composition.
@@ -483,6 +542,61 @@ impl Widget for TextEdit<'_> {
             p.fill(Rect { min: c + vec2(-1.0, 1.0), max: c + vec2(1.0, ch - 1.0) }, 1.0, accent);
         }
         ui.clip = old_clip;
+
+        // Handles at both ends of a selection made with a finger: drag them
+        // to move that end.
+        if e.touch_select && r.focused && preedit.is_none() {
+            let (a, b) = e.range();
+            let anchor_first = e.anchor <= e.cursor;
+            for (k, at) in [(1u8, a), (2u8, b)] {
+                let (hx, hy, hh) = l.caret(to_shown(at));
+                let tip = origin + vec2(hx, hy + hh);
+                let center = tip + vec2(0.0, HANDLE + 1.0);
+                let hit = Rect::from_center_size(center, vec2(34.0, 34.0));
+                let h = ui.interact(id.with(("handle", k)), hit, Sense::Drag);
+                if h.held
+                    && let Some(p) = h.pointer
+                {
+                    e.handle = k;
+                    // The finger is below the text: aim at the line above it.
+                    let q = p - vec2(0.0, HANDLE + 1.0 + hh * 0.5) - origin;
+                    let to = from_shown(l.hit(q));
+                    let moves_anchor = (k == 1) == anchor_first;
+                    if moves_anchor {
+                        e.anchor = to;
+                    } else {
+                        e.cursor = to;
+                    }
+                }
+                if h.released {
+                    e.handle = 0;
+                    e.toolbar = true;
+                }
+                let mut p = ui.painter();
+                p.fill(Rect { min: tip - vec2(1.0, 2.0), max: tip + vec2(1.0, HANDLE) }, 1.0, accent);
+                p.fill(Rect::from_center_size(center, Vec2::splat(HANDLE * 2.0)), Corner::Capsule, accent);
+            }
+        }
+        // The system's toolbar floats above the selection.
+        if e.toolbar && e.handle == 0 && r.focused && preedit.is_none() {
+            let (a, b) = e.range();
+            let (x0, y0, _) = l.caret(to_shown(a));
+            let (x1, y1, h1) = l.caret(to_shown(b));
+            let rect = Rect {
+                min: origin + vec2(x0.min(x1), y0.min(y1)),
+                max: origin + vec2(x0.max(x1).max(x0.min(x1) + 1.0), y0.max(y1) + h1),
+            }
+            .intersect(inner.expand(4.0));
+            ui.ctx.text_toolbar = Some(crate::input::TextToolbar {
+                rect,
+                selected: if self.password { String::new() } else { self.text[a..b].to_string() },
+                cut: a != b && !self.password,
+                copy: a != b && !self.password,
+                paste: true,
+                select_all: b - a < self.text.len(),
+            });
+        }
+        ui.ctx.set(id, e);
         if let Some(i) = self.icon {
             let y = if multi { r.rect.min.y + 11.0 + line * 0.5 } else { r.rect.center().y };
             let c = s.secondary_color();

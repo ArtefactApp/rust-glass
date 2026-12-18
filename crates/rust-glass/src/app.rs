@@ -257,6 +257,8 @@ struct Host<A: App> {
     performance_hint: bool,
     #[cfg(target_os = "android")]
     keyboard: crate::android::Keyboard,
+    #[cfg(target_os = "android")]
+    text_toolbar: crate::android::TextToolbarHost,
     /// The finger that moves the pointer, of those on the screen.
     finger: Option<u64>,
     /// Pointer events come from a touch screen.
@@ -332,6 +334,8 @@ fn run_on(
         performance_hint,
         #[cfg(target_os = "android")]
         keyboard: Default::default(),
+        #[cfg(target_os = "android")]
+        text_toolbar: Default::default(),
         finger: None,
         touch: false,
         redraw: true,
@@ -476,6 +480,7 @@ impl<A: App> Host<A> {
         #[cfg(target_os = "android")]
         {
             self.keyboard.sync(&self.android, self.ctx.ime_field.as_ref());
+            self.text_toolbar.sync(&self.android, self.ctx.text_toolbar.as_ref(), ppp);
             live.ime = self.ctx.ime_area;
         }
         #[cfg(not(target_os = "android"))]
@@ -918,6 +923,9 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
         #[cfg(target_os = "android")]
         {
             if self.keyboard.poll(&self.android, &mut self.events) {
+                self.redraw = true;
+            }
+            if self.text_toolbar.poll(&self.android, &mut self.events) {
                 self.redraw = true;
             }
             if crate::android::take_insets().is_some() {

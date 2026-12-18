@@ -12,7 +12,12 @@ import android.os.Process;
 import android.text.Editable;
 import android.text.Selection;
 import android.util.Log;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.view.ActionMode;
 import android.view.Display;
+import android.view.Menu;
+import android.view.MenuItem;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
@@ -78,6 +83,8 @@ public class GlassActivity extends GameActivity {
     private static native void nativeInsets(int left, int top, int right, int bottom, int keyboard);
 
     private static native void nativeEditorAction(int action);
+
+    private static native void nativeTextCommand(int command);
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -299,6 +306,141 @@ public class GlassActivity extends GameActivity {
             stateChanged(new State(text.toString(), start, end, composeStart, composeEnd), false);
         } catch (Exception | LinkageError e) {
             Log.w(TAG, "cannot move the selection", e);
+        }
+    }
+
+    private ActionMode textMode;
+    private boolean hidingTextMode;
+    private final android.graphics.Rect textRect = new android.graphics.Rect();
+    private int textFlags;
+    private String textSelected = "";
+
+    /**
+     * Shows Android's floating text toolbar above a selection, or moves it.
+     * {@code spec} is "left,top,right,bottom,flags" in pixels, a new line and
+     * the selected text. Flags: 1 cut, 2 copy, 4 paste, 8 select all, 16 the
+     * system's text actions. Called by the library.
+     */
+    public String glassShowTextToolbar(String spec) {
+        String[] parts = spec.split("\n", 2);
+        String[] n = parts[0].split(",");
+        if (n.length < 5) {
+            return null;
+        }
+        final int l = Integer.parseInt(n[0]), t = Integer.parseInt(n[1]);
+        final int r = Integer.parseInt(n[2]), b = Integer.parseInt(n[3]);
+        final int flags = Integer.parseInt(n[4]);
+        final String selected = parts.length > 1 ? parts[1] : "";
+        runOnUiThread(() -> {
+            textRect.set(l, t, r, b);
+            textFlags = flags;
+            textSelected = selected;
+            if (textMode != null) {
+                textMode.invalidate();
+                textMode.invalidateContentRect();
+                return;
+            }
+            textMode = mSurfaceView.startActionMode(new ActionMode.Callback2() {
+                @Override
+                public boolean onCreateActionMode(ActionMode mode, Menu menu) {
+                    return true;
+                }
+
+                @Override
+                public boolean onPrepareActionMode(ActionMode mode, Menu menu) {
+                    menu.clear();
+                    if ((textFlags & 1) != 0) menu.add(Menu.NONE, android.R.id.cut, 1, android.R.string.cut);
+                    if ((textFlags & 2) != 0) menu.add(Menu.NONE, android.R.id.copy, 2, android.R.string.copy);
+                    if ((textFlags & 4) != 0) menu.add(Menu.NONE, android.R.id.paste, 3, android.R.string.paste);
+                    if ((textFlags & 8) != 0) {
+                        menu.add(Menu.NONE, android.R.id.selectAll, 4, android.R.string.selectAll);
+                    }
+                    if ((textFlags & 16) != 0) {
+                        addTextActions(menu);
+                    }
+                    return true;
+                }
+
+                @Override
+                public boolean onActionItemClicked(ActionMode mode, MenuItem item) {
+                    int id = item.getItemId();
+                    int command = id == android.R.id.cut ? 1
+                            : id == android.R.id.copy ? 2
+                            : id == android.R.id.paste ? 3
+                            : id == android.R.id.selectAll ? 4 : 0;
+                    if (command != 0) {
+                        textCommand(command);
+                        // Select all keeps the toolbar, as in a native field.
+                        if (command != 4) {
+                            mode.finish();
+                        }
+                        return true;
+                    }
+                    Intent intent = item.getIntent();
+                    if (intent != null) {
+                        intent.putExtra(Intent.EXTRA_PROCESS_TEXT, textSelected);
+                        intent.putExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, true);
+                        try {
+                            startActivity(intent);
+                        } catch (Exception e) {
+                            Log.w(TAG, "cannot start " + intent, e);
+                        }
+                        mode.finish();
+                        return true;
+                    }
+                    return false;
+                }
+
+                @Override
+                public void onDestroyActionMode(ActionMode mode) {
+                    textMode = null;
+                    if (!hidingTextMode) {
+                        // Dismissed by the system: a tap elsewhere or Back.
+                        textCommand(9);
+                    }
+                    hidingTextMode = false;
+                }
+
+                @Override
+                public void onGetContentRect(ActionMode mode, View view, android.graphics.Rect outRect) {
+                    outRect.set(textRect);
+                }
+            }, ActionMode.TYPE_FLOATING);
+        });
+        return null;
+    }
+
+    /** Hides the text toolbar. Called by the library. */
+    public String glassHideTextToolbar() {
+        runOnUiThread(() -> {
+            if (textMode != null) {
+                hidingTextMode = true;
+                textMode.finish();
+            }
+        });
+        return null;
+    }
+
+    /** The apps that act on selected text, such as Translate, as in any text field. */
+    private void addTextActions(Menu menu) {
+        PackageManager pm = getPackageManager();
+        Intent query = new Intent(Intent.ACTION_PROCESS_TEXT).setType("text/plain");
+        int order = 100;
+        for (ResolveInfo info : pm.queryIntentActivities(query, 0)) {
+            Intent intent = new Intent(Intent.ACTION_PROCESS_TEXT)
+                    .setType("text/plain")
+                    .setClassName(info.activityInfo.packageName, info.activityInfo.name);
+            menu.add(Menu.NONE, Menu.NONE, order++, info.loadLabel(pm))
+                    .setIntent(intent)
+                    .setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER);
+        }
+    }
+
+    private static void textCommand(int command) {
+        try {
+            nativeTextCommand(command);
+        } catch (UnsatisfiedLinkError e) {
+            // The library is not loaded.
         }
     }
 

@@ -113,6 +113,28 @@ pub struct ImeField {
     pub password: bool,
 }
 
+/// A text selection made with a finger, which wants the system's text
+/// toolbar: cut, copy, paste, select all and the system's own actions. The
+/// focused field sets it in [`Context::text_toolbar`](crate::Context::text_toolbar);
+/// the window host shows the toolbar. Its choices come back as key presses
+/// with the command modifier (cut, copy, select all) and [`Event::Paste`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextToolbar {
+    /// Where the selection is, in points. The toolbar floats above it.
+    pub rect: crate::geometry::Rect,
+    /// The selected text, for the system's actions such as translate. Empty
+    /// for a password.
+    pub selected: String,
+    /// Cut is possible.
+    pub cut: bool,
+    /// Copy is possible.
+    pub copy: bool,
+    /// Paste is possible.
+    pub paste: bool,
+    /// Select all is possible: not everything is selected yet.
+    pub select_all: bool,
+}
+
 /// Text an input method is composing, shown at the caret of the focused
 /// field.
 #[derive(Clone, Debug, Default, PartialEq)]
