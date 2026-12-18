@@ -617,6 +617,9 @@ impl<A: App> Host<A> {
     }
 
     fn run_commands(&mut self, el: &ActiveEventLoop) {
+        // Android never ends the loop itself.
+        #[cfg(target_os = "android")]
+        let _ = el;
         for c in std::mem::take(&mut self.ctx.host_commands) {
             match c {
                 HostCommand::Copy(s) => self.copy(s),
