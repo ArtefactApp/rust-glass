@@ -58,7 +58,7 @@ fn cover_view(detail: bool) -> Id {
 
 pub fn show(state: &mut State, marks: &mut Marks, covers: &[ImageId], ctx: &mut Context, area: Rect) {
     let cover = |i: usize| covers.get(i % covers.len().max(1)).copied().unwrap_or_default();
-    let sheet = Rect { min: vec2(area.min.x, 14.0), max: vec2(area.max.x - 14.0, area.max.y - 14.0) };
+    let sheet = Rect { min: area.min + vec2(0.0, 14.0), max: area.max - vec2(14.0, 14.0) };
     region(ctx, "player", area, |ui| {
         let background = ui.ctx.theme.background_color();
         ui.painter().fill(sheet, 26.0, background);
