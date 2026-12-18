@@ -150,13 +150,19 @@ impl Widget for Segmented<'_> {
         let inset = (0.5 * k * ppp).round().max(1.0) / ppp;
         let rest = vec2(cell_w, h - 2.0 * inset);
         let lifted = vec2(cell_w * 1.07 + 4.0 * k, h * 1.34);
-        let follow =
-            if dragged.is_some() && !r.pressed { Tuning::new(0.13, 0.9) } else { Tuning::new(0.36, 0.80) };
+        // A tapped segment is reached at the pace and bounce of the tab bar;
+        // a drag follows the finger closely.
+        let dragging = dragged.is_some() && !r.pressed;
+        let follow = if dragging { Tuning::new(0.13, 0.9) } else { Tuning::new(0.60, 0.925) };
         if r.changed && d.lift.value < 0.3 {
             // A tap: hop into the lens for the trip.
             d.lift.value = 0.31;
         }
-        let f = d.step(ui.ctx, target, follow, r.held, rest, lifted);
+        let f = if dragging {
+            d.step(ui.ctx, target, follow, r.held, rest, lifted)
+        } else {
+            d.step_calm(ui.ctx, target, follow, r.held, rest, lifted)
+        };
         store_thumb(ui.ctx, r.id, d);
 
         let thumb = thumb_rect(ui.ctx, vec2(ox + d.pos.value, rect.center().y), &f);

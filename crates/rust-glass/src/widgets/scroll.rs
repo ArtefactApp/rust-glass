@@ -28,6 +28,7 @@ pub struct ScrollArea {
     inset_top: f32,
     inset_bottom: f32,
     bar_inset: f32,
+    bars: bool,
     id: &'static str,
 }
 
@@ -75,6 +76,7 @@ impl ScrollArea {
             inset_top: 0.0,
             inset_bottom: 0.0,
             bar_inset: 4.0,
+            bars: true,
             id: "scroll",
         }
     }
@@ -135,6 +137,13 @@ impl ScrollArea {
     pub fn insets(mut self, top: f32, bottom: f32) -> Self {
         self.inset_top = top;
         self.inset_bottom = bottom;
+        self
+    }
+
+    /// Shows no scroll bars, as for a row of controls that scrolls
+    /// sideways. On a touch screen sideways bars never show.
+    pub fn hide_bars(mut self) -> Self {
+        self.bars = false;
         self
     }
 
@@ -337,8 +346,9 @@ impl ScrollArea {
         let recent = ui.ctx.time - s.last_move < 0.9;
         let mut engaged = false;
         let mut bars = Vec::new();
+        let touch = ui.ctx.input.touch;
         for a in 0..2 {
-            if !on[a] || max[a] <= 1.0 {
+            if !on[a] || max[a] <= 1.0 || !self.bars || (a == 0 && touch) {
                 continue;
             }
             let (t0, t1) = if a == 1 {

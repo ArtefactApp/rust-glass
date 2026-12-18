@@ -10,7 +10,7 @@ use crate::input::Key;
 use crate::material::{Corner, Glass};
 use crate::paint::Feather;
 use crate::text::{TextStyle, Weight};
-use crate::widgets::thumb::{ThumbFlex, drag_target, load_thumb, store_thumb, thumb_rect};
+use crate::widgets::thumb::{TAP_BOUNCE, ThumbFlex, drag_target, load_thumb, store_thumb, thumb_rect};
 
 /// A floating glass tab bar. While the selection is dragged it lifts into a
 /// clear blob that stands out from the bar.
@@ -48,12 +48,13 @@ impl<'a> TabBar<'a> {
             && max < wide
             && n > 1
         {
-            // Closer tabs first; the pill keeps a little more than a pitch.
-            pitch = ((max - pill.x - pad * 2.0) / (n - 1) as f32).max(44.0);
-            if pitch * (n - 1) as f32 + pill.x + pad * 2.0 > max {
-                pill.x = (max - pad * 2.0 - pitch * (n - 1) as f32).max(pitch);
-            }
-            blob.x = pill.x + 26.0;
+            // Narrower as a whole: the pill keeps its proportion to the
+            // distance between tabs, as on the full bar.
+            let ratio = pill.x / pitch;
+            pitch = ((max - pad * 2.0) / ((n - 1) as f32 + ratio)).max(40.0);
+            let narrow = pitch * ratio;
+            blob.x *= narrow / pill.x;
+            pill.x = narrow;
         }
         let size = vec2(pitch * (n - 1) as f32, 0.0) + pill + Vec2::splat(pad * 2.0);
         let bar = Rect::from_center_size(center, size).snap(ctx.pixels_per_point);
@@ -101,9 +102,11 @@ impl<'a> TabBar<'a> {
         let target = dragged.unwrap_or(at(*self.selected));
         // Under the finger it follows closely; travelling to a tapped tab it
         // takes its time, so the eye can follow the glass across.
-        let follow =
-            if dragged.is_some() && !r.pressed { Tuning::new(0.12, 0.94) } else { Tuning::new(0.60, 0.90) };
+        let dragging = dragged.is_some() && !r.pressed;
+        // A tap: the slower trip with three quarters of the bounce.
+        let follow = if dragging { Tuning::new(0.12, 0.94) } else { Tuning::new(0.60, 0.925) };
         let flex = ThumbFlex::BLOB.liquid(ctx.theme.blob.liquidity);
+        let flex = if dragging { flex } else { flex.softened(TAP_BOUNCE) };
         let f = d.step_flex(ctx, target, follow, r.held, pill, blob, flex);
         store_thumb(ctx, id, d);
         let lift = f.lift.clamp(0.0, 1.0);

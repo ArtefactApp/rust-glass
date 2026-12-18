@@ -87,6 +87,10 @@ pub struct ThumbFlex {
     pub settle: Tuning,
 }
 
+/// How much of the full bounce a lens keeps when it travels to a tapped tab
+/// or segment.
+pub const TAP_BOUNCE: f32 = 0.75;
+
 impl ThumbFlex {
     /// Thumbs, fitted to the reference footage.
     pub const THUMB: ThumbFlex = ThumbFlex {
@@ -105,6 +109,15 @@ impl ThumbFlex {
         width: 1.0,
         settle: Tuning::new(0.20, 0.95),
     };
+
+    /// The same flex with `share` of its stretch and wobble: at 0.75 the
+    /// stretch is three quarters as large and the springs a quarter of the
+    /// way to no overshoot. For a trip to a tapped place.
+    pub fn softened(self, share: f32) -> ThumbFlex {
+        let s = share.clamp(0.0, 1.0);
+        let damp = |t: Tuning| Tuning::new(t.response, t.damping + (1.0 - t.damping).max(0.0) * (1.0 - s));
+        ThumbFlex { chase: damp(self.chase), amount: self.amount * s, settle: damp(self.settle), ..self }
+    }
 
     /// Returns the flex for a material of `liquidity` (see
     /// [`Material::liquidity`](crate::Material::liquidity)). 0.5 keeps it as
@@ -127,6 +140,24 @@ impl ThumbFlex {
 }
 
 impl Thumb {
+    /// Like [`Self::step`] with the flex [`ThumbFlex::softened`] to three
+    /// quarters, for a trip to a tapped place.
+    pub fn step_calm(
+        &mut self,
+        ctx: &mut Context,
+        target: f32,
+        follow: Tuning,
+        raised: bool,
+        rest: Vec2,
+        lifted: Vec2,
+    ) -> ThumbFrame {
+        let k = (rest.y / 24.0).clamp(1.0, 3.0);
+        let flex = ThumbFlex { at: ThumbFlex::THUMB.at * k, ..ThumbFlex::THUMB }
+            .liquid(ctx.theme.lens.liquidity)
+            .softened(TAP_BOUNCE);
+        self.step_flex(ctx, target, follow, raised, rest, lifted, flex)
+    }
+
     /// `raised` keeps the droplet lifted. `rest` and `lifted` are its sizes.
     pub fn step(
         &mut self,

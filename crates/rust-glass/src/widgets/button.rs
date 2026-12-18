@@ -331,8 +331,10 @@ impl<'a> SplitButton<'a> {
     /// Shows the button and returns the index of the item that was clicked.
     pub fn show(self, ui: &mut Ui) -> Option<usize> {
         let d = 52.0;
-        let gap = 12.0;
         let n = self.items.len();
+        // The drops close up where the row would not fit, as on a phone.
+        let room = (ui.available_width() - d) / n.max(1) as f32 - d;
+        let gap = room.clamp(2.0, 12.0);
         let rect = ui.allocate(vec2(d + (d + gap) * n as f32, d));
         let id = ui.next_id();
         let mut open: bool = ui.ctx.get(id);
