@@ -7,6 +7,8 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.PerformanceHintManager;
+import android.os.Process;
 import android.util.Log;
 import android.view.Display;
 import android.view.View;
@@ -38,6 +40,24 @@ import java.io.File;
  */
 public class GlassActivity extends GameActivity {
     private static final String TAG = "rust-glass";
+    // Keep API 31 types out of this activity's fields so API 26–30 can load it.
+    private volatile Object performanceHintSession;
+
+    /** API 31-only calls, loaded only after the SDK version check. */
+    private static final class PerformanceHints {
+        static Object start(GlassActivity activity, long targetNanos) {
+            PerformanceHintManager manager = activity.getSystemService(PerformanceHintManager.class);
+            return manager == null ? null : manager.createHintSession(new int[] {Process.myTid()}, targetNanos);
+        }
+
+        static void report(Object session, long durationNanos) {
+            ((PerformanceHintManager.Session) session).reportActualWorkDuration(durationNanos);
+        }
+
+        static void close(Object session) {
+            ((PerformanceHintManager.Session) session).close();
+        }
+    }
 
     private static native void nativeInsets(int left, int top, int right, int bottom, int keyboard);
 
@@ -97,6 +117,54 @@ public class GlassActivity extends GameActivity {
         WindowManager.LayoutParams p = window.getAttributes();
         p.preferredDisplayModeId = best.getModeId();
         window.setAttributes(p);
+    }
+
+    /** Starts a CPU performance session for the native render thread. */
+    public String glassStartPerformanceHint() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            return "0";
+        }
+        try {
+            Display display = getDisplay();
+            float refreshRate = display == null ? 60.0f : display.getRefreshRate();
+            long targetNanos = Math.round(1_000_000_000.0 / Math.max(60.0, refreshRate));
+            performanceHintSession = PerformanceHints.start(this, targetNanos);
+            if (performanceHintSession == null) {
+                return "0";
+            }
+            return "1";
+        } catch (Exception | LinkageError e) {
+            Log.w(TAG, "cannot start performance hint session", e);
+            return "0";
+        }
+    }
+
+    /** Reports CPU time used to draw one frame. Called on the render thread. */
+    public void glassReportFrameWork(long durationNanos) {
+        Object session = performanceHintSession;
+        if (session == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            return;
+        }
+        try {
+            PerformanceHints.report(session, Math.max(1L, durationNanos));
+        } catch (Exception | LinkageError e) {
+            Log.w(TAG, "cannot report frame work", e);
+            performanceHintSession = null;
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        Object session = performanceHintSession;
+        performanceHintSession = null;
+        if (session != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            try {
+                PerformanceHints.close(session);
+            } catch (Exception | LinkageError e) {
+                Log.w(TAG, "cannot close performance hint session", e);
+            }
+        }
+        super.onDestroy();
     }
 
     @Override

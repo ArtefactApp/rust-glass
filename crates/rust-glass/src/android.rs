@@ -146,6 +146,36 @@ pub(crate) fn request_insets(app: &AndroidApp) {
     call_activity(app, "glassRequestInsets", None);
 }
 
+/// Starts Android's performance hint session, if the OS supports it.
+pub(crate) fn start_performance_hint(app: &AndroidApp) -> bool {
+    call_activity(app, "glassStartPerformanceHint", None).as_deref() == Some("1")
+}
+
+/// Reports the CPU work used to draw a frame to the activity's hint session.
+pub(crate) fn report_frame_work(app: &AndroidApp, duration_nanos: i64) {
+    use jni::objects::JObject;
+    use jni::strings::JNIString;
+    use jni::{JValue, JavaVM};
+
+    static LOGGED_ERROR: AtomicBool = AtomicBool::new(false);
+
+    // SAFETY: android-activity keeps the VM and the activity alive while
+    // the app runs.
+    let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) };
+    let result: Result<(), jni::errors::Error> = vm.attach_current_thread(|env| {
+        // SAFETY: a global reference held by android-activity.
+        let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr().cast()) };
+        let method = JNIString::from("glassReportFrameWork");
+        env.call_method(&activity, &method, jni::jni_sig!("(J)V"), &[JValue::Long(duration_nanos)])?;
+        Ok(())
+    });
+    if let Err(e) = result
+        && !LOGGED_ERROR.swap(true, Ordering::Relaxed)
+    {
+        log::warn!("reporting frame work: {e}");
+    }
+}
+
 /// Turns the text state of GameActivity's input connection into typed text,
 /// deletions and the composition of the input method.
 ///

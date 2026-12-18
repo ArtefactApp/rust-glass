@@ -254,6 +254,8 @@ struct Host<A: App> {
     #[cfg(target_os = "android")]
     android: android_activity::AndroidApp,
     #[cfg(target_os = "android")]
+    performance_hint: bool,
+    #[cfg(target_os = "android")]
     keyboard: crate::android::Keyboard,
     /// The finger that moves the pointer, of those on the screen.
     finger: Option<u64>,
@@ -310,6 +312,8 @@ fn run_on(
     #[cfg(target_os = "android")] android: android_activity::AndroidApp,
 ) -> Result<(), String> {
     let start = Instant::now();
+    #[cfg(target_os = "android")]
+    let performance_hint = crate::android::start_performance_hint(&android);
     let mut host = Host {
         app,
         ctx: Context::new(),
@@ -324,6 +328,8 @@ fn run_on(
         clipboard: None,
         #[cfg(target_os = "android")]
         android,
+        #[cfg(target_os = "android")]
+        performance_hint,
         #[cfg(target_os = "android")]
         keyboard: Default::default(),
         finger: None,
@@ -538,6 +544,11 @@ impl<A: App> Host<A> {
         live.gpu.queue.present(frame);
         let encode_ms = enc.elapsed().as_secs_f32() * 1000.0;
         self.info.encode_ms = smooth(self.info.encode_ms, encode_ms);
+        #[cfg(target_os = "android")]
+        if self.performance_hint {
+            let work_nanos = ((ui_ms + encode_ms).max(0.0) * 1_000_000.0) as i64;
+            crate::android::report_frame_work(&self.android, work_nanos);
+        }
         self.info.gpu = live.renderer.frame_stats;
         let last = FrameTimes { ui_ms, encode_ms, gpu_ms: self.info.gpu.gpu_ms_last, interval_ms: interval };
         self.info.last = last;

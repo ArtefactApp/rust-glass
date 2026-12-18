@@ -84,10 +84,19 @@ impl Gpu {
         }))
         .map_err(|e| format!("no graphics adapter: {e}"))?;
         let features = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
+        let adapter_limits = adapter.limits();
+        let required_limits = if cfg!(target_os = "android") {
+            // GLES devices do not all meet WebGPU's defaults for buffer
+            // counts. The renderer fits within downlevel defaults; keep the
+            // adapter's full texture dimensions for high-density displays.
+            wgpu::Limits::downlevel_defaults().using_resolution(adapter_limits)
+        } else {
+            wgpu::Limits::default().using_resolution(adapter_limits)
+        };
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("rust-glass"),
             required_features: features,
-            required_limits: wgpu::Limits::default().using_resolution(adapter.limits()),
+            required_limits,
             memory_hints: wgpu::MemoryHints::MemoryUsage,
             ..Default::default()
         }))
