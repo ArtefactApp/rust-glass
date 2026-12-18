@@ -140,6 +140,11 @@ pub(crate) fn set_dark(app: &AndroidApp, dark: bool) {
     call_activity(app, "glassDarkTheme", Some(if dark { "1" } else { "0" }));
 }
 
+/// Moves the app to the background, as Back does on an app's first screen.
+pub(crate) fn move_to_back(app: &AndroidApp) {
+    call_activity(app, "glassMoveToBack", None);
+}
+
 /// Asks the activity to report its insets again: they may have arrived
 /// before the library was loaded.
 pub(crate) fn request_insets(app: &AndroidApp) {

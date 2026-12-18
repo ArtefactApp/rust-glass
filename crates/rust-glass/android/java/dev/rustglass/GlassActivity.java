@@ -284,6 +284,12 @@ public class GlassActivity extends GameActivity {
         }
     }
 
+    /** Moves the app to the background. Called by the library on Back. */
+    public String glassMoveToBack() {
+        runOnUiThread(() -> moveTaskToBack(true));
+        return null;
+    }
+
     /** Asks the window for its insets again, once the library is running. */
     public String glassRequestInsets() {
         runOnUiThread(() -> {

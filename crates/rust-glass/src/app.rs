@@ -628,6 +628,11 @@ impl<A: App> Host<A> {
                         open_url(&u);
                     }
                 }
+                // On Android an app does not quit: it goes to the background,
+                // as Back does on the home screen of any app.
+                #[cfg(target_os = "android")]
+                HostCommand::Close => crate::android::move_to_back(&self.android),
+                #[cfg(not(target_os = "android"))]
                 HostCommand::Close => el.exit(),
                 HostCommand::Hide => {
                     if let Some(l) = &self.live {
