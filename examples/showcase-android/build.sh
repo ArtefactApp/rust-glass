@@ -10,8 +10,14 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$here/../.."
-export ANDROID_HOME="${ANDROID_HOME:-D:/Android/Sdk}"
-export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -1)}"
+# The SDK: ANDROID_HOME if it holds one, else D:/Android/Sdk.
+if [ -z "${ANDROID_HOME:-}" ] || [ ! -d "$ANDROID_HOME/ndk" ]; then
+    export ANDROID_HOME="D:/Android/Sdk"
+fi
+# The newest NDK of the SDK, unless ANDROID_NDK_HOME names one that exists.
+if [ -z "${ANDROID_NDK_HOME:-}" ] || [ ! -d "$ANDROID_NDK_HOME" ]; then
+    export ANDROID_NDK_HOME="$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -1)"
+fi
 jobs="${JOBS:-4}"
 
 cd "$root"
