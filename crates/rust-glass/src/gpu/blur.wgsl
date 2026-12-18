@@ -28,6 +28,12 @@ fn fs(in: VOut) -> @location(0) vec4f {
     return c / 8.0;
 }
 
+// Copy of the scene into a backdrop, pixel for pixel.
+@fragment
+fn copy(in: VOut) -> @location(0) vec4f {
+    return textureLoad(src, vec2i(in.pos.xy), 0);
+}
+
 // Copy to the swapchain with a dither from 10 to 8 bits.
 @fragment
 fn present(in: VOut) -> @location(0) vec4f {

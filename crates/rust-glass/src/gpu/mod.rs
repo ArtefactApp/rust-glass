@@ -1,8 +1,8 @@
 //! wgpu renderer.
 //!
 //! A frame is split into passes. Before each pass that contains glass, the
-//! region behind that glass is copied from the scene and blurred into a mip
-//! chain, which the glass samples. Glass can therefore refract everything below
+//! region behind that glass is drawn from the scene into a backdrop and
+//! blurred into a mip chain, which the glass samples. Glass can therefore refract everything below
 //! it, including other glass. Commands that do not overlap are free to move to
 //! an earlier pass, so a window full of controls needs only a few.
 //!
@@ -711,6 +711,8 @@ struct Timing {
 struct Targets {
     size: (u32, u32),
     tex: (u32, u32),
+    // The views keep it alive; kept for clarity of ownership.
+    #[allow(dead_code)]
     scene: wgpu::Texture,
     scene_view: wgpu::TextureView,
     present_group: wgpu::BindGroup,
@@ -727,6 +729,7 @@ struct Targets {
 /// What the glass of one pass reads: the scene up to that pass, blurred into
 /// a mip chain.
 struct Level {
+    #[allow(dead_code)]
     backdrop: wgpu::Texture,
     mip_views: Vec<wgpu::TextureView>,
     mip_groups: Vec<wgpu::BindGroup>,
@@ -773,6 +776,8 @@ pub struct Renderer {
     glass_pipe: wgpu::RenderPipeline,
     half_pipe: wgpu::RenderPipeline,
     blur_pipe: wgpu::RenderPipeline,
+    /// Copies the scene into a backdrop, pixel for pixel.
+    copy_pipe: wgpu::RenderPipeline,
     present_pipe: wgpu::RenderPipeline,
     stats_pipe: wgpu::ComputePipeline,
     shape_layout: wgpu::BindGroupLayout,
@@ -992,6 +997,7 @@ impl Renderer {
         let blur_pl = pipe_layout(&[Some(&blur_layout)]);
         let blur_pipe =
             pipe("blur", &blur_pl, &blur_mod, ("vs", "fs"), TriangleList, SCENE_FORMAT, None, &[]);
+        let copy_pipe = pipe("copy", &blur_pl, &blur_mod, ("vs", "copy"), TriangleList, SCENE_FORMAT, None, &[]);
         let present_pipe =
             pipe("present", &blur_pl, &blur_mod, ("vs", "present"), TriangleList, output, None, &[]);
         let stats_pipe = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -1079,6 +1085,7 @@ impl Renderer {
             glass_pipe,
             half_pipe,
             blur_pipe,
+            copy_pipe,
             present_pipe,
             stats_pipe,
             shape_layout,
@@ -1352,9 +1359,7 @@ impl Renderer {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: SCENE_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_SRC,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
         let scene_view = scene.create_view(&Default::default());
@@ -1418,9 +1423,7 @@ impl Renderer {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: SCENE_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_DST,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
         let full = backdrop.create_view(&Default::default());
@@ -1865,19 +1868,28 @@ impl Renderer {
                         copied.push((x0, y0, x1, y1, cap.first));
                     } else if x1 > x0 && y1 > y0 {
                         fs.captured_px += (x1 - x0) as u64 * (y1 - y0) as u64;
-                        let origin = wgpu::Origin3d { x: x0, y: y0, z: 0 };
-                        let info = |texture| wgpu::TexelCopyTextureInfo {
-                            texture,
-                            mip_level: 0,
-                            origin,
-                            aspect: wgpu::TextureAspect::All,
-                        };
-                        enc.copy_texture_to_texture(
-                            info(&t.scene),
-                            info(&lv.backdrop),
-                            wgpu::Extent3d { width: x1 - x0, height: y1 - y0, depth_or_array_layers: 1 },
-                        );
                         copied.push((x0, y0, x1, y1, 0));
+                    }
+                }
+                // The sharp captures, drawn from the scene in one pass. A
+                // texture copy per capture costs far more on tiled mobile
+                // GPUs, where it breaks the work into separate passes.
+                if copied.iter().any(|c| c.4 == 0) {
+                    let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("capture"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &lv.mip_views[0],
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                        })],
+                        ..Default::default()
+                    });
+                    rp.set_pipeline(&self.copy_pipe);
+                    rp.set_bind_group(0, &t.present_group, &[]);
+                    for &(x0, y0, x1, y1, _) in copied.iter().filter(|c| c.4 == 0) {
+                        rp.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
+                        rp.draw(0..3, 0..1);
                     }
                 }
                 if !copied.is_empty() {
