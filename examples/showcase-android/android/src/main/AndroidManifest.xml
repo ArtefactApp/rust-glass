@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- Haptic feedback through the vibrator. -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+
     <!-- The apps that act on selected text (Translate...), listed in the text
          toolbar as in any text field. -->
     <queries>

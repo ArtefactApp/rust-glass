@@ -121,6 +121,11 @@ impl Widget for Slider<'_> {
             n.numeric(*self.value as f64, lo as f64, hi as f64, self.step.map(|s| s as f64));
         }
         r.changed = before != *self.value;
+        // Reaching an end is a threshold crossed.
+        let at_end = |v: f32| v <= lo || v >= hi;
+        if r.changed && at_end(*self.value) && !at_end(before) {
+            ui.ctx.haptic(crate::haptics::Feel::Tick);
+        }
         if r.hovered || r.held {
             ui.ctx.cursor = Cursor::Grab;
         }
@@ -287,6 +292,9 @@ impl Widget for Stepper<'_> {
             n.label("Increase");
         }
         res.changed = before != *self.value;
+        if res.changed {
+            ui.ctx.haptic(crate::haptics::Feel::Tick);
+        }
         let ga = crate::widgets::press::PressEffect::update(ui.ctx, &a, 1.0);
         let gb = crate::widgets::press::PressEffect::update(ui.ctx, &b, 1.0);
         let mut bar = rect;

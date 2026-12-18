@@ -401,6 +401,7 @@ impl Widget for TextEdit<'_> {
                 e.long = true;
                 e.toolbar = true;
                 e.touch_select = true;
+                ui.ctx.haptic(crate::haptics::Feel::Bloom);
             } else {
                 ui.ctx.request_repaint_after(std::time::Duration::from_secs_f64(LONG_PRESS - held + 0.002));
             }

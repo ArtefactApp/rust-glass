@@ -83,6 +83,13 @@ impl Widget for Toggle<'_> {
             n.label(self.label).toggled(*self.on);
         }
         r.changed = before != *self.on;
+        if r.changed {
+            ui.ctx.haptic(if *self.on {
+                crate::haptics::Feel::ToggleOn
+            } else {
+                crate::haptics::Feel::ToggleOff
+            });
+        }
         let home = if *self.on { x1 } else { x0 };
         // Without a drag a press only lifts the thumb where it is.
         let moved = r.pointer.is_some_and(|p| (p.x - ui.ctx.input.press_origin.x).abs() > 3.0);

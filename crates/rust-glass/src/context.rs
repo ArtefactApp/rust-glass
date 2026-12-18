@@ -242,6 +242,16 @@ pub enum HostCommand {
     Hide,
     /// Show the window and bring it to the front.
     Show,
+    /// Play a haptic feel.
+    Haptic(crate::haptics::Feel),
+    /// Play `count` ticks, `gap` milliseconds apart, rising in strength: a
+    /// fan of items spilling out.
+    HapticCascade {
+        /// Number of ticks.
+        count: u32,
+        /// Milliseconds between ticks.
+        gap: u32,
+    },
 }
 
 /// Wakes the window from another thread, for example when a download
@@ -1402,6 +1412,7 @@ impl Context {
     /// for you.
     pub fn start_drag(&mut self, source: Id, payload: Box<dyn Any>, grab: Vec2, size: Vec2) {
         self.drag = Some(Drag { source, payload, grab, size });
+        self.haptic(crate::haptics::Feel::Press);
         self.active = Some(source);
         self.repaint = true;
     }
@@ -1434,7 +1445,11 @@ impl Context {
         }
         let d = self.drag.take()?;
         self.repaint = true;
-        d.payload.downcast::<P>().ok().map(|b| *b)
+        let dropped = d.payload.downcast::<P>().ok().map(|b| *b);
+        if dropped.is_some() {
+            self.haptic(crate::haptics::Feel::Confirm);
+        }
+        dropped
     }
 
     // ----- misc -----
@@ -1528,8 +1543,30 @@ impl Context {
     }
     /// Opens or closes the popup `id`.
     pub fn set_popup(&mut self, id: Id, open: bool) {
+        let was = self.popup_open(id);
         self.open_popups.insert(id, open);
         self.repaint = true;
+        // A row chosen in the same frame plays its own feel first; the
+        // throttle then drops this one.
+        if open != was {
+            self.haptic(if open { crate::haptics::Feel::Rise } else { crate::haptics::Feel::Fall });
+        }
+    }
+
+    /// Plays a haptic feel, unless [`Theme::haptics`] is off. See
+    /// [`crate::haptics`].
+    pub fn haptic(&mut self, feel: crate::haptics::Feel) {
+        if self.theme.haptics {
+            self.host_commands.push(HostCommand::Haptic(feel));
+        }
+    }
+
+    /// Plays `count` ticks `gap` milliseconds apart, rising in strength, for
+    /// a fan of items spilling out (28 ms suits most).
+    pub fn haptic_cascade(&mut self, count: u32, gap: u32) {
+        if self.theme.haptics && count > 0 {
+            self.host_commands.push(HostCommand::HapticCascade { count, gap });
+        }
     }
     /// Opens the popup `id` if it is closed, and closes it if it is open.
     pub fn toggle_popup(&mut self, id: Id) {

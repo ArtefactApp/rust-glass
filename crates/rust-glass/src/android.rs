@@ -157,6 +157,16 @@ pub(crate) fn set_dark(app: &AndroidApp, dark: bool) {
     call_activity(app, "glassDarkTheme", Some(if dark { "1" } else { "0" }));
 }
 
+/// Plays the haptic feel with code `feel` (see `haptics::Feel`).
+pub(crate) fn haptic(app: &AndroidApp, feel: i32) {
+    call_activity_ints(app, "glassFeel", &[feel]);
+}
+
+/// Plays `count` rising ticks `gap` milliseconds apart.
+pub(crate) fn haptic_cascade(app: &AndroidApp, count: i32, gap: i32) {
+    call_activity_ints(app, "glassCascade", &[count, gap]);
+}
+
 /// The system's "remove animations" setting is on.
 pub(crate) fn animations_off(app: &AndroidApp) -> bool {
     call_activity(app, "glassAnimationsOff", None).as_deref() == Some("1")

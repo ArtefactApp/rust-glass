@@ -261,6 +261,8 @@ struct Host<A: App> {
     text_toolbar: crate::android::TextToolbarHost,
     /// The finger that moves the pointer, of those on the screen.
     finger: Option<u64>,
+    /// When the last haptic feel played, for the throttle.
+    last_haptic: Option<Instant>,
     /// Pointer events come from a touch screen.
     touch: bool,
     redraw: bool,
@@ -337,6 +339,7 @@ fn run_on(
         #[cfg(target_os = "android")]
         text_toolbar: Default::default(),
         finger: None,
+        last_haptic: None,
         touch: false,
         redraw: true,
         was_animating: false,
@@ -639,6 +642,24 @@ impl<A: App> Host<A> {
         for c in std::mem::take(&mut self.ctx.host_commands) {
             match c {
                 HostCommand::Copy(s) => self.copy(s),
+                HostCommand::Haptic(feel) => {
+                    let now = Instant::now();
+                    let recent =
+                        self.last_haptic.is_some_and(|t| (now - t).as_secs_f64() < crate::haptics::THROTTLE);
+                    if recent && !feel.always() {
+                        continue;
+                    }
+                    self.last_haptic = Some(now);
+                    #[cfg(target_os = "android")]
+                    crate::android::haptic(&self.android, feel.code());
+                }
+                HostCommand::HapticCascade { count, gap } => {
+                    self.last_haptic = Some(Instant::now());
+                    #[cfg(target_os = "android")]
+                    crate::android::haptic_cascade(&self.android, count as i32, gap as i32);
+                    #[cfg(not(target_os = "android"))]
+                    let _ = (count, gap);
+                }
                 HostCommand::OpenUrl(u) => {
                     if u.starts_with("https://") || u.starts_with("http://") {
                         #[cfg(target_os = "android")]

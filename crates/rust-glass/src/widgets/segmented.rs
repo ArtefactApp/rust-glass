@@ -138,6 +138,9 @@ impl Widget for Segmented<'_> {
             }
         }
         r.changed = before != *self.selected;
+        if r.changed {
+            ui.ctx.haptic(crate::haptics::Feel::Tick);
+        }
 
         let sel = *self.selected;
         let target = dragged.unwrap_or(cells[sel].center().x - ox);

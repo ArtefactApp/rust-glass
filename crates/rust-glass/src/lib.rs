@@ -44,6 +44,7 @@ pub mod color;
 pub mod context;
 pub mod geometry;
 pub(crate) mod gpu;
+pub mod haptics;
 pub mod headless;
 pub mod icon;
 pub mod input;
@@ -67,6 +68,7 @@ pub use app::{App, FrameInfo, FrameStats, FrameTimes, Options, Quality, WindowIc
 pub use color::Color;
 pub use context::{Context, Id, Order, Response, Sense, Waker};
 pub use geometry::{Rect, Vec2, rect, vec2};
+pub use haptics::Feel;
 pub use icon::Icon;
 pub use material::{Corner, Glass, GlassShape, Material};
 pub use motion::{Curve, MotionStyle};
@@ -79,6 +81,7 @@ pub use winit;
 /// Everything an app usually needs: `use rust_glass::prelude::*;`
 pub mod prelude {
     pub use crate::animation::{Spring, Tuning};
+    pub use crate::haptics::Feel;
     pub use crate::motion::{Curve, MotionStyle};
     pub use crate::text::{TextAlign, TextStyle, Weight};
     pub use crate::ui::Align;

@@ -96,6 +96,9 @@ impl<'a> TabBar<'a> {
             }
         }
         let changed = before != *self.selected;
+        if changed {
+            ctx.haptic(crate::haptics::Feel::Tick);
+        }
         if changed && d.lift.value < 0.3 {
             d.lift.value = 0.31;
         }

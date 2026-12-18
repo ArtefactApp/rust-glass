@@ -16,6 +16,7 @@ import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.view.ActionMode;
 import android.view.Display;
+import android.view.HapticFeedbackConstants;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
@@ -441,6 +442,172 @@ public class GlassActivity extends GameActivity {
             nativeTextCommand(command);
         } catch (UnsatisfiedLinkError e) {
             // The library is not loaded.
+        }
+    }
+
+    // ----- haptics -----
+
+    private long lastGenericHaptic;
+
+    /**
+     * Plays a haptic feel, by its code (the order of Rust's {@code Feel}):
+     * Tap, Press, Tick, ToggleOn, ToggleOff, Confirm, Reject, Rise, Fall,
+     * Spin, Thud, Bloom. Rich compositions where the vibrator supports them,
+     * the view's haptic constants elsewhere. Called by the library, which
+     * throttles them.
+     */
+    public void glassFeel(int feel) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && RichHaptics.play(this, feel)) {
+            return;
+        }
+        int constant;
+        boolean v34 = Build.VERSION.SDK_INT >= 34;
+        boolean v30 = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R;
+        switch (feel) {
+            case 0: constant = HapticFeedbackConstants.CONTEXT_CLICK; break;
+            case 1: constant = HapticFeedbackConstants.VIRTUAL_KEY; break;
+            case 2: constant = HapticFeedbackConstants.CLOCK_TICK; break;
+            case 3: constant = v34 ? HapticFeedbackConstants.TOGGLE_ON : HapticFeedbackConstants.CONTEXT_CLICK; break;
+            case 4: constant = v34 ? HapticFeedbackConstants.TOGGLE_OFF : HapticFeedbackConstants.CLOCK_TICK; break;
+            case 5: constant = v30 ? HapticFeedbackConstants.CONFIRM : HapticFeedbackConstants.CONTEXT_CLICK; break;
+            case 6: constant = v30 ? HapticFeedbackConstants.REJECT : HapticFeedbackConstants.LONG_PRESS; break;
+            case 7: case 11:
+                constant = v30 ? HapticFeedbackConstants.GESTURE_START : HapticFeedbackConstants.LONG_PRESS;
+                break;
+            case 8: constant = v30 ? HapticFeedbackConstants.GESTURE_END : HapticFeedbackConstants.CLOCK_TICK; break;
+            default: constant = HapticFeedbackConstants.LONG_PRESS; break;
+        }
+        playConstant(constant, feel == 5 || feel == 6);
+    }
+
+    /** {@code count} rising ticks, {@code gap} ms apart. Called by the library. */
+    public void glassCascade(int count, int gap) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && RichHaptics.cascade(this, count, gap)) {
+            return;
+        }
+        playConstant(HapticFeedbackConstants.CLOCK_TICK, false);
+    }
+
+    /** The view's haptic constant, at most one per 90 ms unless {@code always}. */
+    private void playConstant(int constant, boolean always) {
+        long now = android.os.SystemClock.uptimeMillis();
+        if (!always && now - lastGenericHaptic < 90) {
+            return;
+        }
+        lastGenericHaptic = now;
+        runOnUiThread(() -> mSurfaceView.performHapticFeedback(constant));
+    }
+
+    /** Compositions of vibration primitives, API 30 and later. */
+    private static final class RichHaptics {
+        private static android.os.Vibrator vibrator;
+        private static Boolean rich;
+        private static boolean spin;
+        private static boolean thud;
+
+        private static android.os.Vibrator vibrator(Context c) {
+            if (vibrator == null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    android.os.VibratorManager m = c.getSystemService(android.os.VibratorManager.class);
+                    vibrator = m != null ? m.getDefaultVibrator() : null;
+                } else {
+                    vibrator = (android.os.Vibrator) c.getSystemService(Context.VIBRATOR_SERVICE);
+                }
+            }
+            return vibrator;
+        }
+
+        private static boolean supported(android.os.Vibrator v, int... primitives) {
+            for (boolean b : v.arePrimitivesSupported(primitives)) {
+                if (!b) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        /** The vibrator supports CLICK, TICK, QUICK_RISE and QUICK_FALL. */
+        private static boolean rich(Context c) {
+            if (rich == null) {
+                android.os.Vibrator v = vibrator(c);
+                boolean r = v != null && v.hasVibrator() && supported(v,
+                        android.os.VibrationEffect.Composition.PRIMITIVE_CLICK,
+                        android.os.VibrationEffect.Composition.PRIMITIVE_TICK,
+                        android.os.VibrationEffect.Composition.PRIMITIVE_QUICK_RISE,
+                        android.os.VibrationEffect.Composition.PRIMITIVE_QUICK_FALL);
+                if (r) {
+                    spin = supported(v, android.os.VibrationEffect.Composition.PRIMITIVE_SPIN);
+                    thud = supported(v, android.os.VibrationEffect.Composition.PRIMITIVE_THUD);
+                }
+                rich = r;
+                Log.i(TAG, "haptics: " + (r ? "rich compositions" : "haptic constants")
+                        + (r ? ", spin " + spin + ", thud " + thud : ""));
+            }
+            return rich;
+        }
+
+        static boolean play(Context c, int feel) {
+            if (!rich(c)) {
+                return false;
+            }
+            final int click = android.os.VibrationEffect.Composition.PRIMITIVE_CLICK;
+            final int tick = android.os.VibrationEffect.Composition.PRIMITIVE_TICK;
+            final int rise = android.os.VibrationEffect.Composition.PRIMITIVE_QUICK_RISE;
+            final int fall = android.os.VibrationEffect.Composition.PRIMITIVE_QUICK_FALL;
+            android.os.VibrationEffect.Composition k = android.os.VibrationEffect.startComposition();
+            switch (feel) {
+                case 0: k.addPrimitive(click, 0.55f); break;
+                case 1: k.addPrimitive(tick, 0.45f); break;
+                case 2: k.addPrimitive(tick, 0.8f); break;
+                case 3: k.addPrimitive(click, 0.8f).addPrimitive(tick, 0.5f, 40); break;
+                case 4: k.addPrimitive(tick, 0.7f); break;
+                case 5: k.addPrimitive(click, 0.6f).addPrimitive(click, 1.0f, 70); break;
+                case 6: k.addPrimitive(fall, 0.7f).addPrimitive(click, 0.6f, 30).addPrimitive(click, 0.6f, 60); break;
+                case 7: k.addPrimitive(rise, 0.55f).addPrimitive(click, 0.7f, 10); break;
+                case 8: k.addPrimitive(fall, 0.5f); break;
+                case 9:
+                    if (spin) {
+                        k.addPrimitive(android.os.VibrationEffect.Composition.PRIMITIVE_SPIN, 0.7f)
+                                .addPrimitive(click, 0.6f, 40);
+                    } else {
+                        k.addPrimitive(rise, 0.5f).addPrimitive(fall, 0.5f).addPrimitive(click, 0.6f, 20);
+                    }
+                    break;
+                case 10:
+                    if (thud) {
+                        k.addPrimitive(android.os.VibrationEffect.Composition.PRIMITIVE_THUD, 0.7f);
+                    } else {
+                        k.addPrimitive(click, 1.0f);
+                    }
+                    break;
+                default: k.addPrimitive(rise, 0.8f).addPrimitive(click, 1.0f, 20); break;
+            }
+            vibrate(c, k.compose());
+            return true;
+        }
+
+        static boolean cascade(Context c, int count, int gap) {
+            if (!rich(c) || count <= 0) {
+                return false;
+            }
+            android.os.VibrationEffect.Composition k = android.os.VibrationEffect.startComposition();
+            for (int i = 1; i <= count; i++) {
+                k.addPrimitive(android.os.VibrationEffect.Composition.PRIMITIVE_TICK,
+                        0.35f + 0.4f * i / count, i == 1 ? 0 : gap);
+            }
+            vibrate(c, k.compose());
+            return true;
+        }
+
+        /** As touch feedback, so the phone's touch vibration strength applies. */
+        private static void vibrate(Context c, android.os.VibrationEffect effect) {
+            android.os.Vibrator v = vibrator(c);
+            if (Build.VERSION.SDK_INT >= 33) {
+                v.vibrate(effect, android.os.VibrationAttributes.createForUsage(
+                        android.os.VibrationAttributes.USAGE_TOUCH));
+            } else {
+                v.vibrate(effect);
+            }
         }
     }
 

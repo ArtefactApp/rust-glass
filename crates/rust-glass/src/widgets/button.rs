@@ -171,6 +171,9 @@ impl Widget for Button<'_> {
             None => ui.next_id(),
         };
         let r = ui.interact(id, rect, Sense::Click);
+        if r.clicked && self.kind != ButtonKind::Plain {
+            ui.ctx.haptic(crate::haptics::Feel::Tap);
+        }
         if let Some(n) = ui.access(id, Role::Button, rect) {
             n.label(if self.label.is_empty() { self.icon.map_or("", Icon::name) } else { self.label });
             if self.selected {
@@ -285,6 +288,7 @@ impl<'a> ButtonGroup<'a> {
             ui.ctx.focusable(res.id);
             if res.clicked {
                 clicked = Some(i);
+                ui.ctx.haptic(crate::haptics::Feel::Tap);
             }
             let g = PressEffect::update(ui.ctx, &res, 1.0);
             press = press.max(g.amount);
@@ -342,6 +346,13 @@ impl<'a> SplitButton<'a> {
         let main = ui.interact(id.with("main"), home, Sense::Click);
         if main.clicked {
             open = !open;
+            // The drops spill out with a tick each.
+            if open {
+                ui.ctx.haptic(crate::haptics::Feel::Rise);
+                ui.ctx.haptic_cascade(n as u32, 28);
+            } else {
+                ui.ctx.haptic(crate::haptics::Feel::Fall);
+            }
         }
         if let Some(n) = ui.access(main.id, Role::Button, home) {
             n.label(self.icon.name()).expanded(open);
@@ -373,6 +384,7 @@ impl<'a> SplitButton<'a> {
             if res.clicked {
                 clicked = Some(i);
                 ui.ctx.set(id, false);
+                ui.ctx.haptic(crate::haptics::Feel::Tap);
             }
             shapes.push(
                 GlassShape::new(g.rect, Corner::Capsule).tint(Some(item.1.alpha(0.62 * t.clamp(0.0, 1.0)))),

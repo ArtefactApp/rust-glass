@@ -33,6 +33,11 @@ impl Widget for Checkbox<'_> {
         if r.clicked {
             *self.on = !*self.on;
             r.changed = true;
+            ui.ctx.haptic(if *self.on {
+                crate::haptics::Feel::ToggleOn
+            } else {
+                crate::haptics::Feel::ToggleOff
+            });
         }
         if let Some(n) = ui.access(r.id, Role::CheckBox, r.rect) {
             n.label(self.label).toggled(*self.on);
@@ -148,6 +153,9 @@ impl Ui<'_> {
         if r.clicked {
             r.changed = *value != this;
             *value = this;
+            if r.changed {
+                self.ctx.haptic(crate::haptics::Feel::Tick);
+            }
         }
         r
     }

@@ -68,6 +68,13 @@ impl Widget for MenuItem<'_> {
         {
             r.clicked = true;
         }
+        if r.clicked {
+            ui.ctx.haptic(if self.destructive {
+                crate::haptics::Feel::Reject
+            } else {
+                crate::haptics::Feel::Tap
+            });
+        }
         let h = ui.ctx.animate_bool(r.id, r.hovered, Tuning::SNAP);
         let st = TextStyle::new(ui.ctx.theme.body_size).weight(Weight::Medium);
         let l = ui.layout_text(self.label, &st);
