@@ -14,7 +14,7 @@ use android_activity::AndroidApp;
 use android_activity::input::{ImeOptions, InputType, TextInputAction, TextInputState, TextSpan};
 
 use crate::context::Waker;
-use crate::input::{Event, Key};
+use crate::input::{Event, ImeField, ImeState, Key};
 
 /// Left, top, right and bottom insets of the system bars and the cutout, then
 /// the bottom inset of the keyboard, in pixels.
@@ -176,60 +176,149 @@ pub(crate) fn report_frame_work(app: &AndroidApp, duration_nanos: i64) {
     }
 }
 
-/// Turns the text state of GameActivity's input connection into typed text,
-/// deletions and the composition of the input method.
-///
-/// The connection holds the text typed since the field got focus. The part
-/// outside the composing region is committed; when it changes, the
-/// difference is sent as backspaces and text, as if typed at the caret.
+/// Calls a method of the activity that takes ints and returns nothing.
+fn call_activity_ints(app: &AndroidApp, name: &str, args: &[i32]) {
+    use jni::objects::JObject;
+    use jni::strings::JNIString;
+    use jni::{JValue, JavaVM};
+    // SAFETY: android-activity keeps the VM and the activity alive while
+    // the app runs.
+    let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) };
+    let sig = format!("({})V", "I".repeat(args.len()));
+    let result: Result<(), jni::errors::Error> = vm.attach_current_thread(|env| {
+        // SAFETY: a global reference held by android-activity.
+        let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr().cast()) };
+        let values: Vec<JValue> = args.iter().map(|v| JValue::Int(*v)).collect();
+        let sig = jni::signature::RuntimeMethodSignature::from_str(&sig)?;
+        env.call_method(&activity, JNIString::from(name), sig.method_signature(), &values)?;
+        Ok(())
+    });
+    if let Err(e) = result {
+        log::warn!("{name}: {e}");
+    }
+}
+
+/// Byte offset in `s` of the UTF-16 offset `u`.
+fn byte_at(s: &str, u: usize) -> usize {
+    let mut units = 0;
+    for (i, c) in s.char_indices() {
+        if units >= u {
+            return i;
+        }
+        units += c.len_utf16();
+    }
+    s.len()
+}
+
+/// UTF-16 offset of the byte offset `b` in `s`.
+fn utf16_at(s: &str, b: usize) -> usize {
+    let mut b = b.min(s.len());
+    while !s.is_char_boundary(b) {
+        b -= 1;
+    }
+    s[..b].encode_utf16().count()
+}
+
+fn from_android(s: &TextInputState) -> ImeState {
+    let t = &s.text;
+    ImeState {
+        text: t.clone(),
+        selection: (byte_at(t, s.selection.start), byte_at(t, s.selection.end)),
+        composing: s
+            .compose_region
+            .map(|c| (byte_at(t, c.start.min(c.end)), byte_at(t, c.start.max(c.end))))
+            .filter(|(a, b)| a < b),
+    }
+}
+
+fn to_android(s: &ImeState) -> TextInputState {
+    let t = &s.text;
+    TextInputState {
+        text: t.clone(),
+        selection: TextSpan { start: utf16_at(t, s.selection.0), end: utf16_at(t, s.selection.1) },
+        compose_region: s.composing.map(|(a, b)| TextSpan { start: utf16_at(t, a), end: utf16_at(t, b) }),
+    }
+}
+
+/// Keeps GameActivity's input connection and the focused field in step, as
+/// a native text field does: the keyboard holds the field's whole text,
+/// selection and composing word, so all its features (swipe to delete,
+/// corrections, moving the caret with the space bar, glide typing) work
+/// on the real text. Its edits come back as [`Event::ImeEdit`].
 #[derive(Default)]
 pub(crate) struct Keyboard {
     shown: bool,
-    committed: String,
-    preedit: String,
-}
-
-fn empty_state() -> TextInputState {
-    TextInputState { text: String::new(), selection: TextSpan { start: 0, end: 0 }, compose_region: None }
-}
-
-/// Byte range of `span` in `text`, snapped to character boundaries.
-fn byte_range(text: &str, span: TextSpan) -> (usize, usize) {
-    let snap = |mut i: usize| {
-        i = i.min(text.len());
-        while !text.is_char_boundary(i) {
-            i -= 1;
-        }
-        i
-    };
-    let (a, b) = (snap(span.start.min(span.end)), snap(span.start.max(span.end)));
-    (a, b)
+    /// Multi line and password, of the field the keyboard was set up for.
+    kind: (bool, bool),
+    /// The state the keyboard and the field agree on.
+    known: Option<ImeState>,
 }
 
 impl Keyboard {
-    /// Shows or hides the soft keyboard. A field that gets focus starts with
-    /// an empty connection.
-    pub(crate) fn show(&mut self, app: &AndroidApp, show: bool) {
-        if show == self.shown {
-            return;
-        }
-        self.shown = show;
-        self.committed.clear();
-        self.preedit.clear();
-        if show {
-            app.set_ime_editor_info(
-                InputType::TYPE_CLASS_TEXT,
-                TextInputAction::Done,
-                ImeOptions::IME_FLAG_NO_FULLSCREEN | ImeOptions::IMG_FLAG_NO_EXTRACT_UI,
-            );
-            app.set_text_input_state(empty_state());
-            app.show_soft_input(true);
-        } else {
-            app.hide_soft_input(true);
+    /// The keyboard was asked to show for a focused field.
+    pub(crate) fn is_shown(&self) -> bool {
+        self.shown
+    }
+
+    /// Hides the keyboard.
+    pub(crate) fn hide(&mut self, app: &AndroidApp) {
+        if self.shown {
+            app.hide_soft_input(false);
+            self.shown = false;
+            self.known = None;
         }
     }
 
-    /// Reads the connection and adds what changed to `events`.
+    /// Brings the keyboard in step with the focused field after a frame:
+    /// shows it for a field, hides it without one, and passes on changes the
+    /// field made itself (a tap that moved the caret, a paste, an undo).
+    pub(crate) fn sync(&mut self, app: &AndroidApp, field: Option<&ImeField>) {
+        let Some(f) = field else {
+            self.hide(app);
+            return;
+        };
+        let kind = (f.multiline, f.password);
+        let fresh = !self.shown || kind != self.kind;
+        if fresh {
+            let mut input = InputType::TYPE_CLASS_TEXT;
+            let mut options = ImeOptions::IME_FLAG_NO_FULLSCREEN | ImeOptions::IMG_FLAG_NO_EXTRACT_UI;
+            if f.password {
+                input |= InputType::TYPE_TEXT_VARIATION_PASSWORD;
+                options |= ImeOptions::IME_FLAG_NO_PERSONALIZED_LEARNING;
+            } else if f.multiline {
+                input |= InputType::TYPE_TEXT_FLAG_MULTI_LINE | InputType::TYPE_TEXT_FLAG_CAP_SENTENCES;
+                options |= ImeOptions::IME_FLAG_NO_ENTER_ACTION;
+            }
+            app.set_ime_editor_info(input, TextInputAction::Done, options);
+            self.kind = kind;
+        }
+        let known = self.known.as_ref();
+        if fresh || known != Some(&f.state) {
+            match known {
+                // Only the selection moved: tell the keyboard without
+                // restarting it, as a native field does.
+                Some(k) if !fresh && k.text == f.state.text => {
+                    let a = to_android(&f.state);
+                    let c = a.compose_region.map_or((-1, -1), |c| (c.start as i32, c.end as i32));
+                    call_activity_ints(
+                        app,
+                        "glassSetSelection",
+                        &[a.selection.start as i32, a.selection.end as i32, c.0, c.1],
+                    );
+                }
+                // New text (focus, paste, undo): the keyboard starts over.
+                _ => app.set_text_input_state(to_android(&f.state)),
+            }
+            self.known = Some(f.state.clone());
+        }
+        if !self.shown {
+            // Explicit, so it shows again after the user closed it.
+            app.show_soft_input(false);
+            self.shown = true;
+        }
+    }
+
+    /// Reads what the keyboard did and adds it to `events`.
     pub(crate) fn poll(&mut self, app: &AndroidApp, events: &mut Vec<Event>) -> bool {
         let actions = ACTIONS.swap(0, Ordering::AcqRel);
         if !self.shown {
@@ -238,54 +327,12 @@ impl Keyboard {
         for _ in 0..actions {
             events.push(Event::Key(Key::Enter));
         }
-        let state = app.text_input_state();
-        let (committed, preedit, cursor) = match state.compose_region {
-            Some(span) => {
-                let (a, b) = byte_range(&state.text, span);
-                let mut c = String::with_capacity(state.text.len());
-                c.push_str(&state.text[..a]);
-                c.push_str(&state.text[b..]);
-                let (s, _) = byte_range(&state.text, state.selection);
-                let caret = s.clamp(a, b) - a;
-                (c, state.text[a..b].to_string(), Some((caret, caret)))
-            }
-            None => (state.text.clone(), String::new(), None),
-        };
-        let mut changed = false;
-        if committed != self.committed {
-            let common = self
-                .committed
-                .char_indices()
-                .zip(committed.chars())
-                .find(|((_, a), b)| a != b)
-                .map_or(self.committed.len().min(committed.len()), |((i, _), _)| i);
-            // `common` is a char boundary of both strings: they agree up to it.
-            let removed = self.committed[common..].chars().count();
-            for _ in 0..removed {
-                events.push(Event::Key(Key::Backspace));
-            }
-            if !self.preedit.is_empty() {
-                events.push(Event::Preedit(String::new(), None));
-                self.preedit.clear();
-            }
-            if committed.len() > common {
-                events.push(Event::Text(committed[common..].to_string()));
-            }
-            self.committed = committed;
-            changed = true;
+        let state = from_android(&app.text_input_state());
+        if self.known.as_ref() == Some(&state) {
+            return actions > 0;
         }
-        if preedit != self.preedit {
-            events.push(Event::Preedit(preedit.clone(), cursor));
-            self.preedit = preedit;
-            changed = true;
-        }
-        changed |= actions > 0;
-        // Keep the connection short, so it stays fast and a correction never
-        // reaches far back. Only between words, with nothing composing.
-        if state.compose_region.is_none() && self.committed.len() > 64 {
-            app.set_text_input_state(empty_state());
-            self.committed.clear();
-        }
-        changed
+        self.known = Some(state.clone());
+        events.push(Event::ImeEdit(state));
+        true
     }
 }

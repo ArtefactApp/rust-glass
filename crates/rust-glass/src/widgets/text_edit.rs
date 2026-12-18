@@ -31,6 +31,8 @@ struct Edit {
     anchor: usize,
     scroll: f32,
     blink: f64,
+    /// The word a soft keyboard is composing, in bytes. Drawn underlined.
+    composing: Option<(usize, usize)>,
 }
 
 impl Edit {
@@ -47,6 +49,7 @@ impl Edit {
         };
         self.cursor = fix(self.cursor);
         self.anchor = fix(self.anchor);
+        self.composing = self.composing.map(|(a, b)| (fix(a), fix(b))).filter(|(a, b)| a < b);
     }
     fn replace(&mut self, s: &mut String, with: &str) {
         let (a, b) = self.range();
@@ -225,6 +228,24 @@ impl Widget for TextEdit<'_> {
             e.cursor = self.text.len();
             e.anchor = e.cursor;
         }
+        // A soft keyboard edited the field: it holds the whole text, so take
+        // its text, selection and composing word as they are.
+        let caret_before = (e.anchor, e.cursor);
+        let mut from_keyboard = false;
+        if r.focused
+            && let Some(k) = ui.ctx.input.ime_edit.take()
+        {
+            if k.text != *self.text {
+                let kind = if k.text.len() >= self.text.len() { Kind::Insert } else { Kind::Delete };
+                hist.record(kind, self.text, &e, now);
+                *self.text = k.text;
+            }
+            (e.anchor, e.cursor) = k.selection;
+            e.composing = k.composing;
+            e.clamp(self.text);
+            e.blink = now;
+            from_keyboard = true;
+        }
         // While an input method composes, keys belong to it.
         let preedit = if r.focused && !self.password { ui.ctx.input.preedit.clone() } else { None };
         if r.focused && preedit.is_none() {
@@ -352,6 +373,10 @@ impl Widget for TextEdit<'_> {
             e.cursor = next_word(text_ref, e.anchor);
         }
 
+        // A change made here, not by the keyboard, ends its composition.
+        if !from_keyboard && (*self.text != before || (e.anchor, e.cursor) != caret_before) {
+            e.composing = None;
+        }
         // The composition is drawn in place of the selection, underlined.
         let (a, b) = e.range();
         let (sa, sb) = (to_shown(a), to_shown(b));
@@ -361,7 +386,7 @@ impl Widget for TextEdit<'_> {
                 let at = sa + p.cursor.map_or(p.text.len(), |c| c.1.min(p.text.len()));
                 (ui.layout_text(&s, &st), at, Some((sa, sa + p.text.len())))
             }
-            None => (l, to_shown(e.cursor), None),
+            None => (l, to_shown(e.cursor), e.composing.map(|(c0, c1)| (to_shown(c0), to_shown(c1)))),
         };
 
         // Keep the caret visible.
@@ -408,12 +433,12 @@ impl Widget for TextEdit<'_> {
         }
         let off = if multi { vec2(0.0, e.scroll) } else { vec2(e.scroll, 0.0) };
         let origin = inner.min - off;
-        let caret_on = r.focused && (composing.is_some() || ((now - e.blink) % 1.06) < 0.56);
+        let caret_on = r.focused && (preedit.is_some() || ((now - e.blink) % 1.06) < 0.56);
         if r.focused {
             if r.held {
                 // Dragging past the edge scrolls a little every frame.
                 ui.ctx.request_repaint();
-            } else if composing.is_none() {
+            } else if preedit.is_none() {
                 // Wake up for the next blink only.
                 let phase = (now - e.blink) % 1.06;
                 let next = if phase < 0.56 { 0.56 - phase } else { 1.06 - phase };
@@ -421,6 +446,15 @@ impl Widget for TextEdit<'_> {
             }
             let c = origin + vec2(cx, cy);
             ui.ctx.ime_area = Some(Rect { min: c, max: c + vec2(1.0, ch) });
+            ui.ctx.ime_field = Some(crate::input::ImeField {
+                state: crate::input::ImeState {
+                    text: self.text.clone(),
+                    selection: (e.anchor, e.cursor),
+                    composing: e.composing,
+                },
+                multiline: multi,
+                password: self.password,
+            });
         }
         let hint = ui.layout_text(self.hint, &st);
         let old_clip = ui.clip;
@@ -428,7 +462,7 @@ impl Widget for TextEdit<'_> {
             ui.clip.intersect(Rect { min: inner.min - vec2(2.0, 2.0), max: inner.max + vec2(2.0, 2.0) });
         let text_color = s.text_color();
         let mut p = ui.painter();
-        if composing.is_none() && sa != sb && f > 0.01 {
+        if preedit.is_none() && sa != sb && f > 0.01 {
             for (s0, s1, top, height) in spans(&l, sa, sb) {
                 let sel = Rect { min: origin + vec2(s0, top), max: origin + vec2(s1, top + height) };
                 p.fill(sel, 3.0, accent.alpha(0.30 * f));

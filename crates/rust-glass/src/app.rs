@@ -458,6 +458,11 @@ impl<A: App> Host<A> {
             {
                 self.ctx.reveal = Some((f, 3));
             }
+            // The keyboard was closed by the user (the back gesture or its own
+            // button): the field lets go of focus, so a tap opens it again.
+            if insets[4] == 0.0 && self.ctx.insets[4] > 0.0 && self.keyboard.is_shown() {
+                self.ctx.focus = None;
+            }
             self.ctx.insets = insets;
         }
         let size = vec2(width as f32, height as f32) / ppp;
@@ -470,9 +475,7 @@ impl<A: App> Host<A> {
         }
         #[cfg(target_os = "android")]
         {
-            if live.ime.is_some() != self.ctx.ime_area.is_some() {
-                self.keyboard.show(&self.android, self.ctx.ime_area.is_some());
-            }
+            self.keyboard.sync(&self.android, self.ctx.ime_field.as_ref());
             live.ime = self.ctx.ime_area;
         }
         #[cfg(not(target_os = "android"))]
@@ -768,7 +771,7 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
             live.ime = None;
         }
         #[cfg(target_os = "android")]
-        self.keyboard.show(&self.android, false);
+        self.keyboard.hide(&self.android);
         if self.finger.take().is_some() {
             self.events.extend([Event::PointerUp, Event::PointerLeft]);
         }

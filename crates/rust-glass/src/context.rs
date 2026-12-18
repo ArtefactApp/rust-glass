@@ -294,10 +294,14 @@ pub struct Context {
     pub screen: Rect,
     /// Physical pixels per point, from the display scale.
     pub pixels_per_point: f32,
-    /// The part of [`Self::screen`] that system bars, a display cutout and
-    /// the soft keyboard leave free. Lay out controls inside it and let
-    /// backgrounds fill the screen. The same as the screen on desktop.
+    /// The part of [`Self::screen`] that system bars and a display cutout
+    /// leave free. Lay out controls inside it and let backgrounds fill the
+    /// screen. The same as the screen on desktop.
     pub safe_area: Rect,
+    /// Height of the soft keyboard in points, 0 while it is hidden. It covers
+    /// the bottom of the screen; move up what must stay visible while typing,
+    /// such as the content around a focused field.
+    pub keyboard_height: f32,
     /// Left, top, right and bottom insets of the safe area in points, and the
     /// height of the soft keyboard. The window host sets them.
     pub(crate) insets: [f32; 5],
@@ -317,6 +321,10 @@ pub struct Context {
     /// Caret of the focused text field, where an input method shows its
     /// candidates. The field sets it every frame it has focus.
     pub ime_area: Option<Rect>,
+    /// The focused text field as a soft keyboard sees it: text, selection,
+    /// composing region and kind. The field sets it every frame it has
+    /// focus; the window host keeps the keyboard in step with it.
+    pub ime_field: Option<crate::input::ImeField>,
     next_image: u32,
     /// State by id: the value, and the frame and time it was last used.
     states: HashMap<(Id, TypeId), Stored>,
@@ -406,6 +414,7 @@ impl Context {
             screen: Rect::default(),
             pixels_per_point: 1.0,
             safe_area: Rect::default(),
+            keyboard_height: 0.0,
             insets: [0.0; 5],
             clear_color: Color::gray(0.85),
             quality: crate::Quality::Auto,
@@ -415,6 +424,7 @@ impl Context {
             removed_images: Vec::new(),
             recycled_image_buffers: Vec::new(),
             ime_area: None,
+            ime_field: None,
             next_image: 1,
             states: HashMap::new(),
             retention: 300.0,
@@ -466,14 +476,16 @@ impl Context {
         self.pixels_per_point = ppp;
         self.screen = Rect::from_min_size(Vec2::ZERO, size);
         let [left, top, right, bottom, keyboard] = self.insets;
-        self.safe_area = Rect { min: vec2(left, top), max: size - vec2(right, bottom.max(keyboard)) }
-            .intersect(self.screen);
+        self.safe_area =
+            Rect { min: vec2(left, top), max: size - vec2(right, bottom) }.intersect(self.screen);
+        self.keyboard_height = keyboard.min(size.y);
         self.cursor = Cursor::Default;
         self.repaint = false;
         self.relayout = false;
         self.repaint_at = None;
         self.hidden = 0;
         self.ime_area = None;
+        self.ime_field = None;
         self.reveal_rect = None;
         self.input.begin(events, time);
         self.access.nodes.clear();

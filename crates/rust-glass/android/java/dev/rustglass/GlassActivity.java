@@ -9,11 +9,15 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.PerformanceHintManager;
 import android.os.Process;
+import android.text.Editable;
+import android.text.Selection;
 import android.util.Log;
 import android.view.Display;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
+import android.view.inputmethod.BaseInputConnection;
+import android.view.inputmethod.InputMethodManager;
 
 import androidx.core.graphics.Insets;
 import androidx.core.view.WindowCompat;
@@ -21,6 +25,7 @@ import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 
 import com.google.androidgamesdk.GameActivity;
+import com.google.androidgamesdk.gametextinput.State;
 
 import java.io.File;
 
@@ -232,6 +237,51 @@ public class GlassActivity extends GameActivity {
             c.setAppearanceLightNavigationBars(light);
         });
         return null;
+    }
+
+    private java.lang.reflect.Field inputConnectionField;
+
+    /**
+     * Moves the selection and composing region of the keyboard's text without
+     * restarting the keyboard, as a native text field does when the user
+     * moves the caret: the connection's text, the keyboard and the native
+     * side all learn the new selection. Offsets are UTF-16. Called by the
+     * library on its thread, like GameTextInput's own setState.
+     */
+    public void glassSetSelection(int start, int end, int composeStart, int composeEnd) {
+        try {
+            if (inputConnectionField == null) {
+                inputConnectionField = InputEnabledSurfaceView.class.getDeclaredField("mInputConnection");
+                inputConnectionField.setAccessible(true);
+            }
+            com.google.androidgamesdk.gametextinput.InputConnection ic =
+                    (com.google.androidgamesdk.gametextinput.InputConnection) inputConnectionField.get(mSurfaceView);
+            if (ic == null) {
+                return;
+            }
+            Editable text = ic.getEditable();
+            int n = text.length();
+            start = Math.max(0, Math.min(start, n));
+            end = Math.max(0, Math.min(end, n));
+            Selection.setSelection(text, start, end);
+            if (composeStart >= 0 && composeEnd > composeStart && composeEnd <= n) {
+                BaseInputConnection.setComposingSpans(text);
+                text.setSpan(new android.text.style.UnderlineSpan(), composeStart, composeEnd,
+                        android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE | android.text.Spanned.SPAN_COMPOSING);
+            } else {
+                BaseInputConnection.removeComposingSpans(text);
+                composeStart = -1;
+                composeEnd = -1;
+            }
+            InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+            if (imm != null) {
+                imm.updateSelection(mSurfaceView, start, end, composeStart, composeEnd);
+            }
+            // The native copy of the state, so the library reads it back.
+            stateChanged(new State(text.toString(), start, end, composeStart, composeEnd), false);
+        } catch (Exception | LinkageError e) {
+            Log.w(TAG, "cannot move the selection", e);
+        }
     }
 
     /** Asks the window for its insets again, once the library is running. */

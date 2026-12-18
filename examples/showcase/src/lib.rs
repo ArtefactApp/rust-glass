@@ -161,14 +161,17 @@ impl App for Showcase {
 
     fn update(&mut self, ctx: &mut Context, info: &FrameInfo) {
         self.wallpaper(ctx);
-        // The wallpaper fills the screen; the rest stays clear of system bars,
-        // a display cutout and the soft keyboard.
+        // The wallpaper fills the screen; the rest stays clear of system bars
+        // and a display cutout.
         let safe = ctx.safe_area;
         let sidebar = Rect {
             min: safe.min + vec2(MARGIN, MARGIN),
             max: vec2(safe.min.x + MARGIN + SIDEBAR_WIDTH, safe.max.y - MARGIN),
         };
-        let page = Rect { min: vec2(sidebar.max.x + MARGIN, safe.min.y), max: safe.max };
+        // The page ends above the soft keyboard, so the field being typed
+        // into scrolls into view; the sidebar stays where it is.
+        let bottom = safe.max.y.min(ctx.screen.max.y - ctx.keyboard_height);
+        let page = Rect { min: vec2(sidebar.max.x + MARGIN, safe.min.y), max: vec2(safe.max.x, bottom) };
         pages::show(self, ctx, info, page);
         self.sidebar(ctx, sidebar);
     }

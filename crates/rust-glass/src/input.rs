@@ -73,10 +73,44 @@ pub enum Event {
     Preedit(String, Option<(usize, usize)>),
     /// A request from assistive technology, such as a screen reader.
     Access(Id, Action),
+    /// The soft keyboard edited the focused field: its whole text, selection
+    /// and composing region, as the keyboard has them. The field takes them
+    /// as they are, so every feature of the keyboard (swipe to delete,
+    /// corrections, moving the caret with the space bar) works on the real
+    /// text. See [`ImeState`].
+    ImeEdit(ImeState),
     /// The pointer events that follow come from a finger on a touch screen
     /// (`true`) or from a mouse (`false`). A finger that moves over a scroll
     /// area scrolls it, and throws it when lifted while moving.
     Touch(bool),
+}
+
+/// The text of a field shared with a soft keyboard. Offsets are in bytes.
+///
+/// The focused field publishes its state in
+/// [`Context::ime_field`](crate::Context::ime_field) every frame, and the
+/// window host hands it to the keyboard; edits of the keyboard come back as
+/// [`Event::ImeEdit`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ImeState {
+    /// The whole text of the field.
+    pub text: String,
+    /// Selection as anchor and caret. Equal for a plain caret.
+    pub selection: (usize, usize),
+    /// The word the keyboard is composing, which it may still replace. Drawn
+    /// underlined.
+    pub composing: Option<(usize, usize)>,
+}
+
+/// The focused field as a soft keyboard sees it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ImeField {
+    /// Text, selection and composing region.
+    pub state: ImeState,
+    /// Enter starts a new line instead of finishing.
+    pub multiline: bool,
+    /// The text is hidden; the keyboard must not learn or suggest from it.
+    pub password: bool,
 }
 
 /// Text an input method is composing, shown at the caret of the focused
@@ -123,6 +157,9 @@ pub struct Input {
     pub preedit: Option<Preedit>,
     /// The pointer is a finger on a touch screen, see [`Event::Touch`].
     pub touch: bool,
+    /// The last edit of the soft keyboard this frame. The focused field
+    /// takes it.
+    pub ime_edit: Option<ImeState>,
     last_press: f64,
     /// A press and its release in the same frame: the release waits one frame.
     deferred_up: bool,
@@ -150,6 +187,7 @@ impl Input {
         self.scroll = Vec2::ZERO;
         self.keys.clear();
         self.text.clear();
+        self.ime_edit = None;
         if std::mem::take(&mut self.deferred_leave) {
             self.pointer = None;
         }
@@ -208,6 +246,7 @@ impl Input {
                 }
                 Event::Access(..) => {}
                 Event::Touch(t) => self.touch = *t,
+                Event::ImeEdit(s) => self.ime_edit = Some(s.clone()),
                 Event::Modifiers(m) => self.modifiers = *m,
                 Event::Focus(f) => {
                     self.focused = *f;
