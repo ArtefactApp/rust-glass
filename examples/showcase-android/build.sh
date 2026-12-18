@@ -4,6 +4,7 @@
 #
 #   examples/showcase-android/build.sh            # release
 #   examples/showcase-android/build.sh install    # and install with adb
+#   ABIS="arm64-v8a x86_64" examples/showcase-android/build.sh   # and for the emulator
 #
 # Needs ANDROID_HOME (or the SDK at D:/Android/Sdk), an NDK, JDK 17+ and
 # cargo-ndk. Builds with -j 4 to stay within memory on a 16 GB machine.
@@ -21,7 +22,10 @@ fi
 jobs="${JOBS:-4}"
 
 cd "$root"
-cargo ndk -t arm64-v8a -P 26 -o "$here/android/src/main/jniLibs" build --release -p showcase-android -j "$jobs"
+# ABIS="arm64-v8a x86_64" also builds for the x86_64 emulator.
+targets=""
+for abi in ${ABIS:-arm64-v8a}; do targets="$targets -t $abi"; done
+cargo ndk $targets -P 26 -o "$here/android/src/main/jniLibs" build --release -p showcase-android -j "$jobs"
 
 cd "$here/android"
 ./gradlew --no-daemon -q assembleRelease
