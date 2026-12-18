@@ -170,6 +170,28 @@ struct Hit {
     scroll: u8,
 }
 
+/// A finger on a touch screen that may become a scroll.
+#[derive(Clone, Debug)]
+struct Pan {
+    /// The scroll areas under the finger when it went down, by axis.
+    areas: [Option<Id>; 2],
+    /// The finger went down on a widget that drags itself, such as a slider.
+    blocked: bool,
+    /// The axis being scrolled, once the finger moved far enough.
+    axis: Option<usize>,
+    /// Movement of the finger along `axis` this frame, in points.
+    delta: f32,
+    /// Recent positions of the finger along `axis` and their time.
+    samples: Vec<(f64, f32)>,
+    /// The finger was lifted last frame.
+    ended: bool,
+    /// Where the finger was last seen. It is gone in the frame it lifts.
+    last: Vec2,
+}
+
+/// How far a finger moves before a press becomes a scroll, in points.
+const TOUCH_SLOP: f32 = 8.0;
+
 struct Layer {
     id: Id,
     order: Order,
@@ -272,6 +294,13 @@ pub struct Context {
     pub screen: Rect,
     /// Physical pixels per point, from the display scale.
     pub pixels_per_point: f32,
+    /// The part of [`Self::screen`] that system bars, a display cutout and
+    /// the soft keyboard leave free. Lay out controls inside it and let
+    /// backgrounds fill the screen. The same as the screen on desktop.
+    pub safe_area: Rect,
+    /// Left, top, right and bottom insets of the safe area in points, and the
+    /// height of the soft keyboard. The window host sets them.
+    pub(crate) insets: [f32; 5],
     /// Color behind everything.
     pub clear_color: Color,
     /// How far glass may be simplified to keep up with the display. Windows
@@ -301,6 +330,15 @@ pub struct Context {
     prev_hits: Vec<Hit>,
     pub(crate) hovered: Option<Id>,
     scroll_target: [Option<Id>; 2],
+    /// A finger that moves over a scroll area.
+    pan: Option<Pan>,
+    /// A scroll area a finger threw: its id, the axis and the speed of the
+    /// finger in points per second.
+    fling: Option<(Id, usize, f32)>,
+    /// The scroll areas under a finger that just went down.
+    caught: [Option<Id>; 2],
+    /// A scroll area that was still moving from a throw last frame.
+    gliding: Option<Id>,
     pub(crate) active: Option<Id>,
     pub(crate) focus: Option<Id>,
     focus_by_key: bool,
@@ -367,6 +405,8 @@ impl Context {
             frame: 0,
             screen: Rect::default(),
             pixels_per_point: 1.0,
+            safe_area: Rect::default(),
+            insets: [0.0; 5],
             clear_color: Color::gray(0.85),
             quality: crate::Quality::Auto,
             cursor: Cursor::Default,
@@ -387,6 +427,10 @@ impl Context {
             prev_hits: Vec::new(),
             hovered: None,
             scroll_target: [None; 2],
+            pan: None,
+            fling: None,
+            caught: [None; 2],
+            gliding: None,
             active: None,
             focus: None,
             focus_by_key: false,
@@ -421,6 +465,9 @@ impl Context {
         self.frame += 1;
         self.pixels_per_point = ppp;
         self.screen = Rect::from_min_size(Vec2::ZERO, size);
+        let [left, top, right, bottom, keyboard] = self.insets;
+        self.safe_area = Rect { min: vec2(left, top), max: size - vec2(right, bottom.max(keyboard)) }
+            .intersect(self.screen);
         self.cursor = Cursor::Default;
         self.repaint = false;
         self.relayout = false;
@@ -493,6 +540,7 @@ impl Context {
                 }
             }
         }
+        self.update_pan();
         if self.input.pressed {
             self.focus_by_key = false;
             if self.hovered != self.focus {
@@ -930,6 +978,112 @@ impl Context {
             if x && self.scroll_target[0] == Some(id) { s.x } else { 0.0 },
             if y && self.scroll_target[1] == Some(id) { s.y } else { 0.0 },
         )
+    }
+
+    /// Follows a finger that may scroll: once it moves past the slop over a
+    /// scroll area, the press is taken from the widget under it and the
+    /// movement scrolls the area. Lifted while moving, it throws the area.
+    fn update_pan(&mut self) {
+        if !self.input.touch {
+            self.pan = None;
+            return;
+        }
+        self.caught = [None; 2];
+        if self.pan.as_ref().is_some_and(|p| p.ended) {
+            self.pan = None;
+        }
+        if self.input.pressed {
+            let blocked = self
+                .active
+                .is_some_and(|a| self.prev_hits.iter().any(|h| h.id == a && h.sense == Sense::Drag));
+            // A finger that stops a thrown area does not press what is below.
+            if self.gliding.is_some_and(|g| self.scroll_target.contains(&Some(g))) {
+                self.active = None;
+            }
+            self.caught = self.scroll_target;
+            self.fling = None;
+            self.pan = Some(Pan {
+                areas: self.scroll_target,
+                blocked,
+                axis: None,
+                delta: 0.0,
+                samples: Vec::new(),
+                ended: false,
+                last: self.input.press_origin,
+            });
+        }
+        self.gliding = None;
+        let Some(pan) = &mut self.pan else { return };
+        let p = self.input.pointer.unwrap_or(pan.last);
+        pan.last = p;
+        if pan.axis.is_none() && !pan.blocked && (self.input.down || self.input.released) {
+            let d = p - self.input.press_origin;
+            if d.length() > TOUCH_SLOP {
+                let a = if d.x.abs() > d.y.abs() { 0 } else { 1 };
+                if pan.areas[a].is_some() {
+                    pan.axis = Some(a);
+                    // The press becomes a scroll.
+                    self.active = None;
+                } else {
+                    pan.blocked = true;
+                }
+            }
+        }
+        pan.delta = 0.0;
+        let Some(a) = pan.axis else {
+            if !self.input.down {
+                self.pan = None;
+            }
+            return;
+        };
+        let along = |v: Vec2| if a == 0 { v.x } else { v.y };
+        pan.delta = along(self.input.delta);
+        self.hovered = None;
+        let now = self.time;
+        pan.samples.retain(|(t, _)| now - t < 0.1);
+        pan.samples.push((now, along(p)));
+        self.repaint = true;
+        if !self.input.down {
+            // Speed over the last tenth of a second. A finger that stopped
+            // before it was lifted throws nothing.
+            let (t0, p0) = pan.samples[0];
+            let (t1, p1) = pan.samples[pan.samples.len() - 1];
+            let speed = if t1 - t0 > 0.005 { (p1 - p0) / (t1 - t0) as f32 } else { 0.0 };
+            if let Some(id) = pan.areas[a] {
+                self.fling = Some((id, a, speed.clamp(-8000.0, 8000.0)));
+            }
+            // This frame's movement is still delivered.
+            pan.ended = true;
+        }
+    }
+
+    /// The axis and movement of a finger scrolling the area `id` this frame.
+    pub(crate) fn touch_pan(&self, id: Id) -> Option<(usize, f32)> {
+        let p = self.pan.as_ref()?;
+        let a = p.axis?;
+        (p.areas[a] == Some(id)).then_some((a, p.delta))
+    }
+
+    /// The axis and the speed in points per second of a throw of the area
+    /// `id`, once.
+    pub(crate) fn take_fling(&mut self, id: Id) -> Option<(usize, f32)> {
+        match self.fling {
+            Some((f, a, v)) if f == id => {
+                self.fling = None;
+                Some((a, v))
+            }
+            _ => None,
+        }
+    }
+
+    /// A finger went down on the area `id` this frame, which stops a throw.
+    pub(crate) fn touch_caught(&self, id: Id) -> bool {
+        self.caught.contains(&Some(id))
+    }
+
+    /// The area `id` is still moving from a throw.
+    pub(crate) fn note_gliding(&mut self, id: Id) {
+        self.gliding = Some(id);
     }
 
     /// Returns `true` while `id` is being pressed or dragged.

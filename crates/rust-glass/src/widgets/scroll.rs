@@ -37,7 +37,17 @@ struct Axis {
     target: f32,
     content: f32,
     grab: f32,
+    /// Where a finger has moved the content to, before the give at the ends.
+    drag: Option<f32>,
+    /// Speed of a throw, in points per second.
+    speed: f32,
 }
+
+/// How fast a throw slows down: the speed falls by this factor per second,
+/// as `exp(-FRICTION * t)`. Close to iOS's normal deceleration.
+const FRICTION: f32 = 2.0;
+/// Past an end, a throw stops this much faster.
+const FRICTION_PAST_END: f32 = 24.0;
 
 #[derive(Clone, Copy, Default)]
 struct State {
@@ -183,6 +193,9 @@ impl ScrollArea {
         let wheel = ui.ctx.scroll_area_axes(id, view.intersect(ui.clip), ui.layer, self.x, self.y);
         let wheel = [wheel.x, wheel.y];
         let limit = if ui.ctx.theme.reduce_motion { 0.5 } else { 46.0 };
+        let pan = ui.ctx.touch_pan(id);
+        let fling = ui.ctx.take_fling(id);
+        let caught = ui.ctx.touch_caught(id);
         let mut shown = [0.0; 2];
         for a in 0..2 {
             let ax = &mut s.axes[a];
@@ -194,6 +207,46 @@ impl ScrollArea {
                 ax.target -= wheel[a];
                 s.last_move = ui.ctx.time;
                 ui.ctx.add_scroll_energy(wheel[a] * 0.004);
+            }
+            if caught {
+                ax.speed = 0.0;
+                ax.target = ax.offset.value;
+            }
+            if let Some((fa, v)) = fling
+                && fa == a
+            {
+                // The content moves against the finger's coordinates.
+                ax.speed = if ui.ctx.theme.reduce_motion { 0.0 } else { -v };
+            }
+            // A finger moves the content directly, and gives at the ends.
+            if let Some((pa, d)) = pan
+                && pa == a
+            {
+                let raw = ax.drag.unwrap_or(ax.target) - d;
+                ax.drag = Some(raw);
+                let inside = raw.clamp(0.0, max[a]);
+                ax.target = inside + rubber_band(raw - inside, limit);
+                ax.offset.set(ax.target);
+                s.last_move = ui.ctx.time;
+                ui.ctx.add_scroll_energy(-d * 0.004);
+                ui.ctx.request_repaint();
+                shown[a] = (ax.offset.value * ui.ctx.pixels_per_point).round() / ui.ctx.pixels_per_point;
+                continue;
+            }
+            ax.drag = None;
+            if ax.speed != 0.0 {
+                let past = ax.target != ax.target.clamp(0.0, max[a]);
+                ax.target += ax.speed * dt;
+                ax.speed *= (-dt * if past { FRICTION_PAST_END } else { FRICTION }).exp();
+                if ax.speed.abs() < 6.0 {
+                    ax.speed = 0.0;
+                }
+                if !past {
+                    ax.offset.set(ax.target);
+                }
+                s.last_move = ui.ctx.time;
+                ui.ctx.note_gliding(id);
+                ui.ctx.request_repaint();
             }
             // Past the ends the target is pulled back, so it gives and returns.
             let over = ax.target - ax.target.clamp(0.0, max[a]);
@@ -425,5 +478,68 @@ mod tests {
         assert!(masks.len() > 1);
         assert_eq!(masks[0].parent, 0);
         assert!(masks[1..].iter().all(|m| m.parent == 1));
+    }
+
+    /// Runs a frame of a 100 point high area of 40 buttons. Returns the
+    /// offset and whether a button was clicked.
+    fn touch_frame(ctx: &mut Context, t: f64, events: &[crate::input::Event]) -> (f32, bool) {
+        let (mut offset, mut clicked) = (0.0, false);
+        ctx.begin_frame(vec2(400.0, 300.0), 1.0, t, events);
+        region(ctx, "page", rect(0.0, 0.0, 400.0, 300.0), |ui| {
+            ScrollArea::new().height(100.0).show(ui, |ui| {
+                for _ in 0..40 {
+                    clicked |= ui.add(crate::widgets::button::Button::new("Row")).clicked();
+                }
+            });
+            offset = scroll_offset(ui, "scroll").y;
+        });
+        ctx.end_frame();
+        (offset, clicked)
+    }
+
+    #[test]
+    fn a_finger_scrolls_without_pressing_and_throws_on_release() {
+        use crate::input::Event;
+        let mut ctx = Context::new();
+        let mut t = 0.0;
+        let mut step = |ctx: &mut Context, events: &[Event]| {
+            t += 1.0 / 120.0;
+            touch_frame(ctx, t, events)
+        };
+        for _ in 0..3 {
+            step(&mut ctx, &[]);
+        }
+        let mut y = 80.0;
+        let mut clicked =
+            step(&mut ctx, &[Event::Touch(true), Event::PointerMoved(vec2(30.0, y)), Event::PointerDown]).1;
+        for _ in 0..8 {
+            y -= 6.0;
+            clicked |= step(&mut ctx, &[Event::PointerMoved(vec2(30.0, y))]).1;
+        }
+        let (held, c) = step(&mut ctx, &[Event::PointerUp, Event::PointerLeft]);
+        clicked |= c;
+        // The finger moved 48 points; the first 8 decided it was a scroll.
+        assert!(held > 30.0 && held <= 48.0, "offset {held}");
+        assert!(!clicked, "a scroll must not click");
+        let mut last = held;
+        for _ in 0..240 {
+            let (o, c) = step(&mut ctx, &[]);
+            assert!(!c && o >= last - 0.01, "a throw keeps going: {o} after {last}");
+            last = o;
+        }
+        assert!(last > held + 100.0, "thrown from {held} to {last}");
+
+        // A tap on an area that is still gliding only stops it.
+        let stop = step(&mut ctx, &[Event::PointerMoved(vec2(30.0, 50.0)), Event::PointerDown]).1;
+        let stop = stop | step(&mut ctx, &[Event::PointerUp, Event::PointerLeft]).1 | step(&mut ctx, &[]).1;
+        assert!(!stop, "a tap that stops a throw must not click");
+        let stopped = step(&mut ctx, &[]).0;
+        assert_eq!(step(&mut ctx, &[]).0, stopped);
+
+        // A tap at rest clicks. The buttons are 57 points wide.
+        let tap = step(&mut ctx, &[Event::PointerMoved(vec2(30.0, 50.0)), Event::PointerDown]).1;
+        let up = step(&mut ctx, &[Event::PointerUp, Event::PointerLeft]).1;
+        let after = step(&mut ctx, &[]).1;
+        assert!(tap || up || after, "a tap clicks");
     }
 }

@@ -73,6 +73,10 @@ pub enum Event {
     Preedit(String, Option<(usize, usize)>),
     /// A request from assistive technology, such as a screen reader.
     Access(Id, Action),
+    /// The pointer events that follow come from a finger on a touch screen
+    /// (`true`) or from a mouse (`false`). A finger that moves over a scroll
+    /// area scrolls it, and throws it when lifted while moving.
+    Touch(bool),
 }
 
 /// Text an input method is composing, shown at the caret of the focused
@@ -117,9 +121,17 @@ pub struct Input {
     pub focused: bool,
     /// Text an input method is composing. Persists across frames.
     pub preedit: Option<Preedit>,
+    /// The pointer is a finger on a touch screen, see [`Event::Touch`].
+    pub touch: bool,
     last_press: f64,
     /// A press and its release in the same frame: the release waits one frame.
     deferred_up: bool,
+    /// The pointer left in the frame it was released: it stays for that
+    /// frame, so the widget under it sees the click.
+    deferred_leave: bool,
+    /// The same for a press, release and leave in one frame, whose release
+    /// waits a frame.
+    deferred_leave_after_up: bool,
 }
 
 impl Input {
@@ -138,20 +150,34 @@ impl Input {
         self.scroll = Vec2::ZERO;
         self.keys.clear();
         self.text.clear();
+        if std::mem::take(&mut self.deferred_leave) {
+            self.pointer = None;
+        }
         if std::mem::take(&mut self.deferred_up) {
             self.released = true;
             self.down = false;
+            // A tap: down, up and away within one frame.
+            if self.deferred_leave_after_up {
+                self.deferred_leave_after_up = false;
+                self.deferred_leave = true;
+            }
         }
         for e in events {
             match e {
                 Event::PointerMoved(p) => {
+                    self.deferred_leave = false;
+                    self.deferred_leave_after_up = false;
                     if let Some(old) = self.pointer {
                         self.delta += *p - old;
                     }
                     self.pointer = Some(*p);
                 }
                 Event::PointerLeft => {
-                    if !self.down {
+                    if self.deferred_up {
+                        self.deferred_leave_after_up = true;
+                    } else if self.released {
+                        self.deferred_leave = true;
+                    } else if !self.down {
                         self.pointer = None;
                     }
                 }
@@ -181,6 +207,7 @@ impl Input {
                     self.preedit = (!t.is_empty()).then(|| Preedit { text: t.clone(), cursor: *c });
                 }
                 Event::Access(..) => {}
+                Event::Touch(t) => self.touch = *t,
                 Event::Modifiers(m) => self.modifiers = *m,
                 Event::Focus(f) => {
                     self.focused = *f;
@@ -199,7 +226,7 @@ impl Input {
 
     /// Another frame is needed to deliver everything.
     pub(crate) fn pending(&self) -> bool {
-        self.deferred_up
+        self.deferred_up || self.deferred_leave
     }
 
     /// Returns `true` if `key` was pressed this frame and no widget took it.
@@ -227,6 +254,27 @@ mod tests {
         assert!(i.pressed && i.down && !i.released && i.pending());
         i.begin(&[], 0.016);
         assert!(!i.pressed && !i.down && i.released);
+    }
+
+    #[test]
+    fn a_tap_clicks_where_it_lifts_and_then_leaves() {
+        let mut i = Input::new();
+        i.begin(&[Event::PointerMoved(vec2(1.0, 1.0)), Event::PointerDown], 0.0);
+        i.begin(&[Event::PointerUp, Event::PointerLeft], 0.016);
+        assert!(i.released && i.pointer.is_some() && i.pending());
+        i.begin(&[], 0.032);
+        assert!(i.pointer.is_none() && !i.pending());
+
+        // All in one frame.
+        i.begin(
+            &[Event::PointerMoved(vec2(1.0, 1.0)), Event::PointerDown, Event::PointerUp, Event::PointerLeft],
+            1.0,
+        );
+        assert!(i.pressed && i.pointer.is_some());
+        i.begin(&[], 1.016);
+        assert!(i.released && i.pointer.is_some());
+        i.begin(&[], 1.032);
+        assert!(i.pointer.is_none());
     }
 
     #[test]
