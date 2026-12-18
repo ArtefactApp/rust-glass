@@ -79,8 +79,10 @@ impl<'a> TabBar<'a> {
             d.lift.value = 0.31;
         }
         let target = dragged.unwrap_or(at(*self.selected));
+        // Under the finger it follows closely; travelling to a tapped tab it
+        // takes its time, so the eye can follow the glass across.
         let follow =
-            if dragged.is_some() && !r.pressed { Tuning::new(0.12, 0.94) } else { Tuning::new(0.30, 0.90) };
+            if dragged.is_some() && !r.pressed { Tuning::new(0.12, 0.94) } else { Tuning::new(0.60, 0.90) };
         let flex = ThumbFlex::BLOB.liquid(ctx.theme.blob.liquidity);
         let f = d.step_flex(ctx, target, follow, r.held, pill, blob, flex);
         store_thumb(ctx, id, d);

@@ -879,6 +879,9 @@ impl Context {
     /// Parts outside `clip` do not react. Only the topmost widget under the
     /// pointer is hovered.
     pub fn interact(&mut self, id: Id, rect: Rect, clip: Rect, layer: usize, sense: Sense) -> Response {
+        // On a touch screen what reacts to a press waits for the release: the
+        // finger may still turn out to scroll.
+        let sense = if self.input.touch && sense == Sense::Press { Sense::Click } else { sense };
         if self.hidden > 0 {
             return Response::idle(id, rect, None);
         }

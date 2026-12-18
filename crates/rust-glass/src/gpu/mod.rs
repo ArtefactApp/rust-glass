@@ -997,7 +997,8 @@ impl Renderer {
         let blur_pl = pipe_layout(&[Some(&blur_layout)]);
         let blur_pipe =
             pipe("blur", &blur_pl, &blur_mod, ("vs", "fs"), TriangleList, SCENE_FORMAT, None, &[]);
-        let copy_pipe = pipe("copy", &blur_pl, &blur_mod, ("vs", "copy"), TriangleList, SCENE_FORMAT, None, &[]);
+        let copy_pipe =
+            pipe("copy", &blur_pl, &blur_mod, ("vs", "copy"), TriangleList, SCENE_FORMAT, None, &[]);
         let present_pipe =
             pipe("present", &blur_pl, &blur_mod, ("vs", "present"), TriangleList, output, None, &[]);
         let stats_pipe = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
