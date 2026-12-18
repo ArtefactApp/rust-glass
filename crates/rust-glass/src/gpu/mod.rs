@@ -1650,6 +1650,19 @@ impl Renderer {
     }
 
     pub fn render(&mut self, data: &DrawData, target: &wgpu::TextureView, w: u32, h: u32) {
+        // On Vulkan (seen on an AMD RX 6800M; DX12 is fine) the first frame
+        // drawn into newly made targets loses its scene draws when no glass
+        // reads the scene before it: the clear shows, the shapes do not. Every
+        // later frame is fine, so a new target is drawn twice. This costs one
+        // frame's work at start and on resize. The cause is not found yet.
+        if self.targets.as_ref().is_none_or(|t| t.size != (w, h)) {
+            self.render_once(data, target, w, h);
+            self.damage.valid = false;
+        }
+        self.render_once(data, target, w, h);
+    }
+
+    fn render_once(&mut self, data: &DrawData, target: &wgpu::TextureView, w: u32, h: u32) {
         self.set_quality(data.quality);
         self.ensure_targets(w, h);
         let (dev, q) = (self.device.clone(), self.queue.clone());
