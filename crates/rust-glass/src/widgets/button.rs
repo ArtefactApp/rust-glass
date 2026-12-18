@@ -47,7 +47,6 @@ pub enum ButtonSize {
 ///     // Share.
 /// }
 /// # }
-
 /// ```
 #[derive(Clone, Debug)]
 pub struct Button<'a> {
