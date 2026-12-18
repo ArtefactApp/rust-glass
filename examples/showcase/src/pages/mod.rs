@@ -86,6 +86,8 @@ impl Marks {
 
 /// State of every page, so it survives switching pages.
 pub struct State {
+    /// The phone layout shows the page: no entrance blur.
+    pub phone: bool,
     shown: Option<Page>,
     /// Runs from 0 to 1 while a page appears.
     appear: Spring,
@@ -106,6 +108,7 @@ pub struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
+            phone: false,
             shown: None,
             appear: Spring::new(1.0),
             marks: Marks::default(),
@@ -126,13 +129,20 @@ impl Default for State {
 
 /// Draws the current page into `area`, the window right of the sidebar.
 pub fn show(app: &mut Showcase, ctx: &mut Context, info: &FrameInfo, area: Rect) {
+    let page = app.page;
+    show_page(app, ctx, info, area, page);
+}
+
+/// Draws `page` into `area`.
+pub fn show_page(app: &mut Showcase, ctx: &mut Context, info: &FrameInfo, area: Rect, page: Page) {
     let state = &mut app.pages;
-    match app.page {
-        Page::Player => player::show(&mut state.player, &mut state.marks, &app.covers, ctx, area),
+    let phone = state.phone;
+    match page {
+        Page::Player => player::show(&mut state.player, &mut state.marks, &app.covers, ctx, area, phone),
         Page::Lab => lab::show(&mut state.lab, ctx, info, area),
         page => scrolling_page(state, ctx, area, page),
     }
-    windows::overlays(&mut state.windows, ctx, area, app.page == Page::Windows);
+    windows::overlays(&mut state.windows, ctx, area, page == Page::Windows);
 }
 
 /// A page that is a title and a column of sections.
@@ -146,7 +156,9 @@ fn scrolling_page(state: &mut State, ctx: &mut Context, area: Rect, page: Page) 
     if state.appear.step(1.0, tuning, ctx.dt) {
         ctx.request_repaint();
     }
-    let appear = state.appear.value;
+    // On a phone the page slides in as a whole; it needs no entrance of its
+    // own, and the blur of one costs too much there.
+    let appear = if state.phone { 1.0 } else { state.appear.value };
     let rect = Rect { min: area.min + vec2(14.0, 0.0), max: area.max - vec2(10.0, 0.0) }
         .translate(vec2(0.0, 12.0 * (1.0 - appear)));
     let marks = &mut state.marks;
@@ -172,16 +184,18 @@ fn scrolling_page(state: &mut State, ctx: &mut Context, area: Rect, page: Page) 
     });
 }
 
-/// The page title, on a soft shade so it reads over any wallpaper.
+/// The page title, with a tight shadow so it reads over any wallpaper.
 fn page_title(ui: &mut Ui, title: &str) {
     let style = TextStyle::new(ui.ctx.theme.title_size + 4.0).weight(Weight::Bold);
     let layout = ui.layout_text(title, &style);
     let rect = ui.allocate(layout.size);
+    // A tight shadow under the letters keeps the title readable over any
+    // wallpaper, without a haze behind it.
     let dark = ui.surface.darkness() > 0.5;
-    let shade = if dark { Color::black(0.32) } else { Color::white(0.55) };
+    let shade = if dark { Color::black(0.35) } else { Color::white(0.6) };
     let color = ui.surface.text_color();
     let mut painter = ui.painter();
-    painter.shadow(rect.expand2(vec2(10.0, 2.0)), 14.0, 18.0, shade);
+    painter.text(rect.min + vec2(0.0, 1.0), &layout, shade);
     painter.text(rect.min, &layout, color);
 }
 
@@ -195,6 +209,16 @@ fn section(ui: &mut Ui, title: &str, f: impl FnOnce(&mut Ui)) {
     let appear = ui.opacity;
     let (_, rect) = ui.scope(|ui| rust_glass::prelude::section(ui, title, f));
     ui.painter().blur(rect, 20.0, APPEAR_BLUR * (1.0 - appear));
+}
+
+/// Controls side by side. Where they do not fit, as on a phone, the row
+/// scrolls sideways instead, `height` points high.
+fn row(ui: &mut Ui, id: &'static str, height: f32, f: impl FnOnce(&mut Ui)) {
+    if ui.available_width() >= 560.0 {
+        ui.horizontal(f);
+    } else {
+        ScrollArea::horizontal().id(id).height(height).fade_sides(0.0, 18.0).show(ui, f);
+    }
 }
 
 /// A short explanation under a section title.

@@ -7,12 +7,12 @@
         android:label="Glass Showcase"
         android:theme="@style/Theme.Showcase">
 
-        <!-- The desktop layout of the showcase needs a wide screen. -->
+        <!-- Phones get the gallery layout and turn with the device; large
+             tablets in landscape get the desktop layout. -->
         <activity
             android:name=".ShowcaseActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|layoutDirection|locale"
             android:exported="true"
-            android:screenOrientation="sensorLandscape"
             android:windowSoftInputMode="adjustResize">
             <meta-data
                 android:name="android.app.lib_name"

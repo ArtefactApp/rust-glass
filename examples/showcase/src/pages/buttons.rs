@@ -1,6 +1,6 @@
 use rust_glass::prelude::*;
 
-use super::{Marks, hint, section};
+use super::{Marks, hint, row, section};
 
 pub struct State {
     liked: bool,
@@ -15,7 +15,7 @@ impl Default for State {
 pub fn show(state: &mut State, marks: &mut Marks, ui: &mut Ui) {
     section(ui, "Styles", |ui| {
         hint(ui, "Glass buttons swell and stretch towards the pointer while pressed.");
-        ui.horizontal(|ui| {
+        row(ui, "styles", 48.0, |ui| {
             let regular = ui.add(Button::new("Regular").icon(Icon::Drop));
             marks.set("regular button", regular.rect);
             ui.add(Button::new("Prominent").prominent());
@@ -26,7 +26,7 @@ pub fn show(state: &mut State, marks: &mut Marks, ui: &mut Ui) {
     });
 
     section(ui, "Sizes", |ui| {
-        ui.horizontal(|ui| {
+        row(ui, "sizes", 58.0, |ui| {
             ui.add(Button::new("Small").small());
             ui.add(Button::new("Regular"));
             ui.add(Button::new("Large").large().icon(Icon::Star));
@@ -34,7 +34,7 @@ pub fn show(state: &mut State, marks: &mut Marks, ui: &mut Ui) {
     });
 
     section(ui, "Tinted", |ui| {
-        ui.horizontal(|ui| {
+        row(ui, "tinted", 48.0, |ui| {
             let colors = [
                 ("Red", Color::RED),
                 ("Orange", Color::ORANGE),
@@ -51,7 +51,7 @@ pub fn show(state: &mut State, marks: &mut Marks, ui: &mut Ui) {
 
     section(ui, "Icon buttons", |ui| {
         hint(ui, "Hover a button to see its name. The heart stays on when clicked.");
-        ui.horizontal(|ui| {
+        row(ui, "icons", 58.0, |ui| {
             for icon in [Icon::Plus, Icon::Search, Icon::Share, Icon::Trash] {
                 ui.add(Button::icon_only(icon)).on_hover_text(ui, icon.name());
             }
@@ -64,7 +64,7 @@ pub fn show(state: &mut State, marks: &mut Marks, ui: &mut Ui) {
 
     section(ui, "Button groups", |ui| {
         hint(ui, "Related actions share one piece of glass.");
-        ui.horizontal(|ui| {
+        row(ui, "groups", 48.0, |ui| {
             ButtonGroup::new(&[(Icon::ChevronLeft, "Back"), (Icon::ChevronRight, "Forward")]).show(ui);
             ButtonGroup::new(&[
                 (Icon::Share, "Share"),

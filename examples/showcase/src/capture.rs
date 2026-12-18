@@ -61,6 +61,7 @@ impl Rig {
             host.ctx.quality = *q;
         }
         let mut app = Showcase::new();
+        app.sync_wallpaper = true;
         app.setup(&mut host.ctx);
         Ok(Self { host, app })
     }
@@ -557,4 +558,28 @@ pub fn motion(dir: &str) -> Result<(), String> {
         rig.settle(2.0);
     }
     std::fs::write(format!("{dir}/album.txt"), report).map_err(|e| e.to_string())
+}
+
+/// Renders the phone layout: the home screen and every page, at the size of
+/// `--size` or a 1240 x 2772 phone at 3.5 pixels per point, with the safe
+/// area of its status and navigation bars.
+pub fn phone(dir: &str) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let (w, h, ppp) = SIZE.get().copied().unwrap_or((1240, 2772, 3.5));
+    let mut rig = Rig::new(w, h, ppp)?;
+    // Status bar on top, gesture bar at the bottom, as on a phone.
+    rig.host.ctx.set_insets([0.0, 139.0 / ppp, 0.0, 56.0 / ppp, 0.0]);
+    rig.app.wallpaper = DUNES;
+    rig.step(&[Event::PointerMoved(vec2(-50.0, -50.0))]);
+    rig.settle(1.5);
+    rig.save(&format!("{dir}/home.png"))?;
+    for (i, page) in Page::ALL.iter().enumerate() {
+        rig.app.wallpaper = wallpaper_for(*page);
+        rig.app.nav.open = Some(*page);
+        rig.settle(1.5);
+        rig.save(&format!("{dir}/page_{i:02}.png"))?;
+        rig.app.nav.open = None;
+        rig.settle(1.0);
+    }
+    Ok(())
 }

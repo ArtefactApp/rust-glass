@@ -12,6 +12,7 @@
 //! frame. `--quality full|reduced|low` renders them at that quality step.
 //! `--bench FILE` writes the frame budget, and `--compare BASE HEAD`
 //! fails when HEAD is more than 15 percent over the budget of BASE.
+//! `--phone DIR` renders the phone layout, its home screen and every page.
 //! `--size WxH@PPP` renders `--capture` and `--bench` at that size, such as
 //! the safe area of a phone.
 
@@ -19,6 +20,7 @@ mod art;
 mod bench;
 mod capture;
 mod pages;
+mod phone;
 
 use rust_glass::prelude::*;
 
@@ -49,6 +51,14 @@ pub struct Showcase {
     appearance: usize,
     pub covers: Vec<ImageId>,
     pub pages: pages::State,
+    /// Where the phone layout is.
+    pub(crate) nav: phone::Nav,
+    /// A wallpaper being drawn on another thread: its index and the pixels
+    /// once done.
+    pending: Option<(usize, std::sync::mpsc::Receiver<Vec<u8>>)>,
+    /// Draw wallpapers on the UI thread, for renders that must not change
+    /// from run to run.
+    sync_wallpaper: bool,
 }
 
 impl Default for Showcase {
@@ -70,6 +80,9 @@ impl Showcase {
             appearance: 0,
             covers: Vec::new(),
             pages: pages::State::default(),
+            nav: phone::Nav::default(),
+            pending: None,
+            sync_wallpaper: false,
         }
     }
 
@@ -79,22 +92,51 @@ impl Showcase {
 
     /// Draws the wallpaper behind everything, covering the window.
     fn wallpaper(&mut self, ctx: &mut Context) {
-        let new_image = if let Some((pixels, width, height)) = self.dropped_image.take() {
+        const SIZE: (u32, u32) = (1800, 1200);
+        // The image to show now, and whether it is the full one.
+        let mut new_image = None;
+        if let Some((pixels, width, height)) = self.dropped_image.take() {
             self.wallpaper = art::WALLPAPERS.len();
-            Some((pixels, width, height))
+            self.pending = None;
+            new_image = Some((pixels, width, height, true));
         } else if self.wallpaper_shown != Some(self.wallpaper) && self.wallpaper < art::WALLPAPERS.len() {
-            let (width, height) = (1800, 1200);
-            Some((art::WALLPAPERS[self.wallpaper].render(width, height), width, height))
-        } else {
-            None
-        };
-        if let Some((pixels, width, height)) = new_image {
+            let index = self.wallpaper;
+            let waker = ctx.waker();
+            if self.sync_wallpaper || waker.is_none() {
+                new_image = Some((art::WALLPAPERS[index].render(SIZE.0, SIZE.1), SIZE.0, SIZE.1, true));
+            } else if let Some((i, rx)) = &self.pending
+                && *i == index
+            {
+                if let Ok(pixels) = rx.try_recv() {
+                    new_image = Some((pixels, SIZE.0, SIZE.1, true));
+                    self.pending = None;
+                }
+            } else {
+                // Drawn on another thread: it takes about a second on a
+                // phone. The old wallpaper stays until the new one is done.
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let _ = tx.send(art::WALLPAPERS[index].render(SIZE.0, SIZE.1));
+                    if let Some(w) = waker {
+                        w.wake();
+                    }
+                });
+                self.pending = Some((index, rx));
+                // Nothing to show yet at the start: a small one, quickly.
+                if self.wallpaper_image.is_none() {
+                    new_image = Some((art::WALLPAPERS[index].render(360, 240), 360, 240, false));
+                }
+            }
+        }
+        if let Some((pixels, width, height, full)) = new_image {
             if let Some(old) = self.wallpaper_image.take() {
                 ctx.remove_image(old);
             }
             self.wallpaper_image = Some(ctx.add_image(width, height, pixels));
             self.wallpaper_aspect = width as f32 / height as f32;
-            self.wallpaper_shown = Some(self.wallpaper);
+            if full {
+                self.wallpaper_shown = Some(self.wallpaper);
+            }
         }
 
         let wallpaper_is_dark = art::WALLPAPERS.get(self.wallpaper).is_some_and(|w| w.dark);
@@ -161,6 +203,11 @@ impl App for Showcase {
 
     fn update(&mut self, ctx: &mut Context, info: &FrameInfo) {
         self.wallpaper(ctx);
+        if phone::is_phone(ctx) {
+            phone::show(self, ctx, info);
+            return;
+        }
+        self.pages.phone = false;
         // The wallpaper fills the screen; the rest stays clear of system bars
         // and a display cutout.
         let safe = ctx.safe_area;
@@ -222,14 +269,7 @@ pub(crate) fn allocations() -> u64 {
 
 /// Options of the showcase window.
 pub fn options() -> Options {
-    Options {
-        title: "rust-glass showcase".into(),
-        size: (1180.0, 800.0),
-        // On a phone, the desktop layout drawn small enough to fit: the
-        // sidebar needs about 700 points of height.
-        min_points: Some((1100.0, 700.0)),
-        ..Default::default()
-    }
+    Options { title: "rust-glass showcase".into(), size: (1180.0, 800.0), ..Default::default() }
 }
 
 /// Runs the showcase with command line `args`: a window, or one of the
@@ -260,6 +300,13 @@ pub fn main_with_args(args: Vec<String>) {
         }
     }
     let compare = args.iter().position(|a| a == "--compare").map(|i| (args.get(i + 1), args.get(i + 2)));
+    if let Some(dir) = folder("--phone") {
+        if let Err(e) = capture::phone(&dir) {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let result = match (folder("--capture"), folder("--preview"), folder("--motion")) {
         _ if compare.is_some() => match compare {
             Some((Some(base), Some(head))) => bench::compare(base, head),

@@ -56,7 +56,14 @@ fn cover_view(detail: bool) -> Id {
     Id::new(if detail { "album detail" } else { "album grid" })
 }
 
-pub fn show(state: &mut State, marks: &mut Marks, covers: &[ImageId], ctx: &mut Context, area: Rect) {
+pub fn show(
+    state: &mut State,
+    marks: &mut Marks,
+    covers: &[ImageId],
+    ctx: &mut Context,
+    area: Rect,
+    phone: bool,
+) {
     let cover = |i: usize| covers.get(i % covers.len().max(1)).copied().unwrap_or_default();
     let sheet = Rect { min: area.min + vec2(0.0, 14.0), max: area.max - vec2(14.0, 14.0) };
     region(ctx, "player", area, |ui| {
@@ -88,7 +95,10 @@ pub fn show(state: &mut State, marks: &mut Marks, covers: &[ImageId], ctx: &mut 
         });
         // The list and the album page come into focus as they appear. The
         // flying cover is on a layer of its own and stays sharp.
-        ui.painter().blur(sheet.shrink(1.0), 25.0, 8.0 * (1.0 - appear));
+        // Not on a phone: a blur over the whole sheet costs too much there.
+        if !phone {
+            ui.painter().blur(sheet.shrink(1.0), 25.0, 8.0 * (1.0 - appear));
+        }
         if state.album != before {
             // The click came in a frame that still drew the old view. Ask for
             // the next one now, or the window waits for the pointer to move.
@@ -106,10 +116,17 @@ pub fn show(state: &mut State, marks: &mut Marks, covers: &[ImageId], ctx: &mut 
         state,
         ctx,
         &cover,
-        Rect::from_center_size(vec2(center_x, bottom - 104.0), vec2(452.0, 60.0)),
+        Rect::from_center_size(
+            vec2(center_x, bottom - 104.0),
+            vec2(452.0f32.min(sheet.width() - 24.0), 60.0),
+        ),
     );
     let tab_center = vec2(center_x, bottom - 31.0);
-    TabBar::new(&mut state.tab, &TABS).show_at(ctx, Id::new("player tabs"), tab_center);
+    TabBar::new(&mut state.tab, &TABS).max_width(sheet.width() - 24.0).show_at(
+        ctx,
+        Id::new("player tabs"),
+        tab_center,
+    );
     marks.set("player tab bar", Rect::from_center_size(tab_center, vec2(400.0, 62.0)));
 }
 

@@ -22,13 +22,21 @@ impl Default for State {
 
 pub fn show(state: &mut State, ctx: &mut Context, info: &FrameInfo, area: Rect) {
     lens(state, ctx, area);
+    // On a phone the sliders stack in one column and scroll in a taller panel.
+    let narrow = area.width() < 600.0;
+    let height = if narrow { (area.height() * 0.5).max(PANEL_HEIGHT) } else { PANEL_HEIGHT };
     let panel = Rect::from_min_size(
-        vec2(area.min.x, area.max.y - 14.0 - PANEL_HEIGHT),
-        vec2(area.width() - 14.0, PANEL_HEIGHT),
+        vec2(area.min.x + if narrow { 10.0 } else { 0.0 }, area.max.y - 14.0 - height),
+        vec2(area.width() - if narrow { 20.0 } else { 14.0 }, height),
     );
     Panel::new("lab panel", panel).padding(18.0).show(ctx, |ui| {
-        ui.horizontal(|ui| {
+        if narrow {
             ui.subheading("Material");
+        }
+        super::row(ui, "presets", 40.0, |ui| {
+            if !narrow {
+                ui.subheading("Material");
+            }
             let presets = [
                 ("Regular", Material::REGULAR),
                 ("Clear", Material::CLEAR),
@@ -41,7 +49,16 @@ pub fn show(state: &mut State, ctx: &mut Context, info: &FrameInfo, area: Rect) 
                 }
             }
         });
-        parameters(state, ui);
+        if narrow {
+            let h = (ui.available_height() - 30.0).max(60.0);
+            ScrollArea::new()
+                .id("parameters")
+                .height(h)
+                .fade(10.0, 14.0)
+                .show(ui, |ui| parameters(state, ui));
+        } else {
+            parameters(state, ui);
+        }
         let gpu = info.gpu.gpu_ms.map_or("not measured".to_string(), |ms| format!("{ms:.1} ms"));
         let quality = match info.gpu.quality {
             Quality::Reduced => ", reduced quality",
@@ -115,8 +132,9 @@ fn parameters(state: &mut State, ui: &mut Ui) {
         ("Liquidity", &mut m.liquidity, 0.0, 1.0),
         ("Lens size", &mut state.size, 60.0, 260.0),
     ];
-    let rows = sliders.len().div_ceil(3);
-    ui.grid(3, 26.0, |ui, column| {
+    let columns = if ui.available_width() < 600.0 { 1 } else { 3 };
+    let rows = sliders.len().div_ceil(columns);
+    ui.grid(columns, 26.0, |ui, column| {
         ui.spacing = 4.0;
         for (name, value, min, max) in sliders.iter_mut().skip(column * rows).take(rows) {
             ui.horizontal(|ui| {

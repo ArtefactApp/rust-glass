@@ -1,0 +1,199 @@
+//! The showcase on a phone, laid out like a component gallery app: a home
+//! screen with a card for every page, and each page full screen behind a
+//! glass back button. The back gesture returns to the home screen.
+
+use rust_glass::input::Key;
+use rust_glass::prelude::*;
+
+use crate::Showcase;
+use crate::art;
+use crate::pages::{self, Page};
+
+/// The showcase uses this layout when the window is narrower than this, or
+/// shorter than [`PHONE_HEIGHT`], in points.
+pub const PHONE_WIDTH: f32 = 600.0;
+/// See [`PHONE_WIDTH`].
+pub const PHONE_HEIGHT: f32 = 480.0;
+
+/// Height of the bar with the back button, in points.
+const BAR: f32 = 56.0;
+
+/// Where the phone layout is: the home screen, or a page over it.
+pub struct Nav {
+    /// The page shown, or `None` for the home screen.
+    pub open: Option<Page>,
+    /// The page last opened. It is still drawn while it slides away.
+    shown: Option<Page>,
+    /// 0 on the home screen, 1 on a page.
+    t: Spring,
+}
+
+impl Default for Nav {
+    fn default() -> Self {
+        Self { open: None, shown: None, t: Spring::new(0.0) }
+    }
+}
+
+/// One line about each page, in the order of [`Page::ALL`].
+const ABOUT: [&str; 11] = [
+    "Album grid, mini player and tab bar",
+    "Glass, tinted and plain buttons",
+    "Sliders, switches and steppers",
+    "Segmented controls and tabs",
+    "Fields, search and passwords",
+    "Menus, pickers and popovers",
+    "Progress, toasts and alerts",
+    "Windows, sheets and dialogs",
+    "Lists, tables and reordering",
+    "Rows of a settings screen",
+    "Every glass material, side by side",
+];
+
+/// Returns `true` when the screen is the size of a phone.
+pub fn is_phone(ctx: &Context) -> bool {
+    ctx.screen.width() < PHONE_WIDTH || ctx.screen.height() < PHONE_HEIGHT
+}
+
+pub fn show(app: &mut Showcase, ctx: &mut Context, info: &FrameInfo) {
+    let width = ctx.screen.width();
+    if let Some(p) = app.nav.open {
+        app.nav.shown = Some(p);
+    }
+    // A page slides in from the right; the home screen moves a little to
+    // the left and fades, as on Android.
+    let target = app.nav.open.is_some() as u32 as f32;
+    let tuning = ctx.tuning(Tuning::new(0.34, 1.0));
+    if app.nav.t.step_within(target, tuning, ctx.dt, 0.0005) {
+        ctx.request_repaint();
+    }
+    let t = app.nav.t.value.clamp(0.0, 1.0);
+    if t < 0.999 {
+        home(app, ctx, -0.25 * width * t, 1.0 - t);
+    }
+    match app.nav.shown {
+        Some(page) if t > 0.001 => page_screen(app, ctx, info, page, width * (1.0 - t)),
+        _ => app.nav.shown = None,
+    }
+
+    // Back: what the page did not take closes it; on the home screen it
+    // leaves the app.
+    if ctx.input.take_key(Key::Escape) {
+        if app.nav.open.is_some() {
+            app.nav.open = None;
+        } else if cfg!(target_os = "android") {
+            ctx.host_commands.push(rust_glass::context::HostCommand::Close);
+        }
+    }
+}
+
+/// The area a page lays itself out in: the safe area below the bar, and
+/// above the soft keyboard.
+fn page_area(ctx: &Context, dx: f32) -> Rect {
+    let safe = ctx.safe_area;
+    let bottom = safe.max.y.min(ctx.screen.max.y - ctx.keyboard_height);
+    Rect { min: vec2(safe.min.x, safe.min.y + BAR), max: vec2(safe.max.x, bottom) }.translate(vec2(dx, 0.0))
+}
+
+fn page_screen(app: &mut Showcase, ctx: &mut Context, info: &FrameInfo, page: Page, dx: f32) {
+    let area = page_area(ctx, dx);
+    app.pages.phone = true;
+    pages::show_page(app, ctx, info, area, page);
+
+    let safe = ctx.safe_area.translate(vec2(dx, 0.0));
+    let bar = Rect { min: safe.min + vec2(12.0, 6.0), max: vec2(safe.max.x - 12.0, safe.min.y + BAR - 4.0) };
+    region(ctx, "phone bar", bar, |ui| {
+        ui.horizontal(|ui| {
+            if ui.add(Button::new("").icon(Icon::ChevronLeft)).clicked() {
+                app.nav.open = None;
+            }
+            // Scrolling pages show their title large below the bar.
+            if matches!(page, Page::Player | Page::Lab) {
+                let style = TextStyle::new(ui.ctx.theme.body_size + 2.0).weight(Weight::Semibold);
+                let color = ui.surface.text_color();
+                ui.styled_text(page.title(), style, color);
+            }
+        });
+    });
+}
+
+fn home(app: &mut Showcase, ctx: &mut Context, dx: f32, fade: f32) {
+    let safe = ctx.safe_area;
+    let bottom = safe.max.y.min(ctx.screen.max.y - ctx.keyboard_height);
+    let rect = Rect { min: safe.min, max: vec2(safe.max.x, bottom) }.translate(vec2(dx, 0.0));
+    region(ctx, "home", rect, |ui| {
+        ui.opacity = fade;
+        ScrollArea::new().id("home").fade(0.0, 28.0).show(ui, |ui| {
+            ui.padded(vec2(16.0, 0.0), |ui| {
+                ui.spacing = 12.0;
+                ui.space(20.0);
+                let title = TextStyle::new(ui.ctx.theme.title_size + 10.0).weight(Weight::Bold);
+                let color = ui.surface.text_color();
+                ui.styled_text("rust-glass", title, color);
+                let sub = TextStyle::new(ui.ctx.theme.body_size);
+                let secondary = ui.surface.secondary_color();
+                ui.styled_text("Liquid glass components", sub, secondary);
+                ui.space(4.0);
+
+                let columns = ((ui.available_width() + 12.0) / 172.0).floor().clamp(2.0, 4.0) as usize;
+                for start in (0..Page::ALL.len()).step_by(columns) {
+                    ui.grid(columns, 12.0, |ui, column| {
+                        let i = start + column;
+                        if i < Page::ALL.len() && card(ui, i) {
+                            app.nav.open = Some(Page::ALL[i]);
+                        }
+                    });
+                }
+                ui.space(4.0);
+                appearance(app, ui);
+                ui.space(24.0);
+            });
+        });
+    });
+}
+
+/// A card that opens a page. Returns `true` when tapped.
+fn card(ui: &mut Ui, i: usize) -> bool {
+    let (icon, title) = Page::NAVIGATION[i];
+    let w = ui.available_width();
+    let r = ui.allocate_response(vec2(w, 118.0), Sense::Click);
+    if r.hovered() {
+        ui.ctx.cursor = rust_glass::context::Cursor::Pointer;
+    }
+    let press = ui.ctx.animate_bool(r.id.with("press"), r.held, Tuning::SNAP);
+    let rect = r.rect.scale_from_center(1.0 - 0.035 * press, 1.0 - 0.035 * press);
+    let dark = ui.ctx.theme.dark;
+    let fill = ui.ctx.theme.background_color().alpha(if dark { 0.78 } else { 0.86 });
+    let accent = ui.ctx.theme.accent;
+    let text = ui.surface.text_color();
+    let secondary = ui.surface.secondary_color();
+    let name = ui.layout_text(title, &TextStyle::new(ui.ctx.theme.body_size).weight(Weight::Semibold));
+    let about =
+        ui.layout_text(ABOUT[i], &TextStyle::new(ui.ctx.theme.body_size - 2.0).wrap(rect.width() - 28.0));
+    let mut p = ui.painter();
+    p.shadow(rect.translate(vec2(0.0, 3.0)), 22.0, 14.0, Color::black(0.10));
+    p.fill(rect, 22.0, fill);
+    let badge = Rect::from_min_size(rect.min + vec2(14.0, 14.0), vec2(36.0, 36.0));
+    p.fill(badge, Corner::Capsule, accent.alpha(0.16));
+    p.icon(badge.center(), 19.0, icon, accent);
+    p.text(rect.min + vec2(14.0, 60.0), &name, text);
+    p.text(rect.min + vec2(14.0, 60.0 + name.size.y + 2.0), &about, secondary);
+    r.clicked
+}
+
+/// Glass tint, light or dark, and the wallpaper: the controls of the
+/// desktop sidebar.
+fn appearance(app: &mut Showcase, ui: &mut Ui) {
+    rust_glass::prelude::section(ui, "Appearance", |ui| {
+        ui.spacing = 8.0;
+        ui.caption("Glass: clear to tinted");
+        let mut tint = ui.ctx.theme.glass_tint;
+        if ui.slider(&mut tint, 0.0..=1.0).changed() {
+            ui.ctx.theme.glass_tint = tint;
+        }
+        let width = ui.available_width();
+        ui.add(Segmented::new(&mut app.appearance, &["Auto", "Light", "Dark"]).width(width));
+        ui.caption("Wallpaper");
+        let names: Vec<&str> = art::WALLPAPERS.iter().map(|w| w.name).collect();
+        ComboBox::new(&mut app.wallpaper, &names).width(width).show(ui);
+    });
+}

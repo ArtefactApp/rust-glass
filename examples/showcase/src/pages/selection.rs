@@ -33,9 +33,15 @@ pub fn show(state: &mut State, marks: &mut Marks, ui: &mut Ui) {
     section(ui, "Tab bar", |ui| {
         hint(ui, "Drag across the bar. The selection lifts into a clear blob that stands out from it.");
         let space = ui.allocate(vec2(ui.available_width(), 96.0));
-        let center = vec2(space.min.x + 230.0, space.center().y);
+        // Centered in a narrow section, as on a phone; at the left otherwise.
+        let x = (space.min.x + 230.0).min(space.center().x);
+        let center = vec2(x, space.center().y);
         if ui.clip.contains(center) {
-            TabBar::new(&mut state.tab, &TABS).show_at(ui.ctx, Id::new("demo tab bar"), center);
+            TabBar::new(&mut state.tab, &TABS).max_width(space.width()).show_at(
+                ui.ctx,
+                Id::new("demo tab bar"),
+                center,
+            );
             marks.set("tab bar", Rect::from_center_size(center, vec2(400.0, 62.0)));
         }
     });
