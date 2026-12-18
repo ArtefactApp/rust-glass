@@ -58,6 +58,10 @@ pub struct Thumb {
     /// Follows the velocity; its own rate of change is the smoothed
     /// acceleration that shapes the drop.
     chase: Spring,
+    /// Width and height of the lift on springs of their own, so the drop
+    /// wobbles as it lifts and lands.
+    scale_x: Spring,
+    scale_y: Spring,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -195,6 +199,14 @@ impl Thumb {
         let t = if up { Tuning::new(0.27, 0.72) } else { flex.settle };
         moving |= self.lift.step(up as u32 as f32, ctx.tuning(t), dt);
         let lift = self.lift.value.max(0.0);
+        // Width and height follow the lift on different springs: out of
+        // phase with it, the drop wobbles like jelly.
+        let m = ctx.motion();
+        moving |= self.scale_x.step(up as u32 as f32, ctx.tuning(m.spring(0.6, 250.0)), dt);
+        moving |= self.scale_y.step(up as u32 as f32, ctx.tuning(m.spring(0.7, 250.0)), dt);
+        let jelly = if ctx.theme.reduce_motion { 0.0 } else { 0.06 * m.press() };
+        let wobble =
+            vec2(1.0 + jelly * (self.scale_x.value - lift), 1.0 + jelly * (self.scale_y.value - lift));
         let base = rest.lerp(lifted, lift);
         // The chase is a speed in points per second and shows only through
         // its rate of change, as a stretch. It stops once what is left of it
@@ -210,7 +222,7 @@ impl Thumb {
         let s = if ctx.theme.reduce_motion { 0.0 } else { flex.amount * (u / flex.at).tanh() };
         let w = 1.0 + s * (0.2 + 0.8 * lift.min(1.0));
         ThumbFrame {
-            size: vec2(base.x * w.powf(flex.width), base.y / w),
+            size: vec2(base.x * w.powf(flex.width) * wobble.x, base.y / w * wobble.y),
             base,
             lift,
             bend: (self.pos.velocity / 1800.0).clamp(-0.35, 0.35),

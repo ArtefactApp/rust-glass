@@ -10,6 +10,7 @@ use crate::input::Key;
 use crate::material::{Corner, Glass};
 use crate::paint::Feather;
 use crate::text::{TextStyle, Weight};
+use crate::widgets::drag::SquashStretch;
 use crate::widgets::thumb::{TAP_BOUNCE, ThumbFlex, drag_target, load_thumb, store_thumb, thumb_rect};
 
 /// A floating glass tab bar. While the selection is dragged it lifts into a
@@ -95,6 +96,10 @@ impl<'a> TabBar<'a> {
                 node.label(tab.1).selected(*self.selected == i);
             }
         }
+        // While dragged, the selection follows the lens to the nearest tab.
+        if dragged.is_some() && !r.pressed {
+            *self.selected = nearest(d.pos.value);
+        }
         let changed = before != *self.selected;
         if changed {
             ctx.haptic(crate::haptics::Feel::Tick);
@@ -110,7 +115,20 @@ impl<'a> TabBar<'a> {
         let follow = if dragging { Tuning::new(0.12, 0.94) } else { Tuning::new(0.60, 0.925) };
         let flex = ThumbFlex::BLOB.liquid(ctx.theme.blob.liquidity);
         let flex = if dragging { flex } else { flex.softened(TAP_BOUNCE) };
-        let f = d.step_flex(ctx, target, follow, r.held, pill, blob, flex);
+        let mut f = d.step_flex(ctx, target, follow, r.held, pill, blob, flex);
+        // Squash and stretch by the lens's speed while dragged, at half the
+        // strength, on top of its own stretch.
+        let mut squash: SquashStretch = ctx.get(id.with("squash"));
+        let m = ctx.motion();
+        let stretch = if ctx.theme.reduce_motion || !dragging { 0.0 } else { m.stretch() };
+        if squash.step(ctx.time, d.pos.value, 0.0, stretch, &m, ctx.dt) {
+            ctx.request_repaint();
+        }
+        ctx.set(id.with("squash"), squash);
+        f.size = vec2(
+            f.size.x * (1.0 + (squash.x.value - 1.0) * 0.5),
+            f.size.y * (1.0 + (squash.y.value - 1.0) * 0.5),
+        );
         store_thumb(ctx, id, d);
         let lift = f.lift.clamp(0.0, 1.0);
 
