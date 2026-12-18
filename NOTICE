@@ -1,0 +1,33 @@
+rust-glass (ArtefactApp)
+========================
+
+This project is a fork of rust-glass by Mohammad Amara
+(https://github.com/MasterKPG/rust-glass), version 0.4.0. Upstream is
+licensed MIT OR Apache-2.0; this fork uses it under the MIT license and is
+itself MIT licensed (see LICENSE). Mohammad Amara's copyright notice is kept
+in LICENSE, and every upstream commit keeps its original author in the git
+history. Thank you for the original library.
+
+Contributions included from upstream
+------------------------------------
+- In-place dynamic image updates and RGBA buffer recycling, by Myasorybov
+  (upstream pull request #3).
+
+Inspiration
+-----------
+The touch feel, motion and morph menu are written from scratch in Rust,
+inspired by the behaviour of:
+- AndroidLiquidGlass by Kyant0 (https://github.com/Kyant0/AndroidLiquidGlass),
+  Apache-2.0: the glass press highlight and the damped drag follower. No code
+  from it is included here.
+- AndroidLiquidGlassView by Donny Yale, MIT: squash and stretch by velocity.
+  No code from it is included here.
+
+Third-party files in this repository
+------------------------------------
+- examples/showcase-android/android/gradlew, gradlew.bat and
+  gradle/wrapper/gradle-wrapper.jar: the Gradle wrapper, Copyright Gradle,
+  Inc., Apache-2.0 (https://gradle.org).
+
+Dependencies are fetched by Cargo and Gradle under their own licenses; see
+Cargo.lock and examples/showcase-android/android/build.gradle.kts.

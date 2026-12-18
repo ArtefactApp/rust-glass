@@ -1,22 +1,27 @@
 # rust-glass
 
+> A fork of [rust-glass](https://github.com/MasterKPG/rust-glass) by **Mohammad Amara**, maintained by
+> [ArtefactApp](https://github.com/ArtefactApp). It adds Android support (GameActivity, touch scrolling and
+> text selection, the soft keyboard, safe areas), a phone layout for the showcase and performance work for
+> mobile GPUs. All credit for the original library goes to its author; see [NOTICE](NOTICE).
+
 A Rust UI framework that draws controls in the style of Apple's Liquid Glass on the GPU. Glass bends, blurs and tints whatever is behind it, including other glass. The API is immediate mode, like egui.
 
-![Material lab with a clear lens over ribbons](https://raw.githubusercontent.com/MasterKPG/rust-glass/main/preview/lab-clear.jpg)
+![Material lab with a clear lens over ribbons](preview/lab-clear.jpg)
 
 The tab bar selection lifts into a clear blob while you drag it:
 
-![Dragging the tab bar selection](https://raw.githubusercontent.com/MasterKPG/rust-glass/main/preview/tabs.gif)
+![Dragging the tab bar selection](preview/tabs.gif)
 
 The slider thumb turns into a lens and stretches with the motion:
 
-![Dragging a slider](https://raw.githubusercontent.com/MasterKPG/rust-glass/main/preview/slider.gif)
+![Dragging a slider](preview/slider.gif)
 
 The + button splits into drops that pull apart and fuse again:
 
-![The + button splitting into drops](https://raw.githubusercontent.com/MasterKPG/rust-glass/main/preview/split.gif)
+![The + button splitting into drops](preview/split.gif)
 
-More pictures are in the [preview folder](https://github.com/MasterKPG/rust-glass/tree/main/preview).
+More pictures are in the [preview folder](preview).
 
 ## Features
 
@@ -116,6 +121,7 @@ The project is early. Plans are in [ROADMAP.md](https://github.com/MasterKPG/rus
 
 ## License
 
-MIT or Apache-2.0, at your option: [LICENSE-MIT](https://github.com/MasterKPG/rust-glass/blob/main/LICENSE-MIT), [LICENSE-APACHE](https://github.com/MasterKPG/rust-glass/blob/main/LICENSE-APACHE).
+MIT, see [LICENSE](LICENSE). Based on rust-glass by Mohammad Amara (MIT OR Apache-2.0, used here under MIT),
+whose copyright notice is kept. Credits and inspirations are listed in [NOTICE](NOTICE).
 
 rust-glass is an independent project, not affiliated with Apple. It contains no Apple code, fonts, icons or images.
