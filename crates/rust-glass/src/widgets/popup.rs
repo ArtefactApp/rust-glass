@@ -1,6 +1,7 @@
 //! Popups and tooltips. A popup grows out of the control that opened it.
 
 use crate::animation::Spring;
+use crate::color::Color;
 use crate::context::{Context, Id, Order, Response, Sense};
 use crate::geometry::{Rect, Vec2, lerp, smoothstep, vec2};
 use crate::input::Key;
@@ -231,6 +232,13 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
     // wash comes in after the liquid shape has.
     let wash = ((pv - 0.08) / 0.4).clamp(0.0, 1.0);
     let mut mat = ctx.theme.regular.lerp(&ctx.theme.thick, wash);
+    // A solid tinted button stays solid at the button's end and holds its
+    // tint through the last half of the fold.
+    let tint: Option<Color> = ctx.get(id.with("tint"));
+    if let Some(c) = tint {
+        let solid = 1.0 - smoothstep(0.5, 1.0, pv);
+        mat = mat.lerp(&crate::widgets::button::tinted(mat, c), solid);
+    }
     // A little livelier while it travels: tied to the path, never to the
     // jelly, or the page behind would flicker with every swing.
     let lively =

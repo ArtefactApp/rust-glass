@@ -35,7 +35,7 @@ impl Default for Nav {
 }
 
 /// One line about each page, in the order of [`Page::ALL`].
-const ABOUT: [&str; 11] = [
+const ABOUT: [&str; 12] = [
     "Album grid, mini player and tab bar",
     "Glass, tinted and plain buttons",
     "Sliders, switches and steppers",
@@ -47,6 +47,7 @@ const ABOUT: [&str; 11] = [
     "Lists, tables and reordering",
     "Rows of a settings screen",
     "Every glass material, side by side",
+    "Springs, haptics, the press and the morph menu",
 ];
 
 /// Returns `true` when the screen is the size of a phone.

@@ -6,6 +6,7 @@ mod feedback;
 mod lab;
 mod lists;
 mod menus;
+mod motion;
 mod player;
 mod selection;
 mod settings;
@@ -32,10 +33,11 @@ pub enum Page {
     Lists,
     Settings,
     Lab,
+    Motion,
 }
 
 impl Page {
-    pub const ALL: [Page; 11] = [
+    pub const ALL: [Page; 12] = [
         Page::Player,
         Page::Buttons,
         Page::Controls,
@@ -47,10 +49,11 @@ impl Page {
         Page::Lists,
         Page::Settings,
         Page::Lab,
+        Page::Motion,
     ];
 
     /// Icon and title of every page, for the sidebar.
-    pub const NAVIGATION: [(Icon, &'static str); 11] = [
+    pub const NAVIGATION: [(Icon, &'static str); 12] = [
         (Icon::Music, "Player"),
         (Icon::Drop, "Buttons"),
         (Icon::Sliders, "Sliders & Switches"),
@@ -62,6 +65,7 @@ impl Page {
         (Icon::Grid, "Lists & Drag"),
         (Icon::Gear, "Settings"),
         (Icon::Palette, "Material Lab"),
+        (Icon::Star, "Motion & Haptics"),
     ];
 
     pub fn title(self) -> &'static str {
@@ -103,6 +107,7 @@ pub struct State {
     lists: lists::State,
     settings: settings::State,
     pub lab: lab::State,
+    pub motion: motion::State,
 }
 
 impl Default for State {
@@ -123,6 +128,7 @@ impl Default for State {
             lists: Default::default(),
             settings: Default::default(),
             lab: Default::default(),
+            motion: Default::default(),
         }
     }
 }
@@ -143,6 +149,14 @@ pub fn show_page(app: &mut Showcase, ctx: &mut Context, info: &FrameInfo, area: 
         page => scrolling_page(state, ctx, area, page),
     }
     windows::overlays(&mut state.windows, ctx, area, page == Page::Windows);
+    // A menu row of the Motion page asked for another page.
+    if let Some(p) = app.pages.motion.goto.take() {
+        app.page = p;
+        if app.pages.phone {
+            app.nav.open = Some(p);
+        }
+        ctx.request_repaint();
+    }
 }
 
 /// A page that is a title and a column of sections.
@@ -178,6 +192,7 @@ fn scrolling_page(state: &mut State, ctx: &mut Context, area: Rect, page: Page) 
                 Page::Windows => windows::show(&mut state.windows, marks, ui),
                 Page::Lists => lists::show(&mut state.lists, marks, ui),
                 Page::Settings => settings::show(&mut state.settings, ui),
+                Page::Motion => motion::show(&mut state.motion, ui),
                 Page::Player | Page::Lab => {}
             }
         });

@@ -23,7 +23,7 @@ pub(crate) const GRID: usize = 4;
 pub(crate) fn wallpaper_for(page: Page) -> usize {
     match page {
         Page::Player | Page::Text => DUNES,
-        Page::Buttons | Page::Menus | Page::Feedback | Page::Lists => PETALS,
+        Page::Buttons | Page::Menus | Page::Feedback | Page::Lists | Page::Motion => PETALS,
         Page::Controls | Page::Windows => AURORA,
         Page::Selection | Page::Settings | Page::Lab => RIBBONS,
     }

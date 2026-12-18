@@ -121,16 +121,23 @@ pub struct MenuButton<'a> {
     chevron: bool,
     width: f32,
     min_width: f32,
+    tint: Option<Color>,
 }
 
 impl<'a> MenuButton<'a> {
     /// Creates a menu button. Leave `label` empty for an icon only button.
     pub fn new(label: &'a str) -> Self {
-        Self { label, icon: None, chevron: false, width: 230.0, min_width: 0.0 }
+        Self { label, icon: None, chevron: false, width: 230.0, min_width: 0.0, tint: None }
     }
     /// Shows `icon` before the label.
     pub fn icon(mut self, icon: Icon) -> Self {
         self.icon = Some(icon);
+        self
+    }
+    /// Makes the button solid glass of `color`, as a main action. Its menu
+    /// keeps the color through the last half of folding back.
+    pub fn tinted(mut self, color: Color) -> Self {
+        self.tint = Some(color);
         self
     }
     /// Shows an up and down chevron at the end, as on a combo box.
@@ -185,15 +192,22 @@ impl<'a> MenuButton<'a> {
             let c = s.fill_color();
             ui.painter().fill(gel.rect, Corner::Capsule, c.fade(fade * (1.0 + 0.5 * gel.hover)));
         } else {
-            let mut g = Glass::new(gel.rect, Corner::Capsule, ui.ctx.theme.regular);
+            let m = match self.tint {
+                Some(c) => crate::widgets::button::tinted(ui.ctx.theme.regular, c),
+                None => ui.ctx.theme.regular,
+            };
+            let mut g = Glass::new(gel.rect, Corner::Capsule, m);
             s = ui.ctx.prepare_glass(r.id, &mut g, true).surface();
             gel.apply(&mut g);
             g.presence = fade;
             ui.painter().glass(&g);
         }
-        // The glyph is gone early in the morph, before the drop spreads.
-        let glyph = 1.0 - crate::geometry::smoothstep(0.0, 0.22, t);
-        let c = s.text_color().fade(glyph);
+        // The glyph is gone early in the morph, before the drop spreads; a
+        // little later on solid glass.
+        let gone = if self.tint.is_some() { 0.4 } else { 0.22 };
+        let glyph = 1.0 - crate::geometry::smoothstep(0.0, gone, t);
+        let ink = if self.tint.is_some() { Color::WHITE } else { s.text_color() };
+        let c = ink.fade(glyph);
         let content = l.size.x + iw + gap + cw;
         let k = gel.scale;
         let mut x = if self.min_width > 0.0 && has_text {
@@ -217,6 +231,7 @@ impl<'a> MenuButton<'a> {
         ui.focus_ring(r.id, gel.rect, Corner::Capsule);
         // The menu grows out of the button at rest, not out of its press.
         let anchor = r.rect;
+        ui.ctx.set(r.id.with("tint"), self.tint);
         let width = self.width.max(anchor.width());
         popup(ui.ctx, r.id, anchor, width, f);
         r
@@ -267,7 +282,8 @@ impl<'a> ComboBox<'a> {
 /// Menu on secondary click, forming at the pointer.
 pub fn context_menu(ctx: &mut Context, target: &Response, width: f32, f: impl FnOnce(&mut Ui)) {
     let id = target.id.with("ctx");
-    if target.secondary_clicked {
+    // A secondary click, or a long press on a touch screen.
+    if target.secondary_clicked || target.long_pressed {
         let p = ctx.pointer_or(target.rect.center());
         ctx.set(id, p);
         ctx.set_popup(id, true);
