@@ -36,14 +36,18 @@ pub fn show(state: &mut State, marks: &mut Marks, ui: &mut Ui) {
             ui,
             "Drag a window by its title. Double click the title to fold it. Click a window to raise it.",
         );
+        // On a phone the three share the width of the card equally.
+        let narrow = ui.available_width() < 420.0;
+        let each = (ui.available_width() - 2.0 * ui.spacing) / 3.0;
+        let sized = |b: Button<'static>| if narrow { b.width(each).small() } else { b };
         ui.horizontal(|ui| {
-            if ui.button("Inspector").clicked() {
+            if ui.add(sized(Button::new("Inspector"))).clicked() {
                 state.inspector_open = !state.inspector_open;
             }
-            if ui.button("Palette").clicked() {
+            if ui.add(sized(Button::new("Palette"))).clicked() {
                 state.palette_open = !state.palette_open;
             }
-            let sheet = ui.add(Button::new("Open Sheet").prominent());
+            let sheet = ui.add(sized(Button::new("Open Sheet").prominent()));
             marks.set("sheet button", sheet.rect);
             if sheet.clicked() {
                 state.sheet_open = true;
@@ -55,10 +59,18 @@ pub fn show(state: &mut State, marks: &mut Marks, ui: &mut Ui) {
 /// Windows and the sheet. They float above the page, so they are drawn
 /// outside its scroll area.
 pub fn overlays(state: &mut State, ctx: &mut Context, area: Rect, visible: bool) {
+    // On a phone the windows start one above the other, below the card.
+    let narrow = area.width() < 600.0;
+    let (inspector_at, palette_at, palette_w) = if narrow {
+        let x = area.min.x + 14.0;
+        (vec2(x, area.min.y + 230.0), vec2(x + 20.0, area.min.y + 480.0), (area.width() - 48.0).min(260.0))
+    } else {
+        (vec2(area.min.x + 40.0, 250.0), vec2(area.min.x + 380.0, 290.0), 260.0)
+    };
     if visible {
         Window::new("Inspector")
-            .pos(vec2(area.min.x + 40.0, 250.0))
-            .width(300.0)
+            .pos(inspector_at)
+            .width(300.0f32.min(area.width() - 28.0))
             .open(&mut state.inspector_open)
             .show(ctx, |ui| {
                 ui.label("Opacity");
@@ -70,11 +82,9 @@ pub fn overlays(state: &mut State, ctx: &mut Context, area: Rect, visible: bool)
                     ui.prominent_button("Apply");
                 });
             });
-        Window::new("Palette")
-            .pos(vec2(area.min.x + 380.0, 290.0))
-            .width(260.0)
-            .open(&mut state.palette_open)
-            .show(ctx, |ui| {
+        Window::new("Palette").pos(palette_at).width(palette_w).open(&mut state.palette_open).show(
+            ctx,
+            |ui| {
                 ui.grid(4, 10.0, |ui, i| {
                     let color = [Color::RED, Color::ORANGE, Color::GREEN, Color::BLUE][i];
                     let width = ui.available_width();
@@ -82,7 +92,8 @@ pub fn overlays(state: &mut State, ctx: &mut Context, area: Rect, visible: bool)
                 });
                 ui.label("Windows bend the light of the windows below them.");
                 ui.progress(state.progress);
-            });
+            },
+        );
     }
     let width = 520.0_f32.min(ctx.screen.width() - 28.0);
     sheet(ctx, Id::new("sheet"), &mut state.sheet_open, width, 330.0, |ui| {

@@ -217,7 +217,7 @@ fn row(ui: &mut Ui, id: &'static str, height: f32, f: impl FnOnce(&mut Ui)) {
     if ui.available_width() >= 560.0 {
         ui.horizontal(f);
     } else {
-        ScrollArea::horizontal().id(id).height(height).fade_sides(0.0, 18.0).show(ui, f);
+        ScrollArea::horizontal().id(id).height(height).fade_sides(0.0, 18.0).hide_bars().show(ui, f);
     }
 }
 

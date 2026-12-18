@@ -2,13 +2,8 @@ use rust_glass::prelude::*;
 
 use super::{Marks, hint, section};
 
-const TABS: [(Icon, &str); 5] = [
-    (Icon::Home, "Home"),
-    (Icon::Grid, "New"),
-    (Icon::Wifi, "Radio"),
-    (Icon::Music, "Library"),
-    (Icon::Search, "Search"),
-];
+const TABS: [(Icon, &str); 4] =
+    [(Icon::Home, "Home"), (Icon::Grid, "New"), (Icon::Music, "Library"), (Icon::Search, "Search")];
 
 #[derive(Default)]
 pub struct State {
@@ -42,7 +37,7 @@ pub fn show(state: &mut State, marks: &mut Marks, ui: &mut Ui) {
                 Id::new("demo tab bar"),
                 center,
             );
-            marks.set("tab bar", Rect::from_center_size(center, vec2(400.0, 62.0)));
+            marks.set("tab bar", Rect::from_center_size(center, vec2(325.0, 62.0)));
         }
     });
 

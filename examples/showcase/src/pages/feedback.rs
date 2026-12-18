@@ -46,18 +46,31 @@ pub fn show(state: &mut State, marks: &mut Marks, ui: &mut Ui) {
 
     section(ui, "Progress", |ui| {
         ui.progress(state.progress);
+        // On a phone the gauges fill a row, the rest goes below.
+        let narrow = ui.available_width() < 420.0;
+        let size = if narrow { ((ui.available_width() - 2.0 * ui.spacing) / 3.0).min(76.0) } else { 76.0 };
+        let mut change = false;
         ui.horizontal(|ui| {
             let done = format!("{:.0}%", state.progress * 100.0);
-            ui.add(Gauge::new(state.progress, &done).size(76.0));
-            ui.add(Gauge::new(state.battery, "Battery").size(76.0).tint(Color::ORANGE));
-            ui.add(Gauge::new(state.storage, "Disk").size(76.0).tint(Color::BLUE));
-            ui.spinner();
-            if ui.button("Change values").clicked() {
-                state.progress = (state.progress + 0.37).fract();
-                state.battery = (state.battery + 0.53).fract();
-                state.storage = (state.storage + 0.29).fract();
+            ui.add(Gauge::new(state.progress, &done).size(size));
+            ui.add(Gauge::new(state.battery, "Battery").size(size).tint(Color::ORANGE));
+            ui.add(Gauge::new(state.storage, "Disk").size(size).tint(Color::BLUE));
+            if !narrow {
+                ui.spinner();
+                change = ui.button("Change values").clicked();
             }
         });
+        if narrow {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                change = ui.button("Change values").clicked();
+            });
+        }
+        if change {
+            state.progress = (state.progress + 0.37).fract();
+            state.battery = (state.battery + 0.53).fract();
+            state.storage = (state.storage + 0.29).fract();
+        }
     });
 
     section(ui, "Toasts and alerts", |ui| {

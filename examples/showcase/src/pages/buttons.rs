@@ -84,7 +84,15 @@ pub fn show(state: &mut State, marks: &mut Marks, ui: &mut Ui) {
             (Icon::Music, Color::PINK),
             (Icon::Mail, Color::BLUE),
         ];
-        let (picked, rect) = ui.scope(|ui| SplitButton::new(Icon::Plus, &items).show(ui));
+        // Centered where the drops need the whole card, as on a phone.
+        let narrow = ui.available_width() < 560.0;
+        let (picked, rect) = ui.scope(|ui| {
+            if narrow {
+                ui.horizontal_centered(|ui| SplitButton::new(Icon::Plus, &items).show(ui))
+            } else {
+                SplitButton::new(Icon::Plus, &items).show(ui)
+            }
+        });
         marks.set("split button", Rect::from_min_size(rect.min, vec2(rect.height(), rect.height())));
         if let Some(i) = picked {
             ui.ctx.toast(Some(Icon::Check), ["Camera", "Photo", "Music", "Mail"][i]);

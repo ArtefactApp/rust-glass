@@ -229,9 +229,9 @@ pub fn pages(dir: &str) -> Result<(), String> {
 
     rig.open(Page::Selection, RIBBONS);
     let tabs = rig.mark("tab bar");
-    rig.press(tabs - vec2(154.0, 0.0));
+    rig.press(tabs - vec2(115.5, 0.0));
     rig.wait(16);
-    rig.drag(tabs - vec2(154.0, 0.0), tabs - vec2(30.0, 0.0), 14);
+    rig.drag(tabs - vec2(115.5, 0.0), tabs - vec2(30.0, 0.0), 14);
     shot(&mut rig, "tabs")?;
 
     rig.open(Page::Controls, AURORA);
@@ -312,13 +312,14 @@ pub fn preview(dir: &str) -> Result<(), String> {
     let mut rig = Rig::new(2360, 1560, 2.0)?;
     let save = |rig: &Rig, name: &str| rig.save(&format!("{dir}/{name}.png"));
 
-    // The material lab with each kind of glass.
+    // The material lab with each kind of glass. Lens positions are relative
+    // to the page, which starts 260 points from the left here.
     let lab_shots = [
-        ("lab-clear", Material::CLEAR, vec2(905.0, 190.0), 200.0, RIBBONS),
-        ("lab-lens", Material::LENS.scaled(3.2), vec2(880.0, 195.0), 190.0, RIBBONS),
-        ("lab-thick", Material::THICK, vec2(900.0, 190.0), 210.0, RIBBONS),
-        ("lab-regular", Material::REGULAR, vec2(560.0, 130.0), 160.0, RIBBONS),
-        ("lab-grid", Material::CLEAR, vec2(905.0, 190.0), 200.0, GRID),
+        ("lab-clear", Material::CLEAR, vec2(645.0, 190.0), 200.0, RIBBONS),
+        ("lab-lens", Material::LENS.scaled(3.2), vec2(620.0, 195.0), 190.0, RIBBONS),
+        ("lab-thick", Material::THICK, vec2(640.0, 190.0), 210.0, RIBBONS),
+        ("lab-regular", Material::REGULAR, vec2(300.0, 130.0), 160.0, RIBBONS),
+        ("lab-grid", Material::CLEAR, vec2(645.0, 190.0), 200.0, GRID),
     ];
     for (name, material, position, size, wallpaper) in lab_shots {
         rig.open(Page::Lab, wallpaper);
@@ -331,7 +332,7 @@ pub fn preview(dir: &str) -> Result<(), String> {
     rig.open(Page::Player, DUNES);
     save(&rig, "player")?;
     let tabs = rig.mark("player tab bar");
-    let tab = |i: usize| vec2(tabs.x - 154.0 + 77.0 * i as f32, tabs.y);
+    let tab = |i: usize| vec2(tabs.x - 115.5 + 77.0 * i as f32, tabs.y);
     rig.press(tab(0));
     rig.wait(20);
     rig.drag(tab(0), tab(2), 24);
@@ -409,8 +410,8 @@ pub fn preview(dir: &str) -> Result<(), String> {
 
     rig.open(Page::Player, DUNES);
     let tabs = rig.mark("player tab bar");
-    let tab = |i: usize| vec2(tabs.x - 154.0 + 77.0 * i as f32, tabs.y);
-    let keys = [tab(0), tab(3), tab(1), tab(4), tab(2)];
+    let tab = |i: usize| vec2(tabs.x - 115.5 + 77.0 * i as f32, tabs.y);
+    let keys = [tab(0), tab(3), tab(1), tab(2)];
     crop(&rig, "tabs", rig.rect("player tab bar").expand2(vec2(40.0, 34.0)));
     clip(&mut rig, "tabs", 210, &mut |i| {
         let mut events = vec![Event::PointerMoved(along(&keys, i, 20, 34.0))];
@@ -519,7 +520,7 @@ pub fn motion(dir: &str) -> Result<(), String> {
         rig.app.appearance = appearance;
         rig.open(Page::Selection, RIBBONS);
         let tabs = rig.mark("tab bar");
-        let from = tabs - vec2(154.0, 0.0);
+        let from = tabs - vec2(115.5, 0.0);
         let to = tabs - vec2(0.0, 0.0);
         record(&mut rig, name, 100, &mut |i| match i {
             0 => vec![Event::PointerMoved(from), Event::PointerDown],
@@ -578,6 +579,21 @@ pub fn phone(dir: &str) -> Result<(), String> {
         rig.app.nav.open = Some(*page);
         rig.settle(1.5);
         rig.save(&format!("{dir}/page_{i:02}.png"))?;
+        if *page == Page::Player {
+            rig.click(rig.mark("first album"));
+            rig.settle(1.5);
+            rig.save(&format!("{dir}/album.png"))?;
+            rig.step(&[Event::Key(Key::Escape)]);
+            rig.settle(1.0);
+        }
+        if *page == Page::Buttons {
+            rig.reveal("split button");
+            rig.click(rig.mark("split button"));
+            rig.wait(60);
+            rig.save(&format!("{dir}/split.png"))?;
+            rig.click(rig.mark("split button"));
+            rig.settle(1.0);
+        }
         rig.app.nav.open = None;
         rig.settle(1.0);
     }

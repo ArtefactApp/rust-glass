@@ -23,13 +23,8 @@ const SONGS: [(&str, &str); 12] = [
     ("Halcyon", "Mira Holt"),
 ];
 
-const TABS: [(Icon, &str); 5] = [
-    (Icon::Home, "Home"),
-    (Icon::Grid, "New"),
-    (Icon::Wifi, "Radio"),
-    (Icon::Music, "Library"),
-    (Icon::Search, "Search"),
-];
+const TABS: [(Icon, &str); 4] =
+    [(Icon::Home, "Home"), (Icon::Grid, "New"), (Icon::Music, "Library"), (Icon::Search, "Search")];
 
 /// The song in the mini player.
 const NOW_PLAYING: usize = 2;
@@ -65,7 +60,12 @@ pub fn show(
     phone: bool,
 ) {
     let cover = |i: usize| covers.get(i % covers.len().max(1)).copied().unwrap_or_default();
-    let sheet = Rect { min: area.min + vec2(0.0, 14.0), max: area.max - vec2(14.0, 14.0) };
+    // Even margins on a phone; on the desktop the sidebar's gap is the left one.
+    let sheet = if phone {
+        Rect { min: area.min + vec2(10.0, 8.0), max: area.max - vec2(10.0, 10.0) }
+    } else {
+        Rect { min: area.min + vec2(0.0, 14.0), max: area.max - vec2(14.0, 14.0) }
+    };
     region(ctx, "player", area, |ui| {
         let background = ui.ctx.theme.background_color();
         ui.painter().fill(sheet, 26.0, background);
@@ -85,7 +85,7 @@ pub fn show(
                     .insets(24.0, 170.0)
                     .show(ui, |ui| {
                         ui.spacing = 14.0;
-                        ui.padded(vec2(26.0, 0.0), |ui| match before {
+                        ui.padded(vec2(if phone { 18.0 } else { 26.0 }, 0.0), |ui| match before {
                             Some(album) => album_detail(ui, &mut state.album, album, &cover, marks, appear),
                             None => songs(ui, &mut state.album, &cover, marks, appear),
                         });
@@ -127,7 +127,7 @@ pub fn show(
         Id::new("player tabs"),
         tab_center,
     );
-    marks.set("player tab bar", Rect::from_center_size(tab_center, vec2(400.0, 62.0)));
+    marks.set("player tab bar", Rect::from_center_size(tab_center, vec2(325.0, 62.0)));
 }
 
 /// Draws an album cover that morphs between the grid and the detail view.
@@ -216,11 +216,8 @@ fn album_detail(
     if back.clicked() || ui.ctx.input.take_key(Key::Escape) {
         *open = None;
     }
-    ui.horizontal(|ui| {
-        ui.opacity = 1.0;
-        album_cover(ui, album, cover(album), 260.0, true);
-        ui.opacity = appear;
-        ui.vertical(320.0, |ui| {
+    let about = |ui: &mut Ui, width: f32| {
+        ui.vertical(width, |ui| {
             ui.heading(title);
             ui.subheading(artist);
             ui.secondary("Album, 2026");
@@ -230,7 +227,22 @@ fn album_detail(
                 ui.add(Button::new("Shuffle"));
             });
         });
-    });
+    };
+    // On a phone the cover fills the width and the rest goes below it.
+    if ui.available_width() < 560.0 {
+        let side = ui.available_width().min(320.0);
+        ui.opacity = 1.0;
+        ui.horizontal_centered(|ui| album_cover(ui, album, cover(album), side, true));
+        ui.opacity = appear;
+        about(ui, ui.available_width());
+    } else {
+        ui.horizontal(|ui| {
+            ui.opacity = 1.0;
+            album_cover(ui, album, cover(album), 260.0, true);
+            ui.opacity = appear;
+            about(ui, 320.0);
+        });
+    }
     for (i, (song, _)) in SONGS.iter().cycle().skip(album).take(6).enumerate() {
         ui.horizontal(|ui| {
             ui.vertical(32.0, |ui| ui.secondary(&(i + 1).to_string()));

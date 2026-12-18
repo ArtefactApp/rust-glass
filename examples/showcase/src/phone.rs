@@ -80,6 +80,9 @@ pub fn show(app: &mut Showcase, ctx: &mut Context, info: &FrameInfo) {
     if ctx.input.take_key(Key::Escape) {
         if app.nav.open.is_some() {
             app.nav.open = None;
+            // The slide back starts on the next frame: ask for it now, or
+            // the screen waits for the next touch.
+            ctx.request_repaint();
         } else if cfg!(target_os = "android") {
             ctx.host_commands.push(rust_glass::context::HostCommand::Close);
         }
@@ -105,6 +108,7 @@ fn page_screen(app: &mut Showcase, ctx: &mut Context, info: &FrameInfo, page: Pa
         ui.horizontal(|ui| {
             if ui.add(Button::new("").icon(Icon::ChevronLeft)).clicked() {
                 app.nav.open = None;
+                ui.ctx.request_repaint();
             }
             // Scrolling pages show their title large below the bar.
             if matches!(page, Page::Player | Page::Lab) {
@@ -140,6 +144,7 @@ fn home(app: &mut Showcase, ctx: &mut Context, dx: f32, fade: f32) {
                         let i = start + column;
                         if i < Page::ALL.len() && card(ui, i) {
                             app.nav.open = Some(Page::ALL[i]);
+                            ui.ctx.request_repaint();
                         }
                     });
                 }

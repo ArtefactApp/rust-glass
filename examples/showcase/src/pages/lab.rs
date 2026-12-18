@@ -9,6 +9,7 @@ const PANEL_HEIGHT: f32 = 374.0;
 pub struct State {
     pub material: Material,
     /// Center of the lens.
+    /// Center of the lens, relative to the top left of the page.
     pub position: Vec2,
     /// Height of the lens. It is 1.7 times as wide.
     pub size: f32,
@@ -16,12 +17,11 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        Self { material: Material::CLEAR, position: vec2(620.0, 190.0), size: 170.0 }
+        Self { material: Material::CLEAR, position: vec2(360.0, 190.0), size: 170.0 }
     }
 }
 
 pub fn show(state: &mut State, ctx: &mut Context, info: &FrameInfo, area: Rect) {
-    lens(state, ctx, area);
     // On a phone the sliders stack in one column and scroll in a taller panel.
     let narrow = area.width() < 600.0;
     let height = if narrow { (area.height() * 0.5).max(PANEL_HEIGHT) } else { PANEL_HEIGHT };
@@ -29,6 +29,18 @@ pub fn show(state: &mut State, ctx: &mut Context, info: &FrameInfo, area: Rect) 
         vec2(area.min.x + if narrow { 10.0 } else { 0.0 }, area.max.y - 14.0 - height),
         vec2(area.width() - if narrow { 20.0 } else { 14.0 }, height),
     );
+    // The lens lives in the space above the panel; it starts in its middle
+    // when it would be outside, as on a screen smaller than the desktop.
+    let free = Rect { min: area.min, max: vec2(area.max.x, panel.min.y) };
+    // The position is relative to the page, so it moves with it when the
+    // page slides in.
+    let room = free.size();
+    if state.position.x > room.x || state.position.y > room.y {
+        state.position = room * 0.5;
+        // Placed there at once, not sprung in from the old place.
+        ctx.set(Id::new("lens position"), rust_glass::animation::Spring2d::new(free.min + state.position));
+    }
+    lens(state, ctx, free);
     Panel::new("lab panel", panel).padding(18.0).show(ctx, |ui| {
         if narrow {
             ui.subheading("Material");
@@ -76,11 +88,14 @@ pub fn show(state: &mut State, ctx: &mut Context, info: &FrameInfo, area: Rect) 
 /// The lens follows the pointer on springs and stretches with its speed.
 fn lens(state: &mut State, ctx: &mut Context, area: Rect) {
     let layer = ctx.layer(Id::new("lab"), Order::Content);
-    let size = vec2(state.size * 1.7, state.size);
-    let rect = Rect::from_center_size(state.position, size);
+    // Never wider than the space it moves in.
+    let height = state.size.min((area.width() - 24.0) / 1.7).min(area.height() - 24.0).max(40.0);
+    let size = vec2(height * 1.7, height);
+    let center = area.min + state.position;
+    let rect = Rect::from_center_size(center, size);
     let response = ctx.interact(Id::new("lens"), rect, Rect::EVERYTHING, layer, Sense::Drag);
     if response.held {
-        state.position = (state.position + response.delta).max(area.min).min(area.max);
+        state.position = (state.position + response.delta).max(Vec2::ZERO).min(area.size());
         ctx.request_repaint();
     }
     // Liquid glass trails the pointer on a looser spring and stretches more
@@ -89,7 +104,8 @@ fn lens(state: &mut State, ctx: &mut Context, area: Rect) {
     let mix = |a: f32, b: f32| a + (b - a) * liquidity;
     let damping = mix(1.0, 0.38);
     let response = mix(0.14, 0.30);
-    let motion = ctx.animate_vec2(Id::new("lens position"), state.position, Tuning::new(response, damping));
+    let motion =
+        ctx.animate_vec2(Id::new("lens position"), area.min + state.position, Tuning::new(response, damping));
     let velocity = motion.velocity();
     let give = 2.0 * liquidity;
     let limit = 0.1 + 0.2 * liquidity;
@@ -99,7 +115,7 @@ fn lens(state: &mut State, ctx: &mut Context, area: Rect) {
         motion.value(),
         vec2(size.x * (1.0 + stretch.x - stretch.y * 0.6), size.y * (1.0 + stretch.y - stretch.x * 0.6)),
     );
-    let mut glass = Glass::new(body, Corner::Radius(state.size * 0.36), state.material);
+    let mut glass = Glass::new(body, Corner::Radius(height * 0.36), state.material);
     glass.light_bend = (velocity.x / 2500.0).clamp(-0.5, 0.5);
     let backdrop = ctx.prepare_glass(Id::new("lens"), &mut glass, true);
     let label = ctx.text.layout("Drag me", &TextStyle::new(17.0).weight(Weight::Semibold));

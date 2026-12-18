@@ -123,9 +123,12 @@ pub fn show(state: &mut State, marks: &mut Marks, ui: &mut Ui) {
     });
 
     section(ui, "Drag between lists", |ui| {
-        let width = ((ui.available_width() - 16.0) * 0.5).max(120.0);
+        // Side by side, or one above the other on a phone.
+        let stacked = ui.available_width() < 420.0;
+        let width =
+            if stacked { ui.available_width() } else { ((ui.available_width() - 16.0) * 0.5).max(120.0) };
         let mut moved = None;
-        ui.horizontal(|ui| {
+        let mut boards = |ui: &mut Ui| {
             for (board, name) in ["To do", "Done"].iter().enumerate() {
                 ui.vertical(width, |ui| {
                     ui.strong(name);
@@ -149,7 +152,12 @@ pub fn show(state: &mut State, marks: &mut Marks, ui: &mut Ui) {
                     }
                 });
             }
-        });
+        };
+        if stacked {
+            boards(ui);
+        } else {
+            ui.horizontal(boards);
+        }
         if let Some((from, i, to)) = moved {
             let task = state.boards[from].remove(i);
             state.boards[to].push(task);
