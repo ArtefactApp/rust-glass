@@ -112,7 +112,7 @@ impl<'a> TabBar<'a> {
         // takes its time, so the eye can follow the glass across.
         let dragging = dragged.is_some() && !r.pressed;
         // A tap: the slower trip with three quarters of the bounce.
-        let follow = if dragging { Tuning::new(0.12, 0.94) } else { Tuning::new(0.60, 0.925) };
+        let follow = if dragging { Tuning::new(0.12, 0.94) } else { Tuning::new(1.20, 0.925) };
         let flex = ThumbFlex::BLOB.liquid(ctx.theme.blob.liquidity);
         let flex = if dragging { flex } else { flex.softened(TAP_BOUNCE) };
         let mut f = d.step_flex(ctx, target, follow, r.held, pill, blob, flex);

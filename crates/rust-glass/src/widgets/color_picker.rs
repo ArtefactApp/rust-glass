@@ -34,6 +34,10 @@ impl Widget for ColorPicker<'_> {
         let gel = PressEffect::update(ui.ctx, &r, 1.0);
         if r.clicked {
             ui.ctx.toggle_popup(r.id);
+            if ui.ctx.popup_open(r.id) {
+                // The picker covers it: no ringing under it.
+                PressEffect::settle(ui.ctx, r.id);
+            }
         }
         let mut m = ui.ctx.theme.regular;
         m.tint = Some(self.color.alpha(0.95));
@@ -58,7 +62,8 @@ impl Widget for ColorPicker<'_> {
         }
         let before = self.color.to_hex();
         let color = &mut *self.color;
-        crate::widgets::popup::popup(ui.ctx, r.id, gel.rect, 244.0, |ui| {
+        // Out of the swatch at rest, not out of its press.
+        crate::widgets::popup::popup(ui.ctx, r.id, r.rect, 244.0, |ui| {
             let (_, mut s, mut v) = color.to_hsv();
             let pad = ui.allocate_response(vec2(212.0, 140.0), Sense::Drag);
             if pad.held

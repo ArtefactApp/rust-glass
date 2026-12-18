@@ -169,8 +169,9 @@ pub fn sheet(ctx: &mut Context, id: Id, open: &mut bool, width: f32, height: f32
     ui.clip = body;
     f(&mut ui);
     // The content comes into focus as the sheet arrives, but stays sharp
-    // while the sheet is dragged.
-    if s.drag == 0.0 {
+    // while the sheet is dragged. Not on a touch screen: a second blur of
+    // the whole sheet every frame of its rise costs a phone too much.
+    if s.drag == 0.0 && !ctx.input.touch {
         let blur = BLUR_WHILE_FORMING * (1.0 - smoothstep(0.5, 1.0, k));
         forming_blur(&mut ctx.painter(layer, screen), body.shrink(2.0), Corner::Radius(32.0), blur, k);
     }

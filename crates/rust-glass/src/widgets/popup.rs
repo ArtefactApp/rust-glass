@@ -171,8 +171,10 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
     }
     // The button changed size or the window did: there is nothing to fold
     // back into, so the morph fades out where it is.
-    let resized =
-        (anchor.size() - s.anchor.size()).length() > 1.0 || (ctx.screen.size() - s.screen).length() > 1.0;
+    // A press never changes the anchor this much; a real resize does.
+    let grown = (anchor.size() - s.anchor.size()).abs();
+    let anchor_resized = grown.x > s.anchor.width() / 3.0 || grown.y > s.anchor.height() / 3.0;
+    let resized = anchor_resized || (ctx.screen.size() - s.screen).length() > 1.0;
     if resized && s.close != Close::Gone {
         s.close = Close::Gone;
         s.gone_at = now;

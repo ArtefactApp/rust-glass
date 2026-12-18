@@ -47,7 +47,12 @@ fn a_tap_in_one_frame_clicks_inside_nested_scroll_areas() {
         &[Event::PointerUp, Event::PointerLeft],
     ];
     assert!(run(slow), "a tap over two frames");
-    let quick: &[&[Event]] =
-        &[&[Event::Touch(true), Event::PointerMoved(at), Event::PointerDown, Event::PointerUp, Event::PointerLeft]];
+    let quick: &[&[Event]] = &[&[
+        Event::Touch(true),
+        Event::PointerMoved(at),
+        Event::PointerDown,
+        Event::PointerUp,
+        Event::PointerLeft,
+    ]];
     assert!(run(quick), "a tap within one frame");
 }

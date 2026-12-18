@@ -62,3 +62,30 @@ fn a_chosen_row_acts_after_the_fold_lands() {
     // Folded at morphChosen's pace: a few tenths of a second, not at once.
     assert!((0.1..0.8).contains(&after), "acted {after} s after the tap");
 }
+
+#[test]
+fn the_color_picker_opens_and_stays_open() {
+    let mut ctx = Context::new();
+    let mut color = Color::BLUE;
+    let mut t = 0.0;
+    let mut open = false;
+    let mut frame = |ctx: &mut Context, events: &[Event], open: &mut bool| {
+        t += 1.0 / 120.0;
+        ctx.begin_frame(vec2(600.0, 500.0), 1.0, t, events);
+        region(ctx, "page", rect(0.0, 0.0, 600.0, 500.0), |ui| {
+            let r = ui.add(ColorPicker::new(&mut color));
+            *open = ui.ctx.popup_open(r.id);
+        });
+        ctx.end_frame();
+    };
+    for _ in 0..2 {
+        frame(&mut ctx, &[], &mut open);
+    }
+    let swatch = vec2(23.0, 15.0);
+    frame(&mut ctx, &[Event::Touch(true), Event::PointerMoved(swatch), Event::PointerDown], &mut open);
+    frame(&mut ctx, &[Event::PointerUp, Event::PointerLeft], &mut open);
+    for i in 0..120 {
+        frame(&mut ctx, &[], &mut open);
+        assert!(open, "closed again after {i} frames");
+    }
+}

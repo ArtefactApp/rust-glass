@@ -156,7 +156,7 @@ impl Widget for Segmented<'_> {
         // A tapped segment is reached at the pace and bounce of the tab bar;
         // a drag follows the finger closely.
         let dragging = dragged.is_some() && !r.pressed;
-        let follow = if dragging { Tuning::new(0.13, 0.9) } else { Tuning::new(0.60, 0.925) };
+        let follow = if dragging { Tuning::new(0.13, 0.9) } else { Tuning::new(1.20, 0.925) };
         if r.changed && d.lift.value < 0.3 {
             // A tap: hop into the lens for the trip.
             d.lift.value = 0.31;
