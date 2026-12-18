@@ -103,7 +103,8 @@ fn click(rig: &mut Rig, mark: &str, offset: Vec2) -> [Event; 1] {
 
 /// Writes the frame budget of the showcase to `path`.
 pub fn run(path: &str) -> Result<(), String> {
-    let mut rig = Rig::new(1770, 1170, 1.5)?;
+    let (w, h, ppp) = crate::capture::page_size();
+    let mut rig = Rig::new(w, h, ppp)?;
     let mut sheet = Sheet::default();
     println!("{} at 1770 x 1170", rig.host.describe());
 

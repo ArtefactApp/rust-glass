@@ -38,6 +38,22 @@ pub(crate) struct Rig {
 /// The quality step of headless renders, from `--quality`.
 pub(crate) static QUALITY: std::sync::OnceLock<Quality> = std::sync::OnceLock::new();
 
+/// Pixel size and pixels per point of `--capture` and `--bench`, from
+/// `--size WxH@PPP`, for example the safe area of a phone.
+pub(crate) static SIZE: std::sync::OnceLock<(u32, u32, f32)> = std::sync::OnceLock::new();
+
+/// The size of the page renders: 1770 x 1170 at 1.5 unless `--size` says else.
+pub(crate) fn page_size() -> (u32, u32, f32) {
+    SIZE.get().copied().unwrap_or((1770, 1170, 1.5))
+}
+
+/// Reads `WxH@PPP`.
+pub(crate) fn parse_size(s: &str) -> Option<(u32, u32, f32)> {
+    let (wh, ppp) = s.split_once('@')?;
+    let (w, h) = wh.split_once('x')?;
+    Some((w.parse().ok()?, h.parse().ok()?, ppp.parse().ok()?))
+}
+
 impl Rig {
     pub(crate) fn new(width: u32, height: u32, pixels_per_point: f32) -> Result<Self, String> {
         let mut host = Headless::new(width, height, pixels_per_point)?;
@@ -141,8 +157,9 @@ impl Rig {
 /// timings to `report.txt`.
 pub fn pages(dir: &str) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let mut rig = Rig::new(1770, 1170, 1.5)?;
-    let mut report = format!("{} at 1770 x 1170\n", rig.host.describe());
+    let (w, h, ppp) = page_size();
+    let mut rig = Rig::new(w, h, ppp)?;
+    let mut report = format!("{} at {w} x {h}, {ppp} pixels per point\n", rig.host.describe());
     for (i, page) in Page::ALL.iter().enumerate() {
         rig.open(*page, wallpaper_for(*page));
         // Average over steady frames.

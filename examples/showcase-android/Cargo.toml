@@ -1,0 +1,16 @@
+[package]
+name = "showcase-android"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "The showcase as an Android app. Build it with build.sh."
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+showcase = { path = "../showcase" }
+rust-glass = { path = "../../crates/rust-glass" }
+log = "0.4"

@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/rust-glass", "examples/showcase"]
+members = ["crates/rust-glass", "examples/showcase", "examples/showcase-android"]
+# The Android app builds with examples/showcase-android/build.sh.
+default-members = ["crates/rust-glass", "examples/showcase"]
 
 [workspace.package]
 version = "0.4.0"

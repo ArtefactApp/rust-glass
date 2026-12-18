@@ -12,8 +12,8 @@
 //! frame. `--quality full|reduced|low` renders them at that quality step.
 //! `--bench FILE` writes the frame budget, and `--compare BASE HEAD`
 //! fails when HEAD is more than 15 percent over the budget of BASE.
-
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+//! `--size WxH@PPP` renders `--capture` and `--bench` at that size, such as
+//! the safe area of a phone.
 
 mod art;
 mod bench;
@@ -51,8 +51,15 @@ pub struct Showcase {
     pub pages: pages::State,
 }
 
+impl Default for Showcase {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Showcase {
-    fn new() -> Self {
+    /// The showcase on its first page.
+    pub fn new() -> Self {
         Self {
             page: Page::Player,
             wallpaper: 0,
@@ -154,10 +161,14 @@ impl App for Showcase {
 
     fn update(&mut self, ctx: &mut Context, info: &FrameInfo) {
         self.wallpaper(ctx);
-        let screen = ctx.screen;
-        let sidebar =
-            Rect { min: vec2(MARGIN, MARGIN), max: vec2(MARGIN + SIDEBAR_WIDTH, screen.max.y - MARGIN) };
-        let page = Rect { min: vec2(sidebar.max.x + MARGIN, 0.0), max: screen.max };
+        // The wallpaper fills the screen; the rest stays clear of system bars,
+        // a display cutout and the soft keyboard.
+        let safe = ctx.safe_area;
+        let sidebar = Rect {
+            min: safe.min + vec2(MARGIN, MARGIN),
+            max: vec2(safe.min.x + MARGIN + SIDEBAR_WIDTH, safe.max.y - MARGIN),
+        };
+        let page = Rect { min: vec2(sidebar.max.x + MARGIN, safe.min.y), max: safe.max };
         pages::show(self, ctx, info, page);
         self.sidebar(ctx, sidebar);
     }
@@ -206,8 +217,21 @@ pub(crate) fn allocations() -> u64 {
     ALLOCATIONS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-fn main() {
-    let args: Vec<String> = std::env::args().collect();
+/// Options of the showcase window.
+pub fn options() -> Options {
+    Options {
+        title: "rust-glass showcase".into(),
+        size: (1180.0, 800.0),
+        // On a phone, the desktop layout drawn small enough to fit: the
+        // sidebar needs about 700 points of height.
+        min_points: Some((1100.0, 700.0)),
+        ..Default::default()
+    }
+}
+
+/// Runs the showcase with command line `args`: a window, or one of the
+/// renders and measurements described at the top of this file.
+pub fn main_with_args(args: Vec<String>) {
     let folder = |flag: &str| {
         let i = args.iter().position(|a| a == flag)?;
         Some(args.get(i + 1).cloned().unwrap_or_else(|| "captures".into()))
@@ -221,6 +245,17 @@ fn main() {
         };
         let _ = capture::QUALITY.set(q);
     }
+    if let Some(size) = folder("--size") {
+        match capture::parse_size(&size) {
+            Some(s) => {
+                let _ = capture::SIZE.set(s);
+            }
+            None => {
+                eprintln!("--size takes WIDTHxHEIGHT@PIXELS_PER_POINT, such as 2772x1240@1.77");
+                std::process::exit(2);
+            }
+        }
+    }
     let compare = args.iter().position(|a| a == "--compare").map(|i| (args.get(i + 1), args.get(i + 2)));
     let result = match (folder("--capture"), folder("--preview"), folder("--motion")) {
         _ if compare.is_some() => match compare {
@@ -231,10 +266,10 @@ fn main() {
         (Some(dir), _, _) => capture::pages(&dir),
         (_, Some(dir), _) => capture::preview(&dir),
         (_, _, Some(dir)) => capture::motion(&dir),
-        _ => run(
-            Options { title: "rust-glass showcase".into(), size: (1180.0, 800.0), ..Default::default() },
-            Showcase::new(),
-        ),
+        #[cfg(not(target_os = "android"))]
+        _ => run(options(), Showcase::new()),
+        #[cfg(target_os = "android")]
+        _ => Err("on Android, the showcase starts from its activity".into()),
     };
     if let Err(e) = result {
         eprintln!("{e}");
