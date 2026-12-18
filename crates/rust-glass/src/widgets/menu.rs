@@ -68,12 +68,21 @@ impl Widget for MenuItem<'_> {
         {
             r.clicked = true;
         }
-        if r.clicked {
+        if ui.ctx.delivering == Some(r.id) {
+            // The menu has folded back: now the click counts.
+            r.clicked = true;
+        } else if r.clicked {
             ui.ctx.haptic(if self.destructive {
                 crate::haptics::Feel::Reject
             } else {
                 crate::haptics::Feel::Tap
             });
+            // In a menu the action waits until the menu has folded back
+            // into its button.
+            if !ui.ctx.popup_stack.is_empty() {
+                ui.ctx.chosen_row = Some(r.id);
+                r.clicked = false;
+            }
         }
         let h = ui.ctx.animate_bool(r.id, r.hovered, Tuning::SNAP);
         let st = TextStyle::new(ui.ctx.theme.body_size).weight(Weight::Medium);
@@ -182,7 +191,9 @@ impl<'a> MenuButton<'a> {
             g.presence = fade;
             ui.painter().glass(&g);
         }
-        let c = s.text_color().fade(fade);
+        // The glyph is gone early in the morph, before the drop spreads.
+        let glyph = 1.0 - crate::geometry::smoothstep(0.0, 0.22, t);
+        let c = s.text_color().fade(glyph);
         let content = l.size.x + iw + gap + cw;
         let k = gel.scale;
         let mut x = if self.min_width > 0.0 && has_text {
@@ -191,7 +202,7 @@ impl<'a> MenuButton<'a> {
             gel.rect.center().x - content * k * 0.5
         };
         let cy = gel.rect.center().y;
-        let sec = s.secondary_color().fade(fade);
+        let sec = s.secondary_color().fade(glyph);
         let mut p = ui.painter();
         if let Some(i) = self.icon {
             p.icon(vec2(x + iw * k * 0.5, cy), 17.0 * k, i, c);
@@ -204,7 +215,8 @@ impl<'a> MenuButton<'a> {
             p.icon(vec2(gel.rect.max.x - 18.0, cy), 15.0, Icon::ChevronsUpDown, sec);
         }
         ui.focus_ring(r.id, gel.rect, Corner::Capsule);
-        let anchor = gel.rect;
+        // The menu grows out of the button at rest, not out of its press.
+        let anchor = r.rect;
         let width = self.width.max(anchor.width());
         popup(ui.ctx, r.id, anchor, width, f);
         r

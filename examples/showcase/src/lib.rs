@@ -300,6 +300,13 @@ pub fn main_with_args(args: Vec<String>) {
         }
     }
     let compare = args.iter().position(|a| a == "--compare").map(|i| (args.get(i + 1), args.get(i + 2)));
+    if let Some(dir) = folder("--morph") {
+        if let Err(e) = capture::morph(&dir) {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if let Some(dir) = folder("--phone") {
         if let Err(e) = capture::phone(&dir) {
             eprintln!("{e}");

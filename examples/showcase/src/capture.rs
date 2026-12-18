@@ -599,3 +599,36 @@ pub fn phone(dir: &str) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Renders the morph menu frame by frame at Bouncy and Jelly: opening,
+/// dismissed, and closing on a chosen row. Frames are 1/60 s apart.
+pub fn morph(dir: &str) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    for (name, style) in [("bouncy", MotionStyle::BOUNCY), ("jelly", MotionStyle::JELLY)] {
+        let mut rig = Rig::new(1770, 1170, 1.5)?;
+        rig.host.ctx.theme.motion = Some(style);
+        rig.open(Page::Menus, PETALS);
+        let button = rig.rect("options menu");
+        let away = vec2(button.max.x + 420.0, button.max.y + 300.0);
+        let shoot = |rig: &mut Rig, part: &str, frames: usize| -> Result<(), String> {
+            for f in 0..frames {
+                rig.save(&format!("{dir}/{name}_{part}_{f:02}.png"))?;
+                rig.step(&[]);
+            }
+            Ok(())
+        };
+        rig.press(button.center());
+        rig.step(&[Event::PointerUp]);
+        rig.move_to(away);
+        shoot(&mut rig, "open", 48)?;
+        rig.click(away);
+        shoot(&mut rig, "dismiss", 36)?;
+        rig.settle(1.0);
+        rig.click(button.center());
+        rig.move_to(away);
+        rig.settle(1.5);
+        rig.click(vec2(button.min.x + 60.0, button.min.y + 8.0 + 18.0));
+        shoot(&mut rig, "chosen", 30)?;
+    }
+    Ok(())
+}

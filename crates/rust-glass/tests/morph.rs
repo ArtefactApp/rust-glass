@@ -1,0 +1,64 @@
+//! The morph menu: a chosen row acts only once the menu has folded back.
+
+use rust_glass::input::Event;
+use rust_glass::prelude::*;
+use rust_glass::widgets::panel::region;
+
+#[test]
+fn a_chosen_row_acts_after_the_fold_lands() {
+    let mut ctx = Context::new();
+    let mut t = 0.0;
+    let mut picked_at = None;
+    let mut chosen_at = None;
+    let frame = |ctx: &mut Context, events: &[Event], t: f64, picked: &mut bool, open: &mut bool| {
+        ctx.begin_frame(vec2(600.0, 500.0), 1.0, t, events);
+        region(ctx, "page", rect(0.0, 0.0, 600.0, 500.0), |ui| {
+            let r = MenuButton::new("Options").show(ui, |ui| {
+                ui.add(MenuItem::new("First"));
+                if ui.add(MenuItem::new("Second")).clicked {
+                    *picked = true;
+                }
+            });
+            *open = ui.ctx.popup_open(r.id);
+        });
+        ctx.end_frame();
+    };
+    let (mut picked, mut open) = (false, false);
+    for _ in 0..2 {
+        t += 1.0 / 120.0;
+        frame(&mut ctx, &[], t, &mut picked, &mut open);
+    }
+    // Open the menu.
+    let button = vec2(40.0, 18.0);
+    t += 1.0 / 120.0;
+    frame(&mut ctx, &[Event::PointerMoved(button), Event::PointerDown], t, &mut picked, &mut open);
+    t += 1.0 / 120.0;
+    frame(&mut ctx, &[Event::PointerUp], t, &mut picked, &mut open);
+    t += 1.0 / 120.0;
+    frame(&mut ctx, &[Event::PointerMoved(vec2(500.0, 450.0))], t, &mut picked, &mut open);
+    assert!(open, "the menu opened");
+    for _ in 0..240 {
+        t += 1.0 / 120.0;
+        frame(&mut ctx, &[], t, &mut picked, &mut open);
+    }
+    // The second row is the third 36 point row below the top of the menu,
+    // which covers the button: about 8 + 36 + 2 + 18 points down.
+    let row = vec2(80.0, 64.0);
+    t += 1.0 / 120.0;
+    frame(&mut ctx, &[Event::PointerMoved(row), Event::PointerDown], t, &mut picked, &mut open);
+    t += 1.0 / 120.0;
+    frame(&mut ctx, &[Event::PointerUp], t, &mut picked, &mut open);
+    chosen_at = chosen_at.or(Some(t));
+    assert!(!picked, "the action waits for the fold");
+    assert!(!open, "the menu closes");
+    for _ in 0..240 {
+        t += 1.0 / 120.0;
+        frame(&mut ctx, &[], t, &mut picked, &mut open);
+        if picked && picked_at.is_none() {
+            picked_at = Some(t);
+        }
+    }
+    let after = picked_at.expect("the row acted") - chosen_at.unwrap();
+    // Folded at morphChosen's pace: a few tenths of a second, not at once.
+    assert!((0.1..0.8).contains(&after), "acted {after} s after the tap");
+}

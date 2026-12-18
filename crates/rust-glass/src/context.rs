@@ -366,6 +366,12 @@ pub struct Context {
     /// A scroll area that was still moving from a throw last frame.
     gliding: Option<Id>,
     pub(crate) active: Option<Id>,
+    /// Popups whose content is being drawn, innermost last.
+    pub(crate) popup_stack: Vec<Id>,
+    /// A menu row chosen this frame in the innermost popup.
+    pub(crate) chosen_row: Option<Id>,
+    /// The menu row whose click is being delivered after its menu folded.
+    pub(crate) delivering: Option<Id>,
     pub(crate) focus: Option<Id>,
     focus_by_key: bool,
     focus_list: Vec<Id>,
@@ -461,6 +467,9 @@ impl Context {
             caught: [None; 2],
             gliding: None,
             active: None,
+            popup_stack: Vec::new(),
+            chosen_row: None,
+            delivering: None,
             focus: None,
             focus_by_key: false,
             focus_list: Vec::new(),
