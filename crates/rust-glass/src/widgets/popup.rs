@@ -59,9 +59,6 @@ struct PopupState {
 /// long as the dismiss takes to the eye.
 const OPEN_DURATION: f32 = 0.50;
 
-/// How frosted a menu is.
-const MENU_BLUR: f32 = 28.0;
-
 /// The jelly of a morph menu landing, `t` seconds after it set off (before
 /// that, nothing): how much taller than at rest it is, and whether it is
 /// still swinging. The motion style sets it: Calm none, Normal a little,
@@ -294,16 +291,10 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
     // wash comes in after the liquid shape has.
     let wash = ((pv - 0.08) / 0.4).clamp(0.0, 1.0);
     let mut mat = ctx.theme.regular.lerp(&ctx.theme.thick, wash);
-    // A menu is frosted: what is behind it turns into an even wash of its
-    // colors, not shapes (a button under it read as a shadow inside the
-    // menu, sharpening into view as the menu formed).
-    mat.blur = lerp(mat.blur, mat.blur.max(MENU_BLUR), wash);
-    mat.light_range.0 = lerp(mat.light_range.0, mat.light_range.0.max(0.84), wash);
-    mat.saturation = lerp(mat.saturation, mat.saturation.min(1.15), wash);
-    mat.dark_range = (
-        lerp(mat.dark_range.0, mat.dark_range.0.max(0.12), wash),
-        lerp(mat.dark_range.1, mat.dark_range.1.min(0.34), wash),
-    );
+    // The morph casts no shadow, inside or under it: through the glass of
+    // the forming menu it read as a dark smudge.
+    mat.shadow = 0.0;
+    mat.inner_shadow = 0.0;
     // A solid tinted button stays solid at the button's end and holds its
     // tint through the last half of the fold.
     let tint: Option<Color> = ctx.get(id.with("tint"));
