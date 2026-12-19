@@ -168,7 +168,10 @@ fn morph(anchor: Rect, full: Rect, p: f32, reached: bool, measured: bool, jelly:
 
     // Drip: a drop born as a small core in the middle of the button, growing
     // towards the menu's side until it peeks out past the button.
-    let drop_w = lerp(0.5 * w, 0.86 * w, drip);
+    // As wide as a drop out of a button this tall, however wide the button:
+    // out of a wide one (a combo box across the screen) a huge blob would
+    // swell slowly where a small button shows a quick drop.
+    let drop_w = lerp((0.5 * w).min(h), (0.86 * w).min(1.6 * h), drip);
     let near = lerp(c.y - dir * 0.25 * h, near_anchor, drip);
     let far = lerp(c.y + dir * 0.25 * h, far_anchor + dir * peek, drip);
     // Spread: out to the menu's width, its near edge to the menu's.
@@ -343,6 +346,13 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
     mat.shadow *= shade;
     mat.inner_shadow *= shade;
     mat.dark_edge *= shade;
+    mat.light_spill *= shade;
+    // The menu's edge bends little: a strong lens there pulls the darker
+    // things just outside it in, a band that reads as a shadow inside the
+    // edge. The drop keeps its liquid bend while it forms.
+    let formed = smoothstep(0.35, 0.9, pv);
+    mat.refraction *= 1.0 - 0.75 * formed;
+    mat.outer_refraction *= 1.0 - formed;
     // A solid tinted button stays solid at the button's end and holds its
     // tint through the last half of the fold.
     let tint: Option<Color> = ctx.get(id.with("tint"));
