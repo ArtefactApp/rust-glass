@@ -241,6 +241,9 @@ impl Widget for Button<'_> {
             _ => None,
         };
         let mut color = ui.surface.text_color();
+        // A context menu morphing out of the button takes its glass, and its
+        // label is gone early in the morph, as on a menu button.
+        let morph = crate::widgets::popup::popup_progress(ui.ctx, id.with("ctx"));
         let theme_regular = ui.ctx.theme.regular;
         let theme_clear = ui.ctx.theme.clear;
         match (self.kind, on_glass) {
@@ -269,11 +272,13 @@ impl Widget for Button<'_> {
                 let mut g = Glass::new(gel.rect, self.corner, m);
                 let a = ui.ctx.prepare_glass(id, &mut g, true);
                 gel.apply(&mut g);
+                g.presence *= 1.0 - crate::widgets::popup::popup_presence(morph);
                 color = if fill.is_some() { Color::WHITE } else { a.surface().text_color() };
                 ui.painter().glass(&g);
             }
         }
 
+        let color = color.fade(1.0 - crate::geometry::smoothstep(0.0, 0.22, morph));
         let c = gel.rect.center();
         let total = (tw + gap + iw) * gel.scale;
         let mut x = c.x - total * 0.5;

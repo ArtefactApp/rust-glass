@@ -38,6 +38,8 @@ struct PopupState {
     /// When the opening started, and from where.
     opened_at: f64,
     open_from: f32,
+    /// The jelly of the landing: how much taller than at rest.
+    jelly: f32,
     /// How much of a solid button's tint the menu still has while opening.
     tint_fade: Spring,
     size: Vec2,
@@ -56,6 +58,29 @@ struct PopupState {
 /// How long a morph menu takes to open at the normal speed, in seconds: as
 /// long as the dismiss takes to the eye.
 const OPEN_DURATION: f32 = 0.50;
+
+/// How frosted a menu is.
+const MENU_BLUR: f32 = 28.0;
+
+/// The jelly of a morph menu landing, `t` seconds after it set off (before
+/// that, nothing): how much taller than at rest it is, and whether it is
+/// still swinging. The motion style sets it: Calm none, Normal a little,
+/// Bouncy a swing, Jelly three or four. It ends at a set time, to the frame.
+fn landing_jelly(m: &motion::MotionStyle, t: f32) -> (f32, bool) {
+    let amp = 0.045 * smoothstep(0.25, 1.0, m.bounce) * (m.wobble / 1.6).clamp(0.0, 1.5);
+    if amp <= 0.0 || t <= 0.0 {
+        return (0.0, amp > 0.0 && t <= 0.0);
+    }
+    let speed = m.speed.clamp(0.4, 2.5).sqrt();
+    let period = 0.30 / speed;
+    let decay = (0.08 + 0.22 * m.bounce.clamp(0.0, 1.0)) / speed;
+    let span = 4.0 * decay;
+    if t >= span {
+        return (0.0, false);
+    }
+    let env = (-t / decay).exp() * (1.0 - smoothstep(0.6 * span, span, t));
+    (amp * (std::f32::consts::TAU * t / period).sin() * env, true)
+}
 
 /// How far a popup has formed, 0 to 1. The anchor fades out with it.
 pub fn popup_progress(ctx: &mut Context, id: Id) -> f32 {
@@ -90,7 +115,7 @@ fn ease(x: f32) -> f32 {
 /// progress `p`. `reached` keeps the path at its end while it swings past;
 /// `measured` is false until the menu's height is known, which holds the
 /// pour back.
-fn morph(anchor: Rect, full: Rect, p: f32, reached: bool, measured: bool) -> Morph {
+fn morph(anchor: Rect, full: Rect, p: f32, reached: bool, measured: bool, jelly: f32) -> Morph {
     let pv = if reached { 1.0 } else { p.clamp(0.0, 1.0) };
     // Three overlapping slices of one value, so the speed flows from one
     // movement into the next without a stop.
@@ -119,7 +144,16 @@ fn morph(anchor: Rect, full: Rect, p: f32, reached: bool, measured: bool) -> Mor
     let near = lerp(near, near_full, spread);
     // Pour: the far edge runs on to the menu's full height.
     let far = far + (far_full - far_anchor - dir * peek) * pour;
-    let body = Rect { min: vec2(left, near.min(far)), max: vec2(right, near.max(far)) };
+    let mut body = Rect { min: vec2(left, near.min(far)), max: vec2(right, near.max(far)) };
+    // Jelly as it lands: taller and narrower and back, keeping its volume,
+    // pinned at the button's corner like gel hanging from what it is stuck to.
+    if jelly != 0.0 {
+        let (bw, bh) = (body.width() * (1.0 - 0.4 * jelly), body.height() * (1.0 + jelly));
+        let right_side = (full.max.x - anchor.max.x).abs() < (full.min.x - anchor.min.x).abs();
+        let x0 = if right_side { body.max.x - bw } else { body.min.x };
+        let y0 = if down { body.min.y } else { body.max.y - bh };
+        body = Rect::from_min_size(vec2(x0, y0), vec2(bw, bh));
+    }
 
     let radius = (body.width().min(body.height()) * 0.5).min(lerp(r0, 22.0, pour));
     // The button melts into the menu as it pours, joined by a neck of glass
@@ -209,7 +243,11 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
         s.p.velocity = if k < 1.0 { (value - s.p.value) / ctx.dt.max(1e-4) } else { 0.0 };
         s.p.value = value;
         s.reached = k >= 1.0;
-        moving = !s.reached;
+        // The jelly of the style, set off as the menu lands and over at a
+        // set time: none at Calm, a swing at Bouncy, several at Jelly.
+        let (j, swinging) = landing_jelly(&m, (now - s.opened_at) as f32 - 0.8 * duration as f32);
+        s.jelly = j;
+        moving = !s.reached || swinging;
     } else {
         let (target, tuning, rest) = match s.close {
             Close::Dismissed => (0.0, motion::glass::morph_close(&m), motion::glass::MORPH_CLOSE_REST),
@@ -246,7 +284,8 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
     let size = if s.size == Vec2::ZERO { vec2(width, 60.0) } else { s.size };
     // Below the button if it fits, otherwise above, clear of system bars.
     let full = place(anchor, size, ctx.safe_area);
-    let shape = morph(anchor, full, p, s.reached, s.size != Vec2::ZERO);
+    let jelly = if s.close == Close::No && !ctx.theme.reduce_motion { s.jelly } else { 0.0 };
+    let shape = morph(anchor, full, p, s.reached, s.size != Vec2::ZERO, jelly);
     let pv = if s.reached { 1.0 } else { p.clamp(0.0, 1.0) };
     let layer = ctx.layer(key, Order::Popup);
     ctx.interact(key.with("block"), shape.body.union(anchor), Rect::EVERYTHING, layer, Sense::Hover);
@@ -255,6 +294,16 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
     // wash comes in after the liquid shape has.
     let wash = ((pv - 0.08) / 0.4).clamp(0.0, 1.0);
     let mut mat = ctx.theme.regular.lerp(&ctx.theme.thick, wash);
+    // A menu is frosted: what is behind it turns into an even wash of its
+    // colors, not shapes (a button under it read as a shadow inside the
+    // menu, sharpening into view as the menu formed).
+    mat.blur = lerp(mat.blur, mat.blur.max(MENU_BLUR), wash);
+    mat.light_range.0 = lerp(mat.light_range.0, mat.light_range.0.max(0.84), wash);
+    mat.saturation = lerp(mat.saturation, mat.saturation.min(1.15), wash);
+    mat.dark_range = (
+        lerp(mat.dark_range.0, mat.dark_range.0.max(0.12), wash),
+        lerp(mat.dark_range.1, mat.dark_range.1.min(0.34), wash),
+    );
     // A solid tinted button stays solid at the button's end and holds its
     // tint through the last half of the fold.
     let tint: Option<Color> = ctx.get(id.with("tint"));
@@ -287,8 +336,10 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
         let mut ui =
             Ui::new(ctx, layer, key, Rect { min: full.min + vec2(8.0, 8.0), max: full.max - vec2(8.0, 8.0) });
         ui.max_rect.max.y = 1.0e5;
-        ui.clip = shape.body.shrink(1.0);
-        ui.mask = ui.painter().add_mask(shape.body.shrink(1.0), shape.radius, false, Default::default());
+        // The jelly never clips the rows: they sit well inside its swing.
+        let reveal = if jelly != 0.0 && p >= 0.97 { shape.body.union(full) } else { shape.body };
+        ui.clip = reveal.shrink(1.0);
+        ui.mask = ui.painter().add_mask(reveal.shrink(1.0), shape.radius, false, Default::default());
         ui.opacity = show;
         ui.surface = a.surface();
         ui.spacing = 2.0;
@@ -433,5 +484,46 @@ impl Response {
             tooltip(ui.ctx, self.id, self.rect, text);
         }
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::landing_jelly;
+    use crate::motion::MotionStyle;
+
+    /// Times the jelly crosses rest, and when it is over.
+    fn swings(m: &MotionStyle) -> (usize, f32, f32) {
+        let (mut crossings, mut peak, mut over) = (0, 0.0f32, 0.0);
+        let mut last = 0.0f32;
+        let mut t = 0.0;
+        while t < 3.0 {
+            t += 1.0 / 120.0;
+            let (j, swinging) = landing_jelly(m, t);
+            if j * last < 0.0 {
+                crossings += 1;
+            }
+            peak = peak.max(j.abs());
+            if j != 0.0 {
+                last = j;
+            }
+            if !swinging && over == 0.0 {
+                over = t;
+            }
+        }
+        (crossings, peak, over)
+    }
+
+    #[test]
+    fn each_style_lands_its_own_way_and_stops_on_time() {
+        let (calm, peak, _) = swings(&MotionStyle::CALM);
+        assert_eq!((calm, peak), (0, 0.0), "Calm lands still");
+        let (bouncy, bouncy_peak, bouncy_over) = swings(&MotionStyle::BOUNCY);
+        let (jelly, jelly_peak, jelly_over) = swings(&MotionStyle::JELLY);
+        assert!(bouncy >= 1 && jelly > bouncy, "swings: bouncy {bouncy}, jelly {jelly}");
+        assert!(jelly_peak > bouncy_peak && jelly_peak < 0.1);
+        assert!(bouncy_over < 1.5 && jelly_over < 2.0, "over at {bouncy_over} and {jelly_over}");
+        let (_, normal_peak, _) = swings(&MotionStyle::NORMAL);
+        assert!(normal_peak > 0.0 && normal_peak < bouncy_peak);
     }
 }

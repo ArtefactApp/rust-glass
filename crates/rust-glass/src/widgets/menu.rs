@@ -312,6 +312,14 @@ pub fn context_menu(ctx: &mut Context, target: &Response, width: f32, f: impl Fn
         ctx.set(id, p);
         ctx.set_popup(id, true);
     }
-    let at: Vec2 = ctx.get(id);
-    popup(ctx, id, Rect::from_center_size(at, Vec2::splat(18.0)), width, f);
+    // Out of a button-sized target the menu morphs out of the target itself,
+    // like a menu button's; out of a bigger one, out of a drop at the finger.
+    let small = target.rect.height() <= 64.0 && target.rect.width() <= 360.0;
+    let (anchor, width) = if small {
+        (target.rect, width.max(target.rect.width()))
+    } else {
+        let at: Vec2 = ctx.get(id);
+        (Rect::from_center_size(at, Vec2::splat(18.0)), width)
+    };
+    popup(ctx, id, anchor, width, f);
 }
