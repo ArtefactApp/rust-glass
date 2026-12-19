@@ -36,6 +36,10 @@ struct PopupState {
     /// The progress has reached 1 while opening: from then the swing past
     /// it is jelly, not the path running back.
     reached: bool,
+    /// The jelly: the swing of the menu once it has landed, around 0.
+    jelly: Spring,
+    /// How much of a solid button's tint the menu still has while opening.
+    tint_fade: Spring,
     size: Vec2,
     live: bool,
     anchor: Rect,
@@ -82,7 +86,7 @@ fn ease(x: f32) -> f32 {
 /// progress `p`. `reached` keeps the path at its end while it swings past;
 /// `measured` is false until the menu's height is known, which holds the
 /// pour back.
-fn morph(anchor: Rect, full: Rect, p: f32, reached: bool, measured: bool) -> Morph {
+fn morph(anchor: Rect, full: Rect, p: f32, reached: bool, measured: bool, jelly: f32) -> Morph {
     let pv = if reached { 1.0 } else { p.clamp(0.0, 1.0) };
     // Three overlapping slices of one value, so the speed flows from one
     // movement into the next without a stop.
@@ -117,7 +121,7 @@ fn morph(anchor: Rect, full: Rect, p: f32, reached: bool, measured: bool) -> Mor
     // keeps its volume, pinned at the button's corner like gel hanging from
     // what it is stuck to.
     if reached {
-        let jelly = (p - 1.0).clamp(-0.4, 0.4);
+        let jelly = jelly.clamp(-0.4, 0.4);
         let (bw, bh) = (body.width() * (1.0 - 0.10 * jelly), body.height() * (1.0 + 0.24 * jelly));
         let right_side = (full.max.x - anchor.max.x).abs() < (full.min.x - anchor.min.x).abs();
         let x0 = if right_side { body.max.x - bw } else { body.min.x };
@@ -158,6 +162,8 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
         if !s.live {
             s = PopupState {
                 p: Spring::new(0.0),
+                jelly: Spring::new(0.0),
+                tint_fade: Spring::new(1.0),
                 size: s.size,
                 live: true,
                 anchor,
@@ -165,6 +171,11 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
                 born: ctx.frame,
                 ..Default::default()
             };
+        }
+        if s.close != Close::No {
+            // Opened again while folding: the tint goes on from where it is.
+            let pv = if s.reached { 1.0 } else { s.p.value.clamp(0.0, 1.0) };
+            s.tint_fade = Spring::new(1.0 - smoothstep(0.5, 1.0, pv));
         }
         s.close = Close::No;
         s.chosen = None;
@@ -191,18 +202,40 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
 
     let m = ctx.motion();
     let (target, tuning, rest) = match s.close {
-        Close::No => (1.0, motion::glass::morph_open(&m), motion::glass::REST),
+        // Opening runs the path at the pace of the dismiss, unhurried; the
+        // bounce of morph_open is the jelly once it lands.
+        Close::No => (1.0, motion::glass::morph_unfold(&m), motion::glass::REST),
         Close::Dismissed => (0.0, motion::glass::morph_close(&m), motion::glass::MORPH_CLOSE_REST),
         Close::Chosen => (0.0, motion::glass::morph_chosen(&m), motion::glass::MORPH_CHOSEN_REST),
         Close::Gone => (s.p.value, motion::glass::morph_close(&m), 1.0),
     };
-    let moving = s.close != Close::Gone && s.p.step_within(target, ctx.tuning(tuning), ctx.dt, rest);
-    if s.close == Close::No && s.p.value >= 1.0 {
+    let mut moving = s.close != Close::Gone && s.p.step_within(target, ctx.tuning(tuning), ctx.dt, rest);
+    if s.close == Close::No && s.p.value >= 0.985 && !s.reached {
+        // Landed: the menu swings past rest as much as morph_open overshoots
+        // at this style, and settles on it.
         s.reached = true;
+        let t = ctx.tuning(motion::glass::morph_open(&m));
+        let z = t.damping.clamp(0.05, 0.999);
+        let w = std::f32::consts::TAU / t.response.max(0.01);
+        let root = (1.0 - z * z).sqrt();
+        let overshoot = (-z * std::f32::consts::PI / root).exp().min(0.4);
+        let peak_at = (root / z).atan() / (w * root);
+        s.jelly = Spring::new(0.0);
+        s.jelly.velocity = overshoot * w / (-z * w * peak_at).exp();
+    }
+    if s.close == Close::No && s.reached {
+        moving |=
+            s.jelly.step_within(0.0, ctx.tuning(motion::glass::morph_open(&m)), ctx.dt, motion::glass::REST);
     }
     if s.close != Close::No {
         // Closing runs the same path back: pour, spread, then drip.
         s.reached = false;
+        s.jelly = Spring::new(0.0);
+    }
+    // A solid button's tint melts into the glass of the menu on a spring of
+    // its own while opening, however quick the shape is.
+    if s.close == Close::No {
+        moving |= s.tint_fade.step_within(0.0, m.spring_fixed(1.0, 110.0), ctx.dt, 0.002);
     }
     // Melting away: a morph whose button is gone fades over 150 ms; one
     // without a button (a context menu) melts over the last 110 ms.
@@ -225,7 +258,7 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
     let size = if s.size == Vec2::ZERO { vec2(width, 60.0) } else { s.size };
     // Below the button if it fits, otherwise above, clear of system bars.
     let full = place(anchor, size, ctx.safe_area);
-    let shape = morph(anchor, full, p, s.reached, s.size != Vec2::ZERO);
+    let shape = morph(anchor, full, p, s.reached, s.size != Vec2::ZERO, s.jelly.value);
     let pv = if s.reached { 1.0 } else { p.clamp(0.0, 1.0) };
     let layer = ctx.layer(key, Order::Popup);
     ctx.interact(key.with("block"), shape.body.union(anchor), Rect::EVERYTHING, layer, Sense::Hover);
@@ -238,7 +271,9 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
     // tint through the last half of the fold.
     let tint: Option<Color> = ctx.get(id.with("tint"));
     if let Some(c) = tint {
-        let solid = 1.0 - smoothstep(0.5, 1.0, pv);
+        // Opening: the tint melts away on its own spring. Closing: it is
+        // held through the last half of the fold.
+        let solid = if s.close == Close::No { s.tint_fade.value } else { 1.0 - smoothstep(0.5, 1.0, pv) };
         mat = mat.lerp(&crate::widgets::button::tinted(mat, c), solid);
     }
     // A little livelier while it travels: tied to the path, never to the

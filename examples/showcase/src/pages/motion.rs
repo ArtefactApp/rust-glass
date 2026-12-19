@@ -103,12 +103,11 @@ pub fn show(state: &mut State, ui: &mut Ui) {
     });
 
     section(ui, "Press", |ui| {
-        hint(ui, "Tap, drag a finger across, or rest it on the last one until it blooms.");
+        hint(ui, "Tap, or rest a finger on Hold me until it blooms.");
         row(ui, "press", 56.0, |ui| {
             if ui.add(Button::new("Tap").prominent()).clicked() {
                 state.taps += 1;
             }
-            ui.add(Button::new("Drag across me").min_width(150.0));
             let held = ui.add(Button::new("Hold me").icon(Icon::Star).long_press());
             if held.clicked() {
                 state.taps += 1;
@@ -120,6 +119,14 @@ pub fn show(state: &mut State, ui: &mut Ui) {
         });
         let counts = format!("{} taps, {} long presses", state.taps, state.long_presses);
         ui.caption(&counts);
+        // On a line of its own, outside any row that scrolls sideways, so a
+        // finger dragged across it stays with the button.
+        hint(
+            ui,
+            "Press and drag a finger across this one: the glass leans and stretches towards it, and jiggles when you let go.",
+        );
+        let width = ui.available_width();
+        ui.add(Button::new("Drag across me").large().width(width));
     });
 
     section(ui, "Morph menus", |ui| {

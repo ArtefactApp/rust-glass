@@ -152,6 +152,13 @@ pub mod glass {
     pub fn morph_open(m: &MotionStyle) -> Tuning {
         spring(m.damping(0.60).max(0.30), m.stiffness(150.0))
     }
+    /// The path of the morph menu opening, drip to pour, without its bounce:
+    /// as unhurried as the dismiss. Softer than [`morph_close`] because the
+    /// opening is done to the eye at about nine tenths of the way (the rows
+    /// are in), while the dismiss is seen all the way back into the button.
+    pub fn morph_unfold(m: &MotionStyle) -> Tuning {
+        m.spring_fixed(1.0, 67.0)
+    }
     /// The morph menu closing when dismissed: unhurried, no bounce.
     pub fn morph_close(m: &MotionStyle) -> Tuning {
         m.spring_fixed(1.0, 150.0)
