@@ -13,18 +13,24 @@ pub struct State {
     pub position: Vec2,
     /// Height of the lens. It is 1.7 times as wide.
     pub size: f32,
+    /// The material preset last picked, into [`MATERIALS`].
+    pub preset: usize,
 }
+
+/// The materials to start from.
+const MATERIALS: [(&str, Material); 4] =
+    [("Regular", Material::REGULAR), ("Clear", Material::CLEAR), ("Thick", Material::THICK), ("Lens", Material::LENS)];
 
 impl Default for State {
     fn default() -> Self {
-        Self { material: Material::CLEAR, position: vec2(360.0, 190.0), size: 170.0 }
+        Self { material: Material::CLEAR, position: vec2(360.0, 190.0), size: 170.0, preset: 1 }
     }
 }
 
 pub fn show(state: &mut State, ctx: &mut Context, info: &FrameInfo, area: Rect) {
     // On a phone the sliders stack in one column and scroll in a taller panel.
     let narrow = area.width() < 600.0;
-    let height = if narrow { (area.height() * 0.5).max(PANEL_HEIGHT) } else { PANEL_HEIGHT };
+    let height = if narrow { (area.height() * 0.56).max(PANEL_HEIGHT) } else { PANEL_HEIGHT };
     let panel = Rect::from_min_size(
         vec2(area.min.x + if narrow { 10.0 } else { 0.0 }, area.max.y - 14.0 - height),
         vec2(area.width() - if narrow { 20.0 } else { 14.0 }, height),
@@ -41,53 +47,57 @@ pub fn show(state: &mut State, ctx: &mut Context, info: &FrameInfo, area: Rect) 
         ctx.set(Id::new("lens position"), rust_glass::animation::Spring2d::new(free.min + state.position));
     }
     lens(state, ctx, free);
-    Panel::new("lab panel", panel).padding(18.0).show(ctx, |ui| {
-        if narrow {
-            ui.subheading("Material");
-        }
-        super::row(ui, "presets", 40.0, |ui| {
-            if !narrow {
-                ui.subheading("Material");
-            }
-            let presets = [
-                ("Regular", Material::REGULAR),
-                ("Clear", Material::CLEAR),
-                ("Thick", Material::THICK),
-                ("Lens", Material::LENS),
-            ];
-            for (name, material) in presets {
-                if ui.add(Button::new(name).small()).clicked() {
-                    state.material = material;
+    Panel::new("lab panel", panel).padding(16.0).show(ctx, |ui| {
+        ui.spacing = 6.0;
+        let width = ui.available_width();
+        // The two pickers side by side on a desktop, one above the other on
+        // a phone, each under a small caption.
+        let picker = if narrow { width } else { ((width - 24.0) * 0.5).min(380.0) };
+        let mut pickers = |ui: &mut Ui| {
+            ui.vertical(picker, |ui| {
+                ui.spacing = 4.0;
+                ui.caption("Material of the lens");
+                let names = MATERIALS.map(|m| m.0);
+                if ui.add(Segmented::new(&mut state.preset, &names).width(picker)).changed() {
+                    state.material = MATERIALS[state.preset].1;
                 }
-            }
-        });
-        // The glass style changes every glass in the app, not only the lens.
-        if narrow {
-            ui.subheading("Glass style");
-        }
-        super::row(ui, "glass styles", 40.0, |ui| {
-            if !narrow {
-                ui.subheading("Glass style");
-            }
-            for (name, style) in GlassStyle::PRESETS {
-                let on = ui.ctx.theme.glass_style == style;
-                let button = if on { Button::new(name).small().prominent() } else { Button::new(name).small() };
-                if ui.add(button).clicked() {
-                    ui.ctx.theme.glass_style = style;
+            });
+            ui.vertical(picker, |ui| {
+                ui.spacing = 4.0;
+                ui.caption("Glass style of every glass");
+                let names = GlassStyle::PRESETS.map(|p| p.0);
+                // A style tuned by hand keeps the last one picked lit.
+                let key = Id::new("lab glass style");
+                let mut picked = GlassStyle::PRESETS
+                    .iter()
+                    .position(|p| p.1 == ui.ctx.theme.glass_style)
+                    .unwrap_or_else(|| ui.ctx.get::<usize>(key));
+                if ui.add(Segmented::new(&mut picked, &names).width(picker)).changed() {
+                    ui.ctx.theme.glass_style = GlassStyle::PRESETS[picked].1;
                 }
-            }
-        });
-        // The parameters scroll: the material's, then the glass style's.
-        let h = (ui.available_height() - 30.0).max(60.0);
+                ui.ctx.set(key, picked);
+            });
+        };
+        if narrow {
+            pickers(ui);
+        } else {
+            ui.horizontal(|ui| {
+                ui.spacing = 24.0;
+                pickers(ui);
+            });
+        }
+        ui.space(4.0);
+        // The parameters scroll, in groups: the material's, then the style's.
+        let h = (ui.available_height() - 26.0).max(60.0);
         ScrollArea::new().id("parameters").height(h).fade(10.0, 14.0).show(ui, |ui| parameters(state, ui));
-        let gpu = info.gpu.gpu_ms.map_or("not measured".to_string(), |ms| format!("{ms:.1} ms"));
+        let gpu = info.gpu.gpu_ms.map_or("GPU not measured".to_string(), |ms| format!("GPU {ms:.1} ms"));
         let quality = match info.gpu.quality {
-            Quality::Reduced => ", reduced quality",
-            Quality::Low => ", low quality",
+            Quality::Reduced => " · reduced",
+            Quality::Low => " · low",
             _ => "",
         };
         let stats = format!(
-            "Last frame: UI {:.2} ms, GPU {gpu}, {} render passes, {} glass elements{quality}",
+            "UI {:.2} ms · {gpu} · {} passes · {} glass{quality}",
             info.ui_ms, info.gpu.passes, info.gpu.glasses
         );
         ui.caption(&stats);
@@ -133,67 +143,99 @@ fn lens(state: &mut State, ctx: &mut Context, area: Rect) {
     painter.text_centered(body, &label, backdrop.surface().text_color(), 1.0);
 }
 
-/// Three columns of sliders, one per parameter.
+/// A slider: its name, the value, and its range.
+type Param<'a> = (&'a str, &'a mut f32, f32, f32);
+
+/// A slider for every parameter, in groups: the material's, then the glass
+/// style's.
 fn parameters(state: &mut State, ui: &mut Ui) {
+    ui.spacing = 4.0;
     let m = &mut state.material;
-    let mut sliders: Vec<(&str, &mut f32, f32, f32)> = vec![
-        ("Refraction", &mut m.refraction, 0.0, 80.0),
-        ("Depth", &mut m.depth, 1.0, 60.0),
-        ("Outer ring", &mut m.outer_refraction, 0.0, 20.0),
-        ("Dispersion", &mut m.dispersion, 0.0, 0.5),
-        ("Blur", &mut m.blur, 0.0, 24.0),
-        ("Magnify", &mut m.magnify, 0.6, 2.0),
-        ("Saturation", &mut m.saturation, 0.0, 2.5),
-        ("Light floor", &mut m.light_range.0, 0.0, 0.95),
-        ("Rim", &mut m.rim, 0.0, 1.0),
-        ("Rim width", &mut m.rim_width, 0.3, 4.0),
-        ("Dark edge", &mut m.dark_edge, 0.0, 1.0),
-        ("Light spill", &mut m.light_spill, 0.0, 1.0),
-        ("Inner glow", &mut m.inner_glow, 0.0, 1.0),
-        ("Inner shade", &mut m.inner_shadow, 0.0, 0.5),
-        ("Shadow", &mut m.shadow, 0.0, 0.6),
-        ("Shadow color", &mut m.shadow_tint, 0.0, 1.0),
-        ("Shadow size", &mut m.shadow_radius, 2.0, 60.0),
-        ("Liquidity", &mut m.liquidity, 0.0, 1.0),
-        ("Lens size", &mut state.size, 60.0, 260.0),
+    let groups: Vec<(&str, Vec<Param>)> = vec![
+        (
+            "Bend",
+            vec![
+                ("Refraction", &mut m.refraction, 0.0, 80.0),
+                ("Depth", &mut m.depth, 1.0, 60.0),
+                ("Outer ring", &mut m.outer_refraction, 0.0, 20.0),
+                ("Dispersion", &mut m.dispersion, 0.0, 0.5),
+                ("Magnify", &mut m.magnify, 0.6, 2.0),
+            ],
+        ),
+        (
+            "Frost",
+            vec![
+                ("Blur", &mut m.blur, 0.0, 24.0),
+                ("Saturation", &mut m.saturation, 0.0, 2.5),
+                ("Light floor", &mut m.light_range.0, 0.0, 0.95),
+            ],
+        ),
+        (
+            "Light",
+            vec![
+                ("Rim", &mut m.rim, 0.0, 1.0),
+                ("Rim width", &mut m.rim_width, 0.3, 4.0),
+                ("Dark edge", &mut m.dark_edge, 0.0, 1.0),
+                ("Light spill", &mut m.light_spill, 0.0, 1.0),
+                ("Inner glow", &mut m.inner_glow, 0.0, 1.0),
+                ("Inner shade", &mut m.inner_shadow, 0.0, 0.5),
+            ],
+        ),
+        (
+            "Shadow",
+            vec![
+                ("Shadow", &mut m.shadow, 0.0, 0.6),
+                ("Color", &mut m.shadow_tint, 0.0, 1.0),
+                ("Size", &mut m.shadow_radius, 2.0, 60.0),
+            ],
+        ),
+        ("Feel", vec![("Liquidity", &mut m.liquidity, 0.0, 1.0), ("Lens size", &mut state.size, 60.0, 260.0)]),
     ];
-    slider_grid(ui, &mut sliders);
+    for (title, mut sliders) in groups {
+        group(ui, title, &mut sliders);
+    }
 
     // The style every glass wears: the same settings as Artefact's.
     let mut style = ui.ctx.theme.glass_style;
-    ui.space(6.0);
-    ui.subheading("Glass style, for every glass");
     let mut sliders: Vec<(&str, &mut f32, f32, f32)> = vec![
-        ("Style blur", &mut style.blur, 0.0, 3.0),
+        ("Blur", &mut style.blur, 0.0, 3.0),
         ("Bend width", &mut style.refraction_height, 0.0, 2.0),
         ("Bend", &mut style.refraction_amount, 0.0, 2.0),
-        ("Style color", &mut style.saturation, 0.0, 2.0),
+        ("Color", &mut style.saturation, 0.0, 2.0),
         ("Brightness", &mut style.brightness, -0.5, 0.5),
         ("Milkiness", &mut style.tint, 0.0, 3.0),
         ("Highlight", &mut style.highlight, 0.0, 2.0),
     ];
-    slider_grid(ui, &mut sliders);
+    group(ui, "Glass style, every glass", &mut sliders);
     ui.horizontal(|ui| {
-        ui.vertical(90.0, |ui| ui.caption("Dome"));
+        ui.spacing = 10.0;
+        ui.vertical(84.0, |ui| ui.caption("Dome"));
         ui.add(Toggle::new(&mut style.depth_effect));
-        ui.space(24.0);
-        ui.vertical(90.0, |ui| ui.caption("Prism edge"));
+        ui.space(18.0);
+        ui.vertical(84.0, |ui| ui.caption("Prism edge"));
         ui.add(Toggle::new(&mut style.chromatic_aberration));
     });
     ui.ctx.theme.glass_style = style;
 }
 
-/// Sliders with their names, in three columns, or one on a phone.
-fn slider_grid(ui: &mut Ui, sliders: &mut [(&str, &mut f32, f32, f32)]) {
+/// A group of sliders under its name: each with its value at the end, in
+/// three columns on a desktop and one on a phone.
+fn group(ui: &mut Ui, title: &str, sliders: &mut [(&str, &mut f32, f32, f32)]) {
+    ui.space(6.0);
+    ui.strong(title);
     let columns = if ui.available_width() < 600.0 { 1 } else { 3 };
     let rows = sliders.len().div_ceil(columns);
     ui.grid(columns, 26.0, |ui, column| {
-        ui.spacing = 4.0;
+        ui.spacing = 2.0;
         for (name, value, min, max) in sliders.iter_mut().skip(column * rows).take(rows) {
             ui.horizontal(|ui| {
+                ui.spacing = 8.0;
                 let width = ui.max_rect.width();
-                ui.vertical(90.0, |ui| ui.caption(name));
-                ui.add(Slider::new(value, *min..=*max).width((width - 100.0).max(60.0)));
+                ui.vertical(84.0, |ui| ui.caption(name));
+                ui.add(Slider::new(value, *min..=*max).width((width - 84.0 - 46.0 - 16.0).max(60.0)));
+                // Fine ranges show two decimals, wide ones a whole number.
+                let shown = if *max > 10.0 { format!("{:.0}", **value) } else { format!("{:.2}", **value) };
+                ui.vertical(46.0, |ui| ui.caption(&shown));
             });
         }
     });
