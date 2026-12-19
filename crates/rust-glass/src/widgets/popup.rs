@@ -30,14 +30,14 @@ enum Close {
 
 #[derive(Clone, Copy, Default)]
 struct PopupState {
-    /// Progress of the morph: 0 is the button, 1 the menu. One spring drives
-    /// the whole drip, spread, pour and jelly.
+    /// Progress of the morph: 0 is the button, 1 the menu. Opening, a timed
+    /// curve drives the whole drip, spread and pour; closing, a spring.
     p: Spring,
-    /// The progress has reached 1 while opening: from then the swing past
-    /// it is jelly, not the path running back.
+    /// The opening has landed: the menu holds still.
     reached: bool,
-    /// The jelly: the swing of the menu once it has landed, around 0.
-    jelly: Spring,
+    /// When the opening started, and from where.
+    opened_at: f64,
+    open_from: f32,
     /// How much of a solid button's tint the menu still has while opening.
     tint_fade: Spring,
     size: Vec2,
@@ -52,6 +52,10 @@ struct PopupState {
     /// Frame in which it opened, so the opening click does not close it.
     born: u64,
 }
+
+/// How long a morph menu takes to open at the normal speed, in seconds: as
+/// long as the dismiss takes to the eye.
+const OPEN_DURATION: f32 = 0.50;
 
 /// How far a popup has formed, 0 to 1. The anchor fades out with it.
 pub fn popup_progress(ctx: &mut Context, id: Id) -> f32 {
@@ -86,7 +90,7 @@ fn ease(x: f32) -> f32 {
 /// progress `p`. `reached` keeps the path at its end while it swings past;
 /// `measured` is false until the menu's height is known, which holds the
 /// pour back.
-fn morph(anchor: Rect, full: Rect, p: f32, reached: bool, measured: bool, jelly: f32) -> Morph {
+fn morph(anchor: Rect, full: Rect, p: f32, reached: bool, measured: bool) -> Morph {
     let pv = if reached { 1.0 } else { p.clamp(0.0, 1.0) };
     // Three overlapping slices of one value, so the speed flows from one
     // movement into the next without a stop.
@@ -115,19 +119,8 @@ fn morph(anchor: Rect, full: Rect, p: f32, reached: bool, measured: bool, jelly:
     let near = lerp(near, near_full, spread);
     // Pour: the far edge runs on to the menu's full height.
     let far = far + (far_full - far_anchor - dir * peek) * pour;
-    let mut body = Rect { min: vec2(left, near.min(far)), max: vec2(right, near.max(far)) };
+    let body = Rect { min: vec2(left, near.min(far)), max: vec2(right, near.max(far)) };
 
-    // Jelly: the swing past rest is the settling. Taller and narrower, it
-    // keeps its volume, pinned at the button's corner like gel hanging from
-    // what it is stuck to.
-    if reached {
-        let jelly = jelly.clamp(-0.4, 0.4);
-        let (bw, bh) = (body.width() * (1.0 - 0.10 * jelly), body.height() * (1.0 + 0.24 * jelly));
-        let right_side = (full.max.x - anchor.max.x).abs() < (full.min.x - anchor.min.x).abs();
-        let x0 = if right_side { body.max.x - bw } else { body.min.x };
-        let y0 = if down { body.min.y } else { body.max.y - bh };
-        body = Rect::from_min_size(vec2(x0, y0), vec2(bw, bh));
-    }
     let radius = (body.width().min(body.height()) * 0.5).min(lerp(r0, 22.0, pour));
     // The button melts into the menu as it pours, joined by a neck of glass
     // while the drop is out.
@@ -162,7 +155,6 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
         if !s.live {
             s = PopupState {
                 p: Spring::new(0.0),
-                jelly: Spring::new(0.0),
                 tint_fade: Spring::new(1.0),
                 size: s.size,
                 live: true,
@@ -177,6 +169,10 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
             let pv = if s.reached { 1.0 } else { s.p.value.clamp(0.0, 1.0) };
             s.tint_fade = Spring::new(1.0 - smoothstep(0.5, 1.0, pv));
         }
+        // The opening runs from wherever the morph is.
+        s.opened_at = now;
+        s.open_from = s.p.value.clamp(0.0, 1.0);
+        s.reached = false;
         s.close = Close::No;
         s.chosen = None;
     }
@@ -201,36 +197,28 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
     }
 
     let m = ctx.motion();
-    let (target, tuning, rest) = match s.close {
-        // Opening runs the path at the pace of the dismiss, unhurried; the
-        // bounce of morph_open is the jelly once it lands.
-        Close::No => (1.0, motion::glass::morph_unfold(&m), motion::glass::REST),
-        Close::Dismissed => (0.0, motion::glass::morph_close(&m), motion::glass::MORPH_CLOSE_REST),
-        Close::Chosen => (0.0, motion::glass::morph_chosen(&m), motion::glass::MORPH_CHOSEN_REST),
-        Close::Gone => (s.p.value, motion::glass::morph_close(&m), 1.0),
-    };
-    let mut moving = s.close != Close::Gone && s.p.step_within(target, ctx.tuning(tuning), ctx.dt, rest);
-    if s.close == Close::No && s.p.value >= 0.985 && !s.reached {
-        // Landed: the menu swings past rest as much as morph_open overshoots
-        // at this style, and settles on it.
-        s.reached = true;
-        let t = ctx.tuning(motion::glass::morph_open(&m));
-        let z = t.damping.clamp(0.05, 0.999);
-        let w = std::f32::consts::TAU / t.response.max(0.01);
-        let root = (1.0 - z * z).sqrt();
-        let overshoot = (-z * std::f32::consts::PI / root).exp().min(0.4);
-        let peak_at = (root / z).atan() / (w * root);
-        s.jelly = Spring::new(0.0);
-        s.jelly.velocity = overshoot * w / (-z * w * peak_at).exp();
-    }
-    if s.close == Close::No && s.reached {
-        moving |=
-            s.jelly.step_within(0.0, ctx.tuning(motion::glass::morph_open(&m)), ctx.dt, motion::glass::REST);
-    }
-    if s.close != Close::No {
+    let mut moving;
+    if s.close == Close::No {
+        // Opening: a timed curve as long to the eye as the dismiss, which
+        // slows into place and stops there: no tail creeping on after it
+        // looks open, and nothing swinging once it has landed.
+        let duration = OPEN_DURATION / m.speed.clamp(0.4, 2.5).sqrt();
+        let duration = if ctx.theme.reduce_motion { duration.min(0.25) } else { duration } as f64;
+        let k = ((now - s.opened_at) / duration).clamp(0.0, 1.0) as f32;
+        let value = lerp(s.open_from, 1.0, motion::Curve::STANDARD.ease(k));
+        s.p.velocity = if k < 1.0 { (value - s.p.value) / ctx.dt.max(1e-4) } else { 0.0 };
+        s.p.value = value;
+        s.reached = k >= 1.0;
+        moving = !s.reached;
+    } else {
+        let (target, tuning, rest) = match s.close {
+            Close::Dismissed => (0.0, motion::glass::morph_close(&m), motion::glass::MORPH_CLOSE_REST),
+            Close::Chosen => (0.0, motion::glass::morph_chosen(&m), motion::glass::MORPH_CHOSEN_REST),
+            _ => (s.p.value, motion::glass::morph_close(&m), 1.0),
+        };
         // Closing runs the same path back: pour, spread, then drip.
         s.reached = false;
-        s.jelly = Spring::new(0.0);
+        moving = s.close != Close::Gone && s.p.step_within(target, ctx.tuning(tuning), ctx.dt, rest);
     }
     // A solid button's tint melts into the glass of the menu on a spring of
     // its own while opening, however quick the shape is.
@@ -258,7 +246,7 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
     let size = if s.size == Vec2::ZERO { vec2(width, 60.0) } else { s.size };
     // Below the button if it fits, otherwise above, clear of system bars.
     let full = place(anchor, size, ctx.safe_area);
-    let shape = morph(anchor, full, p, s.reached, s.size != Vec2::ZERO, s.jelly.value);
+    let shape = morph(anchor, full, p, s.reached, s.size != Vec2::ZERO);
     let pv = if s.reached { 1.0 } else { p.clamp(0.0, 1.0) };
     let layer = ctx.layer(key, Order::Popup);
     ctx.interact(key.with("block"), shape.body.union(anchor), Rect::EVERYTHING, layer, Sense::Hover);

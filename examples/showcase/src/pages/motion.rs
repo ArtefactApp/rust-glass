@@ -130,7 +130,10 @@ pub fn show(state: &mut State, ui: &mut Ui) {
     });
 
     section(ui, "Morph menus", |ui| {
-        hint(ui, "A drop drips out of the button, spreads and pours into the menu, and swings like jelly.");
+        hint(
+            ui,
+            "A drop drips out of the button, spreads and pours into the menu, and flows back the same way.",
+        );
         let picked = &mut state.picked;
         ui.horizontal(|ui| {
             MenuButton::new("Left").icon(Icon::Ellipsis).show(ui, |ui| rows(ui, picked));

@@ -126,3 +126,41 @@ fn holding_anything_still_opens_its_context_menu() {
     }
     assert!(open, "letting go closed it");
 }
+
+#[test]
+fn a_morph_opens_steadily_and_then_holds_still() {
+    let mut ctx = Context::new();
+    let mut color = Color::BLUE;
+    let mut t = 0.0;
+    let mut p = 0.0;
+    let mut frame = |ctx: &mut Context, events: &[Event], p: &mut f32| {
+        t += 1.0 / 120.0;
+        ctx.begin_frame(vec2(600.0, 500.0), 1.0, t, events);
+        region(ctx, "page", rect(0.0, 0.0, 600.0, 500.0), |ui| {
+            let r = ui.add(ColorPicker::new(&mut color));
+            *p = rust_glass::widgets::popup::popup_progress(ui.ctx, r.id);
+        });
+        ctx.end_frame();
+    };
+    for _ in 0..2 {
+        frame(&mut ctx, &[], &mut p);
+    }
+    let swatch = vec2(23.0, 15.0);
+    frame(&mut ctx, &[Event::Touch(true), Event::PointerMoved(swatch), Event::PointerDown], &mut p);
+    frame(&mut ctx, &[Event::PointerUp, Event::PointerLeft], &mut p);
+    let mut last = p;
+    let mut landed = None;
+    for i in 0..240 {
+        frame(&mut ctx, &[], &mut p);
+        assert!(p >= last, "went back from {last} to {p} at frame {i}");
+        if p == 1.0 && landed.is_none() {
+            landed = Some(i);
+        }
+        if landed.is_some() {
+            assert_eq!(p, 1.0, "moved after landing, at frame {i}");
+        }
+        last = p;
+    }
+    let landed = landed.expect("never landed");
+    assert!((40..90).contains(&landed), "landed after {landed} frames");
+}

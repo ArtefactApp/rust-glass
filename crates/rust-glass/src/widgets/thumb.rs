@@ -124,8 +124,8 @@ pub const TAP_BOUNCE: f32 = 0.525;
 pub const TAP_JELLY: f32 = 0.70;
 
 /// How a lens travels to a tapped tab or segment: unhurried, so the eye can
-/// follow the glass across, at half the pace of the original bar.
-pub const TAP_TRIP: Tuning = Tuning::new(0.60, 0.925);
+/// follow the glass across, a little slower than the original bar.
+pub const TAP_TRIP: Tuning = Tuning::new(0.42, 0.925);
 
 impl ThumbFlex {
     /// Thumbs, fitted to the reference footage.
