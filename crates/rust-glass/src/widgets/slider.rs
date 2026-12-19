@@ -74,6 +74,8 @@ impl Widget for Slider<'_> {
         let h = (rest.y + 8.0 * k).max(ui.ctx.theme.control_height.min(32.0));
         let mut r = ui.allocate_response(vec2(w, h), Sense::Drag);
         ui.ctx.focusable(r.id);
+        // Up or down, a finger scrolls the page instead.
+        ui.ctx.drags_sideways(r.id);
         let (lo, hi) = (*self.range.start(), *self.range.end());
         let span = (hi - lo).max(1e-6);
         let mut d = load_thumb(ui.ctx, r.id);
@@ -83,21 +85,43 @@ impl Widget for Slider<'_> {
         let x1 = r.rect.width() - rest.x * 0.5;
         let to_x = |v: f32| x0 + (x1 - x0) * ((v - lo) / span).clamp(0.0, 1.0);
 
-        // Grabbing the thumb keeps the offset to the pointer.
+        // Grabbing the thumb keeps the offset to the pointer. A finger moves
+        // the value only once it slides sideways: one that sets off up or
+        // down scrolls the page and leaves the value alone, and a tap sets
+        // it where it touched once lifted. A mouse moves it at once.
         #[derive(Clone, Copy, Default)]
-        struct Grab(f32);
+        struct Grab {
+            offset: f32,
+            on_thumb: bool,
+            sliding: bool,
+        }
         let mut grab: Grab = ui.ctx.get(r.id);
         let mut over = 0.0;
         let before = *self.value;
+        let touch = ui.ctx.input.touch;
+        if r.pressed
+            && let Some(p) = r.pointer
+        {
+            let at = d.pos.value + ox;
+            let on_thumb = (p.x - at).abs() < lifted.x * 0.6;
+            grab = Grab { offset: if on_thumb { p.x - at } else { 0.0 }, on_thumb, sliding: !touch };
+        }
+        let origin = ui.ctx.input.press_origin;
         if let Some(p) = r.pointer
             && r.held
+            && !grab.sliding
         {
-            if r.pressed {
-                let at = d.pos.value + ox;
-                grab = Grab(if (p.x - at).abs() < lifted.x * 0.6 { p.x - at } else { 0.0 });
+            let moved = p - origin;
+            grab.sliding = moved.x.abs() > crate::context::TOUCH_SLOP && moved.x.abs() > moved.y.abs();
+        }
+        // A tap beside the thumb: the value goes where the finger was.
+        let tapped = (touch && r.clicked && !grab.sliding && !grab.on_thumb).then_some(origin);
+        let finger = if r.held && grab.sliding { r.pointer } else { None };
+        if let Some(p) = finger.or(tapped) {
+            let x = p.x - ox - if tapped.is_some() { 0.0 } else { grab.offset };
+            if tapped.is_none() {
+                over = rubber_band(x - x.clamp(x0, x1), 10.0 * k);
             }
-            let x = p.x - ox - grab.0;
-            over = rubber_band(x - x.clamp(x0, x1), 10.0 * k);
             let mut v = lo + span * ((x - x0) / (x1 - x0).max(1.0)).clamp(0.0, 1.0);
             if let Some(s) = self.step {
                 v = (lo + ((v - lo) / s).round() * s).clamp(lo, hi);
@@ -138,7 +162,10 @@ impl Widget for Slider<'_> {
         } else {
             Tuning::new(0.30, 0.82)
         };
-        let f = d.step(ui.ctx, target, follow, r.held, rest, lifted);
+        // On a touch screen the thumb lifts once the finger slides it, not
+        // for a finger that only passes on its way up or down the page.
+        let lifting = r.held && (grab.sliding || !touch);
+        let f = d.step(ui.ctx, target, follow, lifting, rest, lifted);
         store_thumb(ui.ctx, r.id, d);
         let px = ox + d.pos.value;
 
@@ -217,6 +244,7 @@ impl Widget for DragValue<'_> {
         let l = ui.layout_text(&text, &st);
         let mut r = ui.allocate_response(vec2((l.size.x + 26.0).max(64.0), 30.0), Sense::Drag);
         ui.ctx.focusable(r.id);
+        ui.ctx.drags_sideways(r.id);
         if r.hovered || r.held {
             ui.ctx.cursor = Cursor::ResizeHorizontal;
         }

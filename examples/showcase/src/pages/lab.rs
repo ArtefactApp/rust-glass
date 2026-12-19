@@ -207,14 +207,14 @@ fn parameters(state: &mut State, ui: &mut Ui) {
         ("Highlight", &mut style.highlight, 0.0, 2.0),
     ];
     group(ui, "Glass style, every glass", &mut sliders);
-    ui.horizontal(|ui| {
-        ui.spacing = 10.0;
-        ui.vertical(84.0, |ui| ui.caption("Dome"));
-        ui.add(Toggle::new(&mut style.depth_effect));
-        ui.space(18.0);
-        ui.vertical(84.0, |ui| ui.caption("Prism edge"));
-        ui.add(Toggle::new(&mut style.chromatic_aberration));
-    });
+    // A switch per row, in line with the sliders' names.
+    for (name, on) in [("Dome", &mut style.depth_effect), ("Prism edge", &mut style.chromatic_aberration)] {
+        ui.horizontal(|ui| {
+            ui.spacing = 8.0;
+            ui.vertical(84.0, |ui| ui.caption(name));
+            ui.add(Toggle::new(on));
+        });
+    }
     ui.ctx.theme.glass_style = style;
 }
 

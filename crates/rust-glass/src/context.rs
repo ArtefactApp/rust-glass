@@ -173,6 +173,8 @@ struct Hit {
     sense: Sense,
     /// Axes a scroll area takes wheel input for: bit 0 x, bit 1 y.
     scroll: u8,
+    /// A widget that drags only sideways. See [`Context::drags_sideways`].
+    sideways: bool,
 }
 
 /// A finger on a touch screen that may become a scroll.
@@ -182,6 +184,9 @@ struct Pan {
     areas: [Option<Id>; 2],
     /// The finger went down on a widget that drags itself, such as a slider.
     blocked: bool,
+    /// The finger went down on a widget that drags only sideways: up or
+    /// down, it still scrolls the area around it.
+    sideways: bool,
     /// The axis being scrolled, once the finger moved far enough.
     axis: Option<usize>,
     /// Movement of the finger along `axis` this frame, in points.
@@ -195,7 +200,7 @@ struct Pan {
 }
 
 /// How far a finger moves before a press becomes a scroll, in points.
-const TOUCH_SLOP: f32 = 8.0;
+pub(crate) const TOUCH_SLOP: f32 = 8.0;
 
 struct Layer {
     id: Id,
@@ -925,7 +930,7 @@ impl Context {
         }
         let visible = rect.intersect(clip);
         if visible.is_positive() {
-            self.hits.push(Hit { id, rect: visible, layer, sense, scroll: 0 });
+            self.hits.push(Hit { id, rect: visible, layer, sense, scroll: 0, sideways: false });
         }
         let hovered = self.hovered == Some(id) && (self.active.is_none() || self.active == Some(id));
         let held = self.active == Some(id) && (self.input.down || self.input.released);
@@ -1030,7 +1035,7 @@ impl Context {
             return Vec2::ZERO;
         }
         let scroll = x as u8 | (y as u8) << 1;
-        self.hits.push(Hit { id, rect, layer, sense: Sense::Hover, scroll });
+        self.hits.push(Hit { id, rect, layer, sense: Sense::Hover, scroll, sideways: false });
         let s = self.input.scroll;
         vec2(
             if x && self.scroll_target[0] == Some(id) { s.x } else { 0.0 },
@@ -1051,9 +1056,10 @@ impl Context {
             self.pan = None;
         }
         if self.input.pressed {
-            let blocked = self
-                .active
-                .is_some_and(|a| self.prev_hits.iter().any(|h| h.id == a && h.sense == Sense::Drag));
+            let dragged =
+                self.active.and_then(|a| self.prev_hits.iter().find(|h| h.id == a && h.sense == Sense::Drag));
+            let sideways = dragged.is_some_and(|h| h.sideways);
+            let blocked = dragged.is_some() && !sideways;
             // A finger that stops a thrown area does not press what is below.
             if self.gliding.is_some_and(|g| self.scroll_target.contains(&Some(g))) {
                 self.active = None;
@@ -1063,6 +1069,7 @@ impl Context {
             self.pan = Some(Pan {
                 areas: self.scroll_target,
                 blocked,
+                sideways,
                 axis: None,
                 delta: 0.0,
                 samples: Vec::new(),
@@ -1078,7 +1085,9 @@ impl Context {
             let d = p - self.input.press_origin;
             if d.length() > TOUCH_SLOP {
                 let a = if d.x.abs() > d.y.abs() { 0 } else { 1 };
-                if pan.areas[a].is_some() {
+                // A slider keeps a sideways finger, even in a row that
+                // scrolls sideways; up or down, the page scrolls.
+                if pan.areas[a].is_some() && !(pan.sideways && a == 0) {
                     pan.axis = Some(a);
                     // The press becomes a scroll.
                     self.active = None;
@@ -1142,6 +1151,16 @@ impl Context {
     /// The area `id` is still moving from a throw.
     pub(crate) fn note_gliding(&mut self, id: Id) {
         self.gliding = Some(id);
+    }
+
+    /// Marks the widget `id`, which drags itself, as one that drags only
+    /// sideways, such as a slider. On a touch screen a finger that sets off up
+    /// or down over it scrolls the area around it instead, as on Android, and
+    /// the widget lets go. Call it after interacting, every frame.
+    pub fn drags_sideways(&mut self, id: Id) {
+        if let Some(h) = self.hits.iter_mut().rev().find(|h| h.id == id) {
+            h.sideways = true;
+        }
     }
 
     /// Returns `true` while `id` is being pressed or dragged.

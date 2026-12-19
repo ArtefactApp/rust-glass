@@ -64,6 +64,7 @@ impl<'a> TabBar<'a> {
         let center = bar.center();
         let layer = ctx.layer(id, Order::Bar);
         let r = ctx.interact(id, bar, Rect::EVERYTHING, layer, Sense::Drag);
+        ctx.drags_sideways(id);
         ctx.focusable(id);
         if r.hovered {
             ctx.cursor = Cursor::Pointer;

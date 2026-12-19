@@ -58,6 +58,7 @@ impl Widget for Toggle<'_> {
         let track = Rect::from_min_size(vec2(rect.max.x - size.x, rect.center().y - size.y * 0.5), size)
             .snap(ui.ctx.pixels_per_point);
         let mut r = ui.interact(id, rect, Sense::Drag);
+        ui.ctx.drags_sideways(id);
         ui.ctx.focusable(id);
         if r.hovered {
             ui.ctx.cursor = Cursor::Pointer;
