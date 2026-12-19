@@ -10,7 +10,7 @@ use crate::material::Corner;
 use crate::paint::Feather;
 use crate::text::{TextStyle, Weight};
 use crate::ui::{Ui, Widget};
-use crate::widgets::thumb::{drag_target, load_thumb, store_thumb, thumb_glass, thumb_rect};
+use crate::widgets::thumb::{TAP_TRIP, drag_target, load_thumb, slid, store_thumb, thumb_glass, thumb_rect};
 
 /// Pick one of a few options. The selected label is drawn inside the thumb and
 /// seen through it, so it bends and splits at the rim while the thumb moves.
@@ -97,7 +97,9 @@ impl Widget for Segmented<'_> {
         let ox = rect.min.x;
         let first = cells[0].center().x - ox;
         let last = cells[n - 1].center().x - ox;
-        let dragged = drag_target(ui.ctx, r.id, &r, ox, d.pos.value, first, last, 8.0 * k);
+        // A finger resting on a segment is a tap until it slides.
+        let slid = slid(ui.ctx, r.id, &r);
+        let dragged = drag_target(ui.ctx, r.id, &r, ox, d.pos.value, first, last, 8.0 * k).filter(|_| slid);
         let nearest = |x: f32| {
             (0..n)
                 .min_by(|a, b| {
@@ -109,8 +111,7 @@ impl Widget for Segmented<'_> {
         };
         if r.released {
             let p = r.pointer.map_or(d.pos.value + ox, |p| p.x);
-            let moved = (p - ui.ctx.input.press_origin.x).abs() > 4.0;
-            *self.selected = if moved {
+            *self.selected = if slid {
                 nearest(d.pos.value)
             } else {
                 cells.iter().position(|c| p >= c.min.x && p < c.max.x).unwrap_or(nearest(p - ox))
@@ -143,7 +144,13 @@ impl Widget for Segmented<'_> {
         }
 
         let sel = *self.selected;
-        let target = dragged.unwrap_or(cells[sel].center().x - ox);
+        // Pressed and not slid: on its way to the segment under the finger.
+        let under = r
+            .pointer
+            .filter(|_| r.held && !slid)
+            .map(|p| cells.iter().position(|c| p.x >= c.min.x && p.x < c.max.x).unwrap_or(nearest(p.x - ox)))
+            .map(|i| cells[i].center().x - ox);
+        let target = dragged.or(under).unwrap_or(cells[sel].center().x - ox);
         // Interpolate the resting width while travelling between cells.
         let hover_cell = nearest(target);
         let cell_w = ui.ctx.animate(r.id.with("w"), cells[hover_cell].width(), Tuning::SMOOTH);
@@ -156,7 +163,7 @@ impl Widget for Segmented<'_> {
         // A tapped segment is reached at the pace and bounce of the tab bar;
         // a drag follows the finger closely.
         let dragging = dragged.is_some() && !r.pressed;
-        let follow = if dragging { Tuning::new(0.13, 0.9) } else { Tuning::new(1.20, 0.925) };
+        let follow = if dragging { Tuning::new(0.13, 0.9) } else { TAP_TRIP };
         if r.changed && d.lift.value < 0.3 {
             // A tap: hop into the lens for the trip.
             d.lift.value = 0.31;

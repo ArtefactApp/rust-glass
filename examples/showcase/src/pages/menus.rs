@@ -66,7 +66,8 @@ pub fn show(state: &mut State, marks: &mut Marks, ui: &mut Ui) {
     });
 
     section(ui, "Context menu", |ui| {
-        hint(ui, "Right click the card.");
+        let touch = cfg!(target_os = "android") || ui.ctx.input.touch;
+        hint(ui, if touch { "Press and hold the card." } else { "Right click the card." });
         let rect = ui.allocate(vec2(ui.available_width().min(420.0), 120.0));
         let id = ui.make_id("context menu card");
         let response = ui.interact(id, rect, Sense::Click);

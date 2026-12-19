@@ -11,7 +11,9 @@ use crate::material::{Corner, Glass};
 use crate::paint::Feather;
 use crate::text::{TextStyle, Weight};
 use crate::widgets::drag::SquashStretch;
-use crate::widgets::thumb::{TAP_BOUNCE, ThumbFlex, drag_target, load_thumb, store_thumb, thumb_rect};
+use crate::widgets::thumb::{
+    TAP_BOUNCE, TAP_JELLY, TAP_TRIP, ThumbFlex, drag_target, load_thumb, slid, store_thumb, thumb_rect,
+};
 
 /// A floating glass tab bar. While the selection is dragged it lifts into a
 /// clear blob that stands out from the bar.
@@ -71,12 +73,14 @@ impl<'a> TabBar<'a> {
         let before = *self.selected;
         *self.selected = before.min(n - 1);
         let mut d = load_thumb(ctx, id);
-        let dragged = drag_target(ctx, id, &r, ox, d.pos.value, at(0), at(n - 1), 10.0);
+        // A finger resting on a tab is a tap until it slides: only then does
+        // the lens follow it.
+        let slid = slid(ctx, id, &r);
+        let dragged = drag_target(ctx, id, &r, ox, d.pos.value, at(0), at(n - 1), 10.0).filter(|_| slid);
         let nearest = |x: f32| (((x - at(0)) / pitch).round().max(0.0) as usize).min(n - 1);
         if r.released {
             let p = r.pointer.map_or(d.pos.value, |p| p.x - ox);
-            let moved = (p + ox - ctx.input.press_origin.x).abs() > 4.0;
-            *self.selected = if moved { nearest(d.pos.value) } else { nearest(p) };
+            *self.selected = if slid { nearest(d.pos.value) } else { nearest(p) };
         }
         if r.focused {
             if ctx.input.take_key(Key::Right) {
@@ -107,14 +111,16 @@ impl<'a> TabBar<'a> {
         if changed && d.lift.value < 0.3 {
             d.lift.value = 0.31;
         }
-        let target = dragged.unwrap_or(at(*self.selected));
+        // Pressed and not slid: on its way to the tab under the finger already.
+        let under = r.pointer.filter(|_| r.held && !slid).map(|p| at(nearest(p.x - ox)));
+        let target = dragged.or(under).unwrap_or(at(*self.selected));
         // Under the finger it follows closely; travelling to a tapped tab it
         // takes its time, so the eye can follow the glass across.
         let dragging = dragged.is_some() && !r.pressed;
-        // A tap: the slower trip with three quarters of the bounce.
-        let follow = if dragging { Tuning::new(0.12, 0.94) } else { Tuning::new(1.20, 0.925) };
+        // A tap: the unhurried trip with a softened bounce.
+        let follow = if dragging { Tuning::new(0.12, 0.94) } else { TAP_TRIP };
         let flex = ThumbFlex::BLOB.liquid(ctx.theme.blob.liquidity);
-        let flex = if dragging { flex } else { flex.softened(TAP_BOUNCE) };
+        let flex = if dragging { flex } else { ThumbFlex { jelly: TAP_JELLY, ..flex.softened(TAP_BOUNCE) } };
         let mut f = d.step_flex(ctx, target, follow, r.held, pill, blob, flex);
         // Squash and stretch by the lens's speed while dragged, at half the
         // strength, on top of its own stretch.

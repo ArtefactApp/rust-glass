@@ -89,3 +89,40 @@ fn the_color_picker_opens_and_stays_open() {
         assert!(open, "closed again after {i} frames");
     }
 }
+
+#[test]
+fn holding_anything_still_opens_its_context_menu() {
+    let mut ctx = Context::new();
+    let mut t = 0.0;
+    let mut open = false;
+    let mut frame = |ctx: &mut Context, events: &[Event], open: &mut bool| {
+        t += 1.0 / 120.0;
+        ctx.begin_frame(vec2(600.0, 500.0), 1.0, t, events);
+        region(ctx, "page", rect(0.0, 0.0, 600.0, 500.0), |ui| {
+            let card = rect(20.0, 20.0, 300.0, 120.0);
+            let id = ui.make_id("card");
+            let r = ui.interact(id, card, Sense::Click);
+            context_menu(ui.ctx, &r, 200.0, |ui| {
+                ui.add(MenuItem::new("Open"));
+            });
+            *open = ui.ctx.popup_open(id.with("ctx"));
+        });
+        ctx.end_frame();
+    };
+    frame(&mut ctx, &[], &mut open);
+    let at = vec2(100.0, 60.0);
+    frame(&mut ctx, &[Event::Touch(true), Event::PointerMoved(at), Event::PointerDown], &mut open);
+    for _ in 0..30 {
+        frame(&mut ctx, &[], &mut open);
+    }
+    assert!(!open, "opened before a long press");
+    for _ in 0..40 {
+        frame(&mut ctx, &[], &mut open);
+    }
+    assert!(open, "a long press did not open it");
+    frame(&mut ctx, &[Event::PointerUp, Event::PointerLeft], &mut open);
+    for _ in 0..30 {
+        frame(&mut ctx, &[], &mut open);
+    }
+    assert!(open, "letting go closed it");
+}

@@ -48,6 +48,31 @@ pub(crate) fn drag_target(
     out
 }
 
+/// Whether a finger (or the mouse) held on a bar of choices has slid along it
+/// since it went down. Until it has, the press is a tap: the lens travels to
+/// the choice under it at the pace of a tap, rather than racing to the finger
+/// for as long as it rests there.
+pub(crate) fn slid(ctx: &mut Context, id: Id, r: &Response) -> bool {
+    let key = id.with("slid");
+    let mut s: bool = ctx.get(key);
+    if r.pressed {
+        s = false;
+    }
+    let slop = if ctx.input.touch { 8.0 } else { 4.0 };
+    if r.held
+        && let Some(p) = r.pointer
+        && (p.x - ctx.input.press_origin.x).abs() > slop
+    {
+        s = true;
+    }
+    let out = s;
+    if !r.held {
+        s = false;
+    }
+    ctx.set(key, s);
+    out
+}
+
 /// State of a thumb. Positions are relative to the control, so moving the
 /// control (dragging its window, scrolling) does not move the thumb inside it.
 #[derive(Clone, Copy, Debug, Default)]
@@ -89,11 +114,18 @@ pub struct ThumbFlex {
     pub width: f32,
     /// How the lens sinks back into the knob once it is home.
     pub settle: Tuning,
+    /// Share of the jelly wobble as the drop lifts and lands.
+    pub jelly: f32,
 }
 
 /// How much of the full bounce a lens keeps when it travels to a tapped tab
-/// or segment.
-pub const TAP_BOUNCE: f32 = 0.75;
+/// or segment: its stretch and settling, and its jelly.
+pub const TAP_BOUNCE: f32 = 0.525;
+pub const TAP_JELLY: f32 = 0.70;
+
+/// How a lens travels to a tapped tab or segment: unhurried, so the eye can
+/// follow the glass across, at half the pace of the original bar.
+pub const TAP_TRIP: Tuning = Tuning::new(0.60, 0.925);
 
 impl ThumbFlex {
     /// Thumbs, fitted to the reference footage.
@@ -103,6 +135,7 @@ impl ThumbFlex {
         at: 2.4,
         width: 1.0,
         settle: Tuning::new(0.36, 0.76),
+        jelly: 1.0,
     };
     /// The blob of a tab bar, fitted to the iOS 27 clips: it stretches wide
     /// as it lands and settles without a wobble.
@@ -112,6 +145,7 @@ impl ThumbFlex {
         at: 2.3,
         width: 1.0,
         settle: Tuning::new(0.20, 0.95),
+        jelly: 1.0,
     };
 
     /// The same flex with `share` of its stretch and wobble: at 0.75 the
@@ -144,8 +178,8 @@ impl ThumbFlex {
 }
 
 impl Thumb {
-    /// Like [`Self::step`] with the flex [`ThumbFlex::softened`] to three
-    /// quarters, for a trip to a tapped place.
+    /// Like [`Self::step`] with the flex [`ThumbFlex::softened`] to
+    /// [`TAP_BOUNCE`], for a trip to a tapped place.
     pub fn step_calm(
         &mut self,
         ctx: &mut Context,
@@ -159,6 +193,7 @@ impl Thumb {
         let flex = ThumbFlex { at: ThumbFlex::THUMB.at * k, ..ThumbFlex::THUMB }
             .liquid(ctx.theme.lens.liquidity)
             .softened(TAP_BOUNCE);
+        let flex = ThumbFlex { jelly: TAP_JELLY, ..flex };
         self.step_flex(ctx, target, follow, raised, rest, lifted, flex)
     }
 
@@ -204,7 +239,7 @@ impl Thumb {
         let m = ctx.motion();
         moving |= self.scale_x.step(up as u32 as f32, ctx.tuning(m.spring(0.6, 250.0)), dt);
         moving |= self.scale_y.step(up as u32 as f32, ctx.tuning(m.spring(0.7, 250.0)), dt);
-        let jelly = if ctx.theme.reduce_motion { 0.0 } else { 0.06 * m.press() };
+        let jelly = if ctx.theme.reduce_motion { 0.0 } else { 0.06 * m.press() * flex.jelly };
         let wobble =
             vec2(1.0 + jelly * (self.scale_x.value - lift), 1.0 + jelly * (self.scale_y.value - lift));
         let base = rest.lerp(lifted, lift);

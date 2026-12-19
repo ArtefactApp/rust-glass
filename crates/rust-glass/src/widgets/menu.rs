@@ -282,8 +282,32 @@ impl<'a> ComboBox<'a> {
 /// Menu on secondary click, forming at the pointer.
 pub fn context_menu(ctx: &mut Context, target: &Response, width: f32, f: impl FnOnce(&mut Ui)) {
     let id = target.id.with("ctx");
+    // A long press of anything, not just a button that reports one: held
+    // still for as long as a button's long press, it opens under the finger.
+    #[derive(Clone, Copy, Default)]
+    struct Hold {
+        since: f64,
+        fired: bool,
+    }
+    let mut hold: Hold = ctx.get(id.with("hold"));
+    if target.pressed {
+        hold = Hold { since: ctx.time, fired: false };
+    }
+    let still = ctx.input.pointer.is_some_and(|p| (p - ctx.input.press_origin).length() <= 8.0);
+    let mut held_long = false;
+    if target.held && !hold.fired && still {
+        if ctx.time - hold.since >= crate::widgets::press::LONG_PRESS {
+            hold.fired = true;
+            held_long = !target.long_pressed;
+            ctx.haptic(crate::haptics::Feel::Bloom);
+        } else {
+            ctx.request_repaint();
+        }
+    }
+    let already = hold.fired && target.long_pressed;
+    ctx.set(id.with("hold"), hold);
     // A secondary click, or a long press on a touch screen.
-    if target.secondary_clicked || target.long_pressed {
+    if target.secondary_clicked || held_long || (target.long_pressed && !already) {
         let p = ctx.pointer_or(target.rect.center());
         ctx.set(id, p);
         ctx.set_popup(id, true);
