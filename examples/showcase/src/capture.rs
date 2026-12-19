@@ -25,7 +25,7 @@ pub(crate) fn wallpaper_for(page: Page) -> usize {
         Page::Player | Page::Text => DUNES,
         Page::Buttons | Page::Menus | Page::Feedback | Page::Lists | Page::Motion => PETALS,
         Page::Controls | Page::Windows => AURORA,
-        Page::Selection | Page::Settings | Page::Lab => RIBBONS,
+        Page::Selection | Page::Settings | Page::Lab | Page::Waves => RIBBONS,
     }
 }
 
@@ -665,6 +665,42 @@ pub fn search(dir: &str) -> Result<(), String> {
     for f in 0..30 {
         rig.save(&format!("{dir}/close_{f:02}.png"))?;
         rig.step(&[]);
+    }
+    Ok(())
+}
+
+/// Renders the payment wave on a phone-sized screen: Confirm sends it up the
+/// screen, then the avatar sends a ring. A frame every tenth of a second.
+pub fn wave(dir: &str) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let (w, h, ppp) = (1240, 2772, 3.5);
+    let mut rig = Rig::new(w, h, ppp)?;
+    rig.host.ctx.set_insets([0.0, 139.0 / ppp, 0.0, 56.0 / ppp, 0.0]);
+    rig.app.nav.open = Some(Page::Waves);
+    rig.settle(1.5);
+    rig.save(&format!("{dir}/rest.png"))?;
+    let screen = rig.host.ctx.screen;
+    let confirm = vec2(screen.center().x + 60.0, screen.max.y - 56.0 / ppp - 30.0 - 29.0);
+    rig.step(&[Event::Touch(true), Event::PointerMoved(confirm), Event::PointerDown]);
+    rig.step(&[Event::PointerUp]);
+    for f in 0..50 {
+        rig.save(&format!("{dir}/send_{f:02}.png"))?;
+        for _ in 0..6 {
+            rig.step(&[]);
+        }
+    }
+    rig.wait(180);
+    // Ring out of the avatar: the switch under the card, then the avatar.
+    let x = screen.center().x;
+    let top = 139.0 / ppp + 56.0 + 16.0;
+    rig.click(vec2(x + 60.0, top + 210.0 + 208.0 + 40.0));
+    rig.settle(1.0);
+    rig.click(vec2(x, top + 36.0));
+    for f in 0..40 {
+        rig.save(&format!("{dir}/ring_{f:02}.png"))?;
+        for _ in 0..6 {
+            rig.step(&[]);
+        }
     }
     Ok(())
 }

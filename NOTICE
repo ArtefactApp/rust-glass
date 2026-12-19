@@ -13,6 +13,15 @@ Contributions included from upstream
 - In-place dynamic image updates and RGBA buffer recycling, by Myasorybov
   (upstream pull request #3).
 
+Ported code
+-----------
+- Distortion waves (crates/rust-glass/src/wave.rs and src/gpu/wave.wgsl) are
+  ported from Libraries.dev's distortion-waves by Jakub Antalik
+  (https://github.com/jakubantalik/libraries.dev), MIT license,
+  Copyright (c) Jakub Antalik: its React Native model and shader, after
+  DistortionWavesKit. Libraries.dev's machine learning models are under a
+  separate licence and are not used here.
+
 Inspiration
 -----------
 The touch feel, motion and morph menu are written from scratch in Rust,

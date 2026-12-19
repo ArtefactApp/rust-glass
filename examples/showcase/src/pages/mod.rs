@@ -11,6 +11,7 @@ mod player;
 mod selection;
 mod settings;
 mod text;
+mod waves;
 mod windows;
 
 use std::collections::HashMap;
@@ -34,10 +35,11 @@ pub enum Page {
     Settings,
     Lab,
     Motion,
+    Waves,
 }
 
 impl Page {
-    pub const ALL: [Page; 12] = [
+    pub const ALL: [Page; 13] = [
         Page::Player,
         Page::Buttons,
         Page::Controls,
@@ -50,10 +52,11 @@ impl Page {
         Page::Settings,
         Page::Lab,
         Page::Motion,
+        Page::Waves,
     ];
 
     /// Icon and title of every page, for the sidebar.
-    pub const NAVIGATION: [(Icon, &'static str); 12] = [
+    pub const NAVIGATION: [(Icon, &'static str); 13] = [
         (Icon::Music, "Player"),
         (Icon::Drop, "Buttons"),
         (Icon::Sliders, "Sliders & Switches"),
@@ -66,6 +69,7 @@ impl Page {
         (Icon::Gear, "Settings"),
         (Icon::Palette, "Material Lab"),
         (Icon::Star, "Motion & Haptics"),
+        (Icon::Flash, "Distortion Waves"),
     ];
 
     pub fn title(self) -> &'static str {
@@ -108,6 +112,7 @@ pub struct State {
     settings: settings::State,
     pub lab: lab::State,
     pub motion: motion::State,
+    waves: waves::State,
 }
 
 impl Default for State {
@@ -129,6 +134,7 @@ impl Default for State {
             settings: Default::default(),
             lab: Default::default(),
             motion: Default::default(),
+            waves: Default::default(),
         }
     }
 }
@@ -146,6 +152,7 @@ pub fn show_page(app: &mut Showcase, ctx: &mut Context, info: &FrameInfo, area: 
     match page {
         Page::Player => player::show(&mut state.player, &mut state.marks, &app.covers, ctx, area, phone),
         Page::Lab => lab::show(&mut state.lab, ctx, info, area),
+        Page::Waves => waves::show(&mut state.waves, ctx, area),
         page => scrolling_page(state, ctx, area, page),
     }
     windows::overlays(&mut state.windows, ctx, area, page == Page::Windows);
@@ -193,7 +200,7 @@ fn scrolling_page(state: &mut State, ctx: &mut Context, area: Rect, page: Page) 
                 Page::Lists => lists::show(&mut state.lists, marks, ui),
                 Page::Settings => settings::show(&mut state.settings, ui),
                 Page::Motion => motion::show(&mut state.motion, ui),
-                Page::Player | Page::Lab => {}
+                Page::Player | Page::Lab | Page::Waves => {}
             }
         });
     });

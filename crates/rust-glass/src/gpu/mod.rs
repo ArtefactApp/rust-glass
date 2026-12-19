@@ -287,6 +287,10 @@ fn add_capture(list: &mut Vec<Capture>, c: Capture) {
 /// for clear glass. `probe` is the rectangle its backdrop is measured in, if
 /// it is measured.
 fn first_level(g: &GlassInst, probe: Option<[f32; 4]>) -> u32 {
+    // A distortion wave reads the sharp screen where it does not blur.
+    if g.shape_count == 0 {
+        return 0;
+    }
     // Every lookup of the shader blurs by at least 0.45 of the radius, at the
     // rim, and only a blur under 4 / 3 pixels reads the sharp level.
     if g.blur * 0.45 < 1.5 {
@@ -302,6 +306,10 @@ fn first_level(g: &GlassInst, probe: Option<[f32; 4]>) -> u32 {
 /// The mip level a glass element reads its blur from, and how far around its
 /// body it reads the backdrop.
 fn glass_reach(g: &GlassInst, b: &Px, probe: bool, ppp: f32) -> (u32, f32) {
+    // A distortion wave covers the screen and blurs up to the last level.
+    if g.shape_count == 0 {
+        return (MIPS - 1, 0.0);
+    }
     let half = (b.x1 - b.x0).min(b.y1 - b.y0) * 0.5;
     let mut r = g.blur;
     if g.light_spill > 0.0 {
@@ -350,6 +358,10 @@ fn interior(data: &DrawData, g: &GlassInst, ppp: f32) -> Option<Px> {
 
 /// The body of a glass element: the union of its shapes.
 fn glass_body(data: &DrawData, g: &GlassInst) -> Px {
+    // A distortion wave has no shapes: it covers its bounds.
+    if g.shape_count == 0 {
+        return Px::new(g.bounds);
+    }
     let mut body = Px::NONE;
     for s in &data.gshapes[g.shape_start as usize..(g.shape_start + g.shape_count) as usize] {
         body = body.union(&Px {
@@ -775,6 +787,9 @@ pub struct Renderer {
     shape_pipe: wgpu::RenderPipeline,
     glass_pipe: wgpu::RenderPipeline,
     half_pipe: wgpu::RenderPipeline,
+    wave_pipe: wgpu::RenderPipeline,
+    wave_buf: wgpu::Buffer,
+    wave_group: wgpu::BindGroup,
     blur_pipe: wgpu::RenderPipeline,
     /// Copies the scene into a backdrop, pixel for pixel.
     copy_pipe: wgpu::RenderPipeline,
@@ -840,7 +855,10 @@ impl Renderer {
             })
         };
         let shape_mod = module("shape", format!("{common}\n{}", include_str!("shape.wgsl")));
-        let glass_mod = module("glass", format!("{common}\n{}", include_str!("glass.wgsl")));
+        let glass_mod = module(
+            "glass",
+            format!("{common}\n{}\n{}", include_str!("glass.wgsl"), include_str!("wave.wgsl")),
+        );
         let blur_mod = module("blur", include_str!("blur.wgsl").into());
         let stats_mod = module("stats", include_str!("stats.wgsl").into());
 
@@ -994,6 +1012,18 @@ impl Renderer {
             None,
             &[],
         );
+        // A distortion wave: drawn like glass, its numbers in a uniform.
+        let wave_layout = layout("wave", &[uniform(0, fr, false)]);
+        let wave_pipe = pipe(
+            "wave",
+            &pipe_layout(&[Some(&glass_layout), Some(&backdrop_layout), Some(&wave_layout)]),
+            &glass_mod,
+            ("vs", "fs_wave"),
+            TriangleStrip,
+            SCENE_FORMAT,
+            Some(premultiplied),
+            &[],
+        );
         let blur_pl = pipe_layout(&[Some(&blur_layout)]);
         let blur_pipe =
             pipe("blur", &blur_pl, &blur_mod, ("vs", "fs"), TriangleList, SCENE_FORMAT, None, &[]);
@@ -1028,6 +1058,13 @@ impl Renderer {
         };
         use wgpu::BufferUsages as U;
         let globals = buffer("globals", std::mem::size_of::<Globals>() as u64, U::UNIFORM | U::COPY_DST);
+        let wave_buf =
+            buffer("wave", std::mem::size_of::<crate::paint::WaveUniform>() as u64, U::UNIFORM | U::COPY_DST);
+        let wave_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("wave"),
+            layout: &wave_layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: wave_buf.as_entire_binding() }],
+        });
         let shapes = Growable::new(&device, "shapes", 2048 * std::mem::size_of::<ShapeInst>() as u64);
         let glasses = Growable::new(&device, "glasses", 128 * std::mem::size_of::<GlassInst>() as u64);
         let gshapes = Growable::new(&device, "gshapes", 256 * std::mem::size_of::<GShapeInst>() as u64);
@@ -1085,6 +1122,9 @@ impl Renderer {
             shape_pipe,
             glass_pipe,
             half_pipe,
+            wave_pipe,
+            wave_buf,
+            wave_group,
             blur_pipe,
             copy_pipe,
             present_pipe,
@@ -1825,6 +1865,9 @@ impl Renderer {
                 pad: [0.0; 3],
             }),
         );
+        if let Some(w) = &data.wave {
+            q.write_buffer(&self.wave_buf, 0, bytemuck::bytes_of(w));
+        }
         let n_probes = probe_list.len();
         if n_probes > 0 {
             rects.clear();
@@ -2040,6 +2083,17 @@ impl Renderer {
                         let vis = Px::new(g.bounds).intersect(&Px::new(g.clip)).intersect(&area);
                         let Some(lv) = level else { continue };
                         if vis.empty() {
+                            continue;
+                        }
+                        if g.shape_count == 0 {
+                            if mode != 3 {
+                                mode = 3;
+                                rp.set_pipeline(&self.wave_pipe);
+                                rp.set_bind_group(0, &self.glass_group, &[]);
+                                rp.set_bind_group(1, &lv.glass_group, &[]);
+                                rp.set_bind_group(2, &self.wave_group, &[]);
+                            }
+                            rp.draw(0..4, index..index + 1);
                             continue;
                         }
                         let half = half_shapes[index as usize];
@@ -2370,6 +2424,8 @@ mod tests {
     #[test]
     fn blurred_glass_skips_the_sharp_copy() {
         let mut g: GlassInst = Zeroable::zeroed();
+        // Glass has shapes; one without is a distortion wave.
+        g.shape_count = 1;
         // Clear glass reads the sharp backdrop.
         g.blur = 1.0;
         assert_eq!(first_level(&g, None), 0);

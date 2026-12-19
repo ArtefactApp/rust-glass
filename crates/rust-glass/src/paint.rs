@@ -52,6 +52,23 @@ pub(crate) struct GShapeInst {
     pub tint: [f32; 4],
 }
 
+/// The numbers of a distortion wave's frame, as its shader reads them. See
+/// [`crate::wave`].
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable, Debug)]
+pub(crate) struct WaveUniform {
+    pub f: [[f32; 4]; 5],
+    pub lens: [f32; 4],
+    pub blur: [f32; 4],
+    pub band: [f32; 4],
+    pub rim: [f32; 4],
+    pub hair: [f32; 4],
+    pub ahead: [f32; 4],
+    pub behind: [f32; 4],
+    pub pal: [[f32; 4]; 9],
+    pub lumps: [[f32; 4]; 7],
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable, Debug)]
 pub(crate) struct GlassInst {
@@ -137,6 +154,9 @@ pub(crate) struct DrawData {
     pub time: f32,
     pub ppp: f32,
     pub quality: crate::gpu::Quality,
+    /// The distortion wave of this frame, drawn by the glass element with no
+    /// shapes.
+    pub wave: Option<WaveUniform>,
 }
 
 #[derive(Default)]
@@ -166,6 +186,7 @@ impl Paint {
         d.masks.clear();
         d.cmds.clear();
         d.probes.clear();
+        d.wave = None;
     }
 
     pub fn ensure_layer(&mut self, i: usize) {
@@ -534,6 +555,26 @@ impl Painter<'_> {
         let opacity = std::mem::replace(&mut self.opacity, 1.0);
         self.glass(&Glass::new(rect, corner, Material::blur(radius)));
         self.opacity = opacity;
+    }
+
+    /// Paints a distortion wave over `rect`: glass with no shapes, read by
+    /// the wave's own shader. `blur` is its largest blur, in points.
+    pub(crate) fn wave(&mut self, rect: Rect, u: &WaveUniform, blur: f32) {
+        if self.hidden {
+            return;
+        }
+        let mut inst: GlassInst = Zeroable::zeroed();
+        inst.bounds = self.px(rect);
+        inst.clip = self.px(self.clip);
+        inst.mask = self.mask;
+        inst.blur = blur * self.paint.ppp;
+        inst.opacity = 1.0;
+        // Its look changes every frame, which the damage tracker must see.
+        inst.tint = [u.f[1][1], u.f[0][3], u.f[1][2], u.f[2][3]];
+        self.paint.data.wave = Some(*u);
+        let l = &mut self.paint.layers[self.layer];
+        l.order.push((true, l.glasses.len() as u32, ImageId(0)));
+        l.glasses.push((inst, None));
     }
 
     /// Paints a glass element. It bends and blurs everything painted before

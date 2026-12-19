@@ -54,6 +54,7 @@ pub mod paint;
 pub mod text;
 pub mod theme;
 pub mod ui;
+pub mod wave;
 pub mod widgets;
 
 /// How to build an app with rust-glass, with examples for every part of the
