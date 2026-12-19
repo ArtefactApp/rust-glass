@@ -65,6 +65,38 @@ fn rush(k: f32) -> f32 {
     ((A * k.clamp(0.0, 1.0)).exp() - 1.0) / (A.exp() - 1.0)
 }
 
+/// The slope of [`rush`].
+fn rush_slope(k: f32) -> f32 {
+    const A: f32 = 3.0;
+    A * (A * k.clamp(0.0, 1.0)).exp() / (A.exp() - 1.0)
+}
+
+/// The part of the opening, at its end, in which a menu of bounciness
+/// `bounce` brakes into place: Calm over its last third, softly; Jelly in a
+/// short stop that it swings out of.
+fn brake(bounce: f32) -> f32 {
+    0.36 - 0.26 * bounce.clamp(0.0, 1.0)
+}
+
+/// The opening's progress at `k` of its time: slow to fast as [`rush`], then
+/// braking into place over the style's [`brake`], with no jolt where one
+/// meets the other. Flung into place at full speed, a menu would stop dead
+/// in a frame or two; the calmer the style, the softer it lands.
+fn open_pace(k: f32, bounce: f32) -> f32 {
+    let b = brake(bounce);
+    let k1 = 1.0 - b;
+    if k <= k1 {
+        return rush(k);
+    }
+    if k >= 1.0 {
+        return 1.0;
+    }
+    // A cubic from where the rush is, at its speed, to rest at the end.
+    let (p1, s1, u) = (rush(k1), rush_slope(k1) * b, (k - k1) / b);
+    let (u2, u3) = (u * u, u * u * u);
+    (2.0 * u3 - 3.0 * u2 + 1.0) * p1 + (u3 - 2.0 * u2 + u) * s1 + (3.0 * u2 - 2.0 * u3)
+}
+
 /// A painter above the morph of the popup `id`, for the label of a button
 /// that has handed its glass over (see [`hand_over`]): under the morph's
 /// glass the label would be blurred by it.
@@ -273,19 +305,22 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
         (if ctx.theme.reduce_motion { d.min(0.2) } else { d }) as f64
     };
     let moving = if s.close == Close::No {
-        // Opening: slow to fast, straight into place, then the style's jelly.
+        // Opening: slow to fast, braking into place as the style lands.
         let duration = pace(OPEN_DURATION);
         let k = ((now - s.opened_at) / duration) as f32;
-        let value = lerp(s.open_from, 1.0, rush(k));
+        let value = lerp(s.open_from, 1.0, open_pace(k, m.bounce));
         s.p.velocity = if k < 1.0 { (value - s.p.value) / ctx.dt.max(1e-4) } else { 0.0 };
         s.p.value = value;
         s.reached = k >= 1.0;
         // A solid button's tint holds while the drop sets off and melts into
         // the glass of the menu as it pours, on the clock of the opening.
         s.tint_solid = s.tint_solid.min(1.0 - smoothstep(0.35, 1.0, k));
-        // The jelly of the style, set off as the menu lands and over at a
-        // set time: none at Calm, a swing at Bouncy, several at Jelly.
-        let (j, swinging) = landing_jelly(&m, (now - s.opened_at - duration) as f32);
+        // The jelly of the style, set off halfway through the brake, so the
+        // menu swings on out of its landing instead of stopping and then
+        // swinging, and over at a set time: none at Calm, a swing at
+        // Bouncy, several at Jelly.
+        let lead = duration * f64::from(brake(m.bounce)) * 0.5;
+        let (j, swinging) = landing_jelly(&m, (now - s.opened_at - duration + lead) as f32);
         s.jelly = j;
         !s.reached || swinging
     } else {
@@ -550,7 +585,7 @@ impl Response {
 
 #[cfg(test)]
 mod tests {
-    use super::landing_jelly;
+    use super::{landing_jelly, open_pace};
     use crate::motion::MotionStyle;
 
     /// Times the jelly crosses rest, and when it is over.
@@ -573,6 +608,31 @@ mod tests {
             }
         }
         (crossings, peak, over)
+    }
+
+    #[test]
+    fn the_opening_brakes_into_place_without_a_jolt() {
+        for (name, m) in MotionStyle::PRESETS {
+            let n = 400;
+            let mut last = (0.0f32, 0.0f32);
+            for i in 1..=n {
+                let k = i as f32 / n as f32;
+                let p = open_pace(k, m.bounce);
+                let v = (p - last.0) * n as f32;
+                assert!(p >= last.0 && p <= 1.0, "{name}: {p} at {k}");
+                // Speed changes smoothly, even in Jelly's short brake.
+                assert!(i == 1 || (v - last.1).abs() < 0.3, "{name}: speed {} then {v} at {k}", last.1);
+                last = (p, v);
+            }
+            assert_eq!(open_pace(1.0, m.bounce), 1.0);
+            // No jump in speed where the rush meets the brake.
+            let (k1, e) = (1.0 - super::brake(m.bounce), 1e-3);
+            let before = (open_pace(k1, m.bounce) - open_pace(k1 - e, m.bounce)) / e;
+            let after = (open_pace(k1 + e, m.bounce) - open_pace(k1, m.bounce)) / e;
+            assert!((before - after).abs() < 0.02 * before, "{name}: {before} then {after}");
+            // Its speed at the last step is a tenth of the mean or less.
+            assert!(last.1 < 0.15, "{name} lands at {} times the mean speed", last.1);
+        }
     }
 
     #[test]
