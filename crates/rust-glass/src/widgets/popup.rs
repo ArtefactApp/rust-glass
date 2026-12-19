@@ -291,10 +291,12 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
     // wash comes in after the liquid shape has.
     let wash = ((pv - 0.08) / 0.4).clamp(0.0, 1.0);
     let mut mat = ctx.theme.regular.lerp(&ctx.theme.thick, wash);
-    // The morph casts no shadow, inside or under it: through the glass of
-    // the forming menu it read as a dark smudge.
+    // The morph casts no shadow and has no shade inside it: no drop shadow,
+    // no inner shadow, no dark line inside its outline. Through the glass of
+    // the forming menu they read as dark smudges.
     mat.shadow = 0.0;
     mat.inner_shadow = 0.0;
+    mat.dark_edge = 0.0;
     // A solid tinted button stays solid at the button's end and holds its
     // tint through the last half of the fold.
     let tint: Option<Color> = ctx.get(id.with("tint"));
