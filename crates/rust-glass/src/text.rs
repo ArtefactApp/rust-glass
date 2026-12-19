@@ -244,6 +244,8 @@ pub struct TextEngine {
     /// shows from the last frame is no longer valid.
     pub(crate) atlas_reset: bool,
     grown: bool,
+    /// Times the glyph atlas was full and emptied.
+    resets: u64,
 }
 
 impl Default for TextEngine {
@@ -317,6 +319,7 @@ impl TextEngine {
             time: 0.0,
             atlas_size: ATLAS_SIZE,
             atlas_reset: false,
+            resets: 0,
             grown: false,
         }
     }
@@ -332,6 +335,12 @@ impl TextEngine {
     /// was last used. The default is 30 seconds.
     pub fn set_retention(&mut self, keep: std::time::Duration) {
         self.retention = keep.as_secs_f64();
+    }
+
+    /// The glyph atlas: its width and height in pixels, the glyphs and icons
+    /// in it, and how many times it was full and emptied.
+    pub fn atlas_stats(&self) -> (u32, usize, u64) {
+        (self.atlas_size, self.atlas.len(), self.resets)
     }
 
     /// Number of laid out texts in the cache.
@@ -356,6 +365,7 @@ impl TextEngine {
             self.sprite_shelf = Shelf::new(SPRITE_ATLAS_SIZE);
             self.uploads.clear();
             self.atlas_reset = true;
+            self.resets += 1;
         }
         if self.frame.is_multiple_of(240) {
             let (f, now, keep) = (self.frame, self.time, self.retention);

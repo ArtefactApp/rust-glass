@@ -503,6 +503,7 @@ fn configure(ctx: &mut Context) {
 | `accent` | `Color::BLUE` | Prominent buttons, links, focus rings. |
 | `glass_tint` | `0.35` | 0 is the clearest glass, 1 is fully tinted. Also sets how clear the lifted lenses are. |
 | `adaptive` | `true` | Small glass switches between light and dark with its backdrop. |
+| `glass_style` | `GlassStyle::DEFAULT` | The user's glass, for every glass at once: `DEFAULT`, `FROSTED`, `CRYSTAL` or `LITE`. See [Glass styles](#glass-styles). |
 | `reduce_transparency` | `false` | Denser surfaces. |
 | `reduce_motion` | `false` | No overshoot. |
 | `increase_contrast` | `false` | Stronger edges. |
@@ -549,11 +550,39 @@ Parameters that change the look the most:
 - `rim`, `dark_edge`, `inner_glow`: light on the edge.
 - `shadow`, `shadow_radius`, `shadow_tint`: the shadow, and how much color it carries.
 - `glass_tint_response`: how much the `glass_tint` setting applies. Set it to 0 for a lens that sits above its own label, or the label turns milky.
+- `style_response`: how much the user's glass style applies, from 0 to 1. Lifted thumbs and the tab bar's blob use 0, so they look the same in every style.
 - `liquidity`: how liquid the glass feels in motion, from 0 (rigid) to 1. Thumbs read it from `theme.lens`, the tab bar from `theme.blob`. Liquid glass stretches more as it speeds up and slows down, and wobbles longer before it settles.
 
 A press lights the glass where it touches, the way iOS does. Buttons get it through `PressEffect::apply`; for your own glass, set `glass.glow = Some((position, strength))` or call `.glow(position, strength)`.
 
 `.adaptive()` lets a panel switch between light and dark with its backdrop. Keep that for small panels.
+
+### Glass styles
+
+`ctx.theme.glass_style` is one setting for every glass element, like the Liquid glass setting of a phone. Each of its values multiplies what a material was designed with, so a sheet keeps its heavier frost next to a button. `GlassStyle::DEFAULT` changes nothing.
+
+| Style | Looks |
+| --- | --- |
+| `DEFAULT` | The materials as designed. |
+| `FROSTED` | More blur and wash, less bend: text reads over busy pages. |
+| `CRYSTAL` | Clear, strongly bent glass with a domed middle and a prismatic edge. |
+| `LITE` | No blur and no bend, with a heavier wash: the cheapest glass to draw, for slower devices. |
+
+```rust
+use rust_glass::prelude::*;
+
+fn settings(ui: &mut Ui) {
+    for (name, style) in GlassStyle::PRESETS {
+        if ui.button(name).clicked() {
+            ui.ctx.theme.glass_style = style;
+        }
+    }
+    // Or tune one by hand.
+    ui.ctx.theme.glass_style = GlassStyle { blur: 1.6, highlight: 1.4, ..GlassStyle::DEFAULT };
+}
+```
+
+Fields: `blur`, `refraction_height` (width of the bent edge), `refraction_amount`, `depth_effect`, `chromatic_aberration`, `saturation`, `brightness` (added), `tint` (milkiness) and `highlight`. Store them under keys of your choice; they are plain numbers. Colored buttons keep their color in every style, and a morph menu starts in its button's style and turns into a menu that reads in all of them.
 
 ## Custom painting and your own widgets
 

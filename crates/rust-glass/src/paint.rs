@@ -440,7 +440,13 @@ impl Painter<'_> {
         let ppp = self.paint.ppp;
         let moving = (scale - 1.0).abs() > 1e-3;
         let want = l.font_size * ppp * scale;
-        let px = if moving { (want * 2.0).round().max(2.0) * 0.5 } else { l.font_size * ppp };
+        // While it scales, it is rasterized at sizes about 3 % apart (half a
+        // pixel apart on small text), and drawn at its exact size: every size
+        // rasterized fills the glyph atlas, and a full atlas is emptied and
+        // rebuilt, which costs a frame. Half pixel steps on a phone's large
+        // text filled it within minutes of presses and menus.
+        let step = (l.font_size * ppp * 0.03).max(0.5);
+        let px = if moving { ((want / step).round() * step).max(2.0) } else { l.font_size * ppp };
         let residual = if moving { want / px } else { 1.0 };
         let about_px = about * ppp;
         // Text wholly outside the clip is not rasterized at all, and glyphs
@@ -465,8 +471,12 @@ impl Painter<'_> {
             let mut rest = (pos + g.pos) * ppp;
             rest.y = rest.y.round();
             let at = if moving { about_px + (rest - about_px) * scale } else { rest };
-            let Some((e, o)) = self.text.glyph(g, px, at) else { continue };
-            let min = if moving { at + (o - at + e.offset) * residual } else { o + e.offset };
+            // While it scales, the glyph is taken at a whole pixel, so it is
+            // rasterized once and not again for every fraction of a pixel it
+            // passes through; it is still drawn exactly at `at`.
+            let key = if moving { vec2(at.x.round(), at.y.round()) } else { at };
+            let Some((e, o)) = self.text.glyph(g, px, key) else { continue };
+            let min = if moving { at + (o - key + e.offset) * residual } else { o + e.offset };
             let max = min + e.size * residual;
             let mut s = self.base(Rect::default(), c);
             s.rect = [min.x, min.y, max.x, max.y];

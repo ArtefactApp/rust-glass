@@ -19,6 +19,7 @@
 
 mod art;
 mod bench;
+mod soak;
 mod capture;
 mod pages;
 mod phone;
@@ -314,6 +315,14 @@ pub fn main_with_args(args: Vec<String>) {
     let compare = args.iter().position(|a| a == "--compare").map(|i| (args.get(i + 1), args.get(i + 2)));
     if let Some(dir) = folder("--morph") {
         if let Err(e) = capture::morph(&dir) {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if let Some(file) = folder("--soak") {
+        let rounds = folder("--rounds").and_then(|r| r.parse().ok()).unwrap_or(8);
+        if let Err(e) = soak::run(&file, rounds) {
             eprintln!("{e}");
             std::process::exit(1);
         }
