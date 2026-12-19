@@ -1,7 +1,7 @@
 //! Appearance and accessibility settings shared by every widget.
 
 use crate::color::Color;
-use crate::material::Material;
+use crate::material::{GlassStyle, Material};
 use crate::motion::{Curve, MotionStyle};
 
 /// Appearance and accessibility settings. Change them through
@@ -20,6 +20,10 @@ pub struct Theme {
     /// Lets small glass elements switch between light and dark with what is
     /// behind them.
     pub adaptive: bool,
+    /// The user's glass: Default, Frosted, Crystal or Lite, or their own
+    /// tuning. It changes every glass element whose material lets it (see
+    /// [`Material::style_response`]).
+    pub glass_style: GlassStyle,
     /// Makes glass nearly opaque.
     pub reduce_transparency: bool,
     /// Replaces bouncy springs with short, calm ones and turns off stretching.
@@ -70,6 +74,7 @@ impl Default for Theme {
             accent: Color::BLUE,
             glass_tint: Theme::DEFAULT_GLASS_TINT,
             adaptive: true,
+            glass_style: GlassStyle::DEFAULT,
             reduce_transparency: false,
             reduce_motion: false,
             increase_contrast: false,

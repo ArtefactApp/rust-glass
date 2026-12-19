@@ -137,6 +137,10 @@ pub struct Material {
     /// transparency change this material, from 0 to 1. Use 0 for glass that
     /// must stay clear, such as a lens above its own label.
     pub glass_tint_response: f32,
+    /// How much the user's [`GlassStyle`] changes this material, from 0
+    /// (not at all) to 1. Lifted thumbs, the tab bar's blob and plain blurs
+    /// use 0: they look the same in every style.
+    pub style_response: f32,
     /// How liquid the glass feels in motion, from 0 (rigid) to 1. Liquid
     /// glass stretches more as it speeds up and slows down, and wobbles
     /// longer before it settles. 0.5 is the default of every preset.
@@ -174,6 +178,7 @@ impl Material {
         tint: None,
         tint_follow: 1.0,
         glass_tint_response: 1.0,
+        style_response: 1.0,
         liquidity: 0.5,
     };
 
@@ -237,6 +242,7 @@ impl Material {
         shadow_y: 5.0,
         shadow_tint: 0.95,
         glass_tint_response: 0.0,
+        style_response: 0.0,
         ..Material::REGULAR
     };
 
@@ -312,6 +318,7 @@ impl Material {
             shadow_tint: 0.0,
             tint: None,
             glass_tint_response: 0.0,
+            style_response: 0.0,
             ..Material::REGULAR
         }
     }
@@ -377,8 +384,120 @@ impl Material {
             },
             tint_follow: l(self.tint_follow, o.tint_follow),
             glass_tint_response: l(self.glass_tint_response, o.glass_tint_response),
+            style_response: l(self.style_response, o.style_response),
             liquidity: l(self.liquidity, o.liquidity),
         }
+    }
+}
+
+/// The user's glass: one setting that changes every glass element at once,
+/// as Artefact's Liquid glass setting does. Each value multiplies what a
+/// material was designed with, so a sheet keeps its heavier frost relative to
+/// a button. [`GlassStyle::DEFAULT`] changes nothing.
+///
+/// Set it in [`Theme::glass_style`](crate::Theme::glass_style). Persist it
+/// under keys of your choice; the fields are plain numbers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GlassStyle {
+    /// Multiplies the blur of the backdrop.
+    pub blur: f32,
+    /// Multiplies the width of the curved edge that bends the backdrop.
+    pub refraction_height: f32,
+    /// Multiplies how far the edge bends the backdrop.
+    pub refraction_amount: f32,
+    /// A domed surface: the curve reaches further in and the middle
+    /// magnifies a little.
+    pub depth_effect: bool,
+    /// A prismatic edge: colors split further apart where the glass bends.
+    pub chromatic_aberration: bool,
+    /// Multiplies the color saturation of the backdrop.
+    pub saturation: f32,
+    /// Added to the brightness of the glass, from -1 to 1.
+    pub brightness: f32,
+    /// How milky the glass is: above 1 more of its own wash, below 1 clearer.
+    pub tint: f32,
+    /// Multiplies the bright edge that catches the light.
+    pub highlight: f32,
+}
+
+impl Default for GlassStyle {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+impl GlassStyle {
+    /// The glass as designed.
+    pub const DEFAULT: GlassStyle = GlassStyle {
+        blur: 1.0,
+        refraction_height: 1.0,
+        refraction_amount: 1.0,
+        depth_effect: false,
+        chromatic_aberration: false,
+        saturation: 1.0,
+        brightness: 0.0,
+        tint: 1.0,
+        highlight: 1.0,
+    };
+    /// Heavier frost and wash: text stays legible over busy pages.
+    pub const FROSTED: GlassStyle =
+        GlassStyle { blur: 2.4, tint: 1.8, refraction_amount: 0.7, saturation: 0.87, ..Self::DEFAULT };
+    /// Clear, strongly bent glass with a prismatic edge.
+    pub const CRYSTAL: GlassStyle = GlassStyle {
+        blur: 0.3,
+        refraction_height: 1.5,
+        refraction_amount: 1.6,
+        depth_effect: true,
+        chromatic_aberration: true,
+        tint: 0.6,
+        saturation: 1.13,
+        ..Self::DEFAULT
+    };
+    /// No blur and no bend, for slower phones: the lightest glass to draw.
+    /// A heavier wash stands in for the blur, so labels still read.
+    pub const LITE: GlassStyle =
+        GlassStyle { blur: 0.0, refraction_height: 0.0, refraction_amount: 0.0, tint: 2.2, ..Self::DEFAULT };
+    /// The styles by name, for a picker.
+    pub const PRESETS: [(&'static str, GlassStyle); 4] =
+        [("Default", Self::DEFAULT), ("Frosted", Self::FROSTED), ("Crystal", Self::CRYSTAL), ("Lite", Self::LITE)];
+
+    /// Returns `m` in this style, as far as its
+    /// [`style_response`](Material::style_response) lets it change.
+    pub fn apply(&self, m: &Material) -> Material {
+        let w = m.style_response.clamp(0.0, 1.0);
+        if w <= 0.0 || *self == Self::DEFAULT {
+            return *m;
+        }
+        let mut s = *m;
+        s.blur = m.blur * self.blur.max(0.0);
+        let height = self.refraction_height.max(0.0) * if self.depth_effect { 1.25 } else { 1.0 };
+        let amount = self.refraction_amount.max(0.0);
+        s.depth = (m.depth * height).max(0.1);
+        s.outer_depth = (m.outer_depth * height).max(0.1);
+        s.pinch_width = (m.pinch_width * height).max(0.1);
+        s.refraction = m.refraction * amount;
+        s.outer_refraction = m.outer_refraction * amount;
+        s.pinch = m.pinch * amount;
+        if self.depth_effect {
+            s.magnify = m.magnify * 1.05;
+        }
+        if self.chromatic_aberration {
+            s.dispersion = (m.dispersion * 2.2).max(0.22);
+        }
+        s.saturation = m.saturation * self.saturation.max(0.0);
+        s.rim = m.rim * self.highlight.max(0.0);
+        // The wash: light glass lifts its darkest backdrop towards white, dark
+        // glass holds its brightest down. A colored button keeps its color.
+        let k = self.tint.clamp(0.05, 4.0);
+        s.light_range.0 = (1.0 - (1.0 - m.light_range.0) / k).clamp(0.0, 0.97);
+        s.dark_range.1 = (m.dark_range.1 / k).clamp(m.dark_range.0 + 0.02, 1.0);
+        let b = self.brightness.clamp(-1.0, 1.0);
+        if b != 0.0 {
+            let lift = |r: (f32, f32)| ((r.0 + b).clamp(0.0, 1.0), (r.1 + b).clamp(0.0, 1.0));
+            s.light_range = lift(s.light_range);
+            s.dark_range = lift(s.dark_range);
+        }
+        if w >= 1.0 { s } else { m.lerp(&s, w) }
     }
 }
 
@@ -483,5 +602,27 @@ impl Glass {
     /// Returns the rectangle around all shapes.
     pub fn bounds(&self) -> Rect {
         self.shapes.iter().fold(Rect::NOTHING, |a, s| a.union(s.rect))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn glass_styles_leave_the_default_and_the_thumbs_alone() {
+        for (_, style) in GlassStyle::PRESETS {
+            assert_eq!(style.apply(&Material::LENS), Material::LENS);
+            assert_eq!(style.apply(&Material::BLOB), Material::BLOB);
+        }
+        assert_eq!(GlassStyle::DEFAULT.apply(&Material::REGULAR), Material::REGULAR);
+        let lite = GlassStyle::LITE.apply(&Material::THICK);
+        assert_eq!((lite.blur, lite.refraction), (0.0, 0.0));
+        assert!(lite.light_range.0 > Material::THICK.light_range.0, "a heavier wash");
+        let frosted = GlassStyle::FROSTED.apply(&Material::REGULAR);
+        assert!(frosted.blur > Material::REGULAR.blur);
+        let crystal = GlassStyle::CRYSTAL.apply(&Material::REGULAR.tinted(Color::BLUE));
+        assert!(crystal.dispersion > Material::REGULAR.dispersion);
+        assert_eq!(crystal.tint, Some(Color::BLUE), "a colored button keeps its color");
     }
 }

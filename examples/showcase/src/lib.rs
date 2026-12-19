@@ -13,7 +13,8 @@
 //! `--bench FILE` writes the frame budget, and `--compare BASE HEAD`
 //! fails when HEAD is more than 15 percent over the budget of BASE.
 //! `--phone DIR` renders the phone layout, its home screen and every page.
-//! `--size WxH@PPP` renders `--capture` and `--bench` at that size, such as
+//! `--glass NAME` renders in that glass style (default, frosted, crystal,
+//! lite). `--size WxH@PPP` renders `--capture` and `--bench` at that size, such as
 //! the safe area of a phone.
 
 mod art;
@@ -295,6 +296,17 @@ pub fn main_with_args(args: Vec<String>) {
             }
             None => {
                 eprintln!("--size takes WIDTHxHEIGHT@PIXELS_PER_POINT, such as 2772x1240@1.77");
+                std::process::exit(2);
+            }
+        }
+    }
+    if let Some(name) = folder("--glass") {
+        match GlassStyle::PRESETS.iter().find(|p| p.0.eq_ignore_ascii_case(&name)) {
+            Some(p) => {
+                let _ = capture::GLASS.set(p.1);
+            }
+            None => {
+                eprintln!("--glass takes default, frosted, crystal or lite");
                 std::process::exit(2);
             }
         }

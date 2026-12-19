@@ -61,16 +61,25 @@ pub fn show(state: &mut State, ctx: &mut Context, info: &FrameInfo, area: Rect) 
                 }
             }
         });
+        // The glass style changes every glass in the app, not only the lens.
         if narrow {
-            let h = (ui.available_height() - 30.0).max(60.0);
-            ScrollArea::new()
-                .id("parameters")
-                .height(h)
-                .fade(10.0, 14.0)
-                .show(ui, |ui| parameters(state, ui));
-        } else {
-            parameters(state, ui);
+            ui.subheading("Glass style");
         }
+        super::row(ui, "glass styles", 40.0, |ui| {
+            if !narrow {
+                ui.subheading("Glass style");
+            }
+            for (name, style) in GlassStyle::PRESETS {
+                let on = ui.ctx.theme.glass_style == style;
+                let button = if on { Button::new(name).small().prominent() } else { Button::new(name).small() };
+                if ui.add(button).clicked() {
+                    ui.ctx.theme.glass_style = style;
+                }
+            }
+        });
+        // The parameters scroll: the material's, then the glass style's.
+        let h = (ui.available_height() - 30.0).max(60.0);
+        ScrollArea::new().id("parameters").height(h).fade(10.0, 14.0).show(ui, |ui| parameters(state, ui));
         let gpu = info.gpu.gpu_ms.map_or("not measured".to_string(), |ms| format!("{ms:.1} ms"));
         let quality = match info.gpu.quality {
             Quality::Reduced => ", reduced quality",
@@ -148,6 +157,34 @@ fn parameters(state: &mut State, ui: &mut Ui) {
         ("Liquidity", &mut m.liquidity, 0.0, 1.0),
         ("Lens size", &mut state.size, 60.0, 260.0),
     ];
+    slider_grid(ui, &mut sliders);
+
+    // The style every glass wears: the same settings as Artefact's.
+    let mut style = ui.ctx.theme.glass_style;
+    ui.space(6.0);
+    ui.subheading("Glass style, for every glass");
+    let mut sliders: Vec<(&str, &mut f32, f32, f32)> = vec![
+        ("Style blur", &mut style.blur, 0.0, 3.0),
+        ("Bend width", &mut style.refraction_height, 0.0, 2.0),
+        ("Bend", &mut style.refraction_amount, 0.0, 2.0),
+        ("Style color", &mut style.saturation, 0.0, 2.0),
+        ("Brightness", &mut style.brightness, -0.5, 0.5),
+        ("Milkiness", &mut style.tint, 0.0, 3.0),
+        ("Highlight", &mut style.highlight, 0.0, 2.0),
+    ];
+    slider_grid(ui, &mut sliders);
+    ui.horizontal(|ui| {
+        ui.vertical(90.0, |ui| ui.caption("Dome"));
+        ui.add(Toggle::new(&mut style.depth_effect));
+        ui.space(24.0);
+        ui.vertical(90.0, |ui| ui.caption("Prism edge"));
+        ui.add(Toggle::new(&mut style.chromatic_aberration));
+    });
+    ui.ctx.theme.glass_style = style;
+}
+
+/// Sliders with their names, in three columns, or one on a phone.
+fn slider_grid(ui: &mut Ui, sliders: &mut [(&str, &mut f32, f32, f32)]) {
     let columns = if ui.available_width() < 600.0 { 1 } else { 3 };
     let rows = sliders.len().div_ceil(columns);
     ui.grid(columns, 26.0, |ui, column| {

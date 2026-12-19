@@ -70,7 +70,7 @@ pub use context::{Context, Id, Order, Response, Sense, Waker};
 pub use geometry::{Rect, Vec2, rect, vec2};
 pub use haptics::Feel;
 pub use icon::Icon;
-pub use material::{Corner, Glass, GlassShape, Material};
+pub use material::{Corner, Glass, GlassShape, GlassStyle, Material};
 pub use motion::{Curve, MotionStyle};
 pub use paint::{ImageId, Painter};
 pub use theme::{Surface, Theme};
@@ -104,7 +104,7 @@ pub mod prelude {
     pub use crate::widgets::toggle::Toggle;
     pub use crate::widgets::window::Window;
     pub use crate::{
-        App, Color, Context, Corner, FrameInfo, Glass, GlassShape, Icon, Id, ImageId, Material, Options,
+        App, Color, Context, Corner, FrameInfo, Glass, GlassShape, GlassStyle, Icon, Id, ImageId, Material, Options,
         Order, Quality, Rect, Response, Sense, Surface, Theme, Ui, Vec2, Widget, rect, run, vec2,
     };
 }

@@ -337,6 +337,9 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
     // wash comes in after the liquid shape has.
     let wash = ((pv - 0.08) / 0.4).clamp(0.0, 1.0);
     let mut mat = ctx.theme.regular.lerp(&ctx.theme.thick, wash);
+    // It starts as the button, in the user's glass style, and becomes a menu
+    // that reads in every style: a Lite or Crystal menu would not.
+    mat.style_response = 1.0 - wash;
     // The morph casts no shadow and has no shade inside it: no drop shadow,
     // no inner shadow, no dark line inside its outline. Through the glass of
     // the forming menu they read as dark smudges. Out of a button it starts

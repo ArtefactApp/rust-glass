@@ -38,6 +38,9 @@ pub(crate) struct Rig {
 /// The quality step of headless renders, from `--quality`.
 pub(crate) static QUALITY: std::sync::OnceLock<Quality> = std::sync::OnceLock::new();
 
+/// The glass style of headless renders, from `--glass`.
+pub(crate) static GLASS: std::sync::OnceLock<GlassStyle> = std::sync::OnceLock::new();
+
 /// Pixel size and pixels per point of `--capture` and `--bench`, from
 /// `--size WxH@PPP`, for example the safe area of a phone.
 pub(crate) static SIZE: std::sync::OnceLock<(u32, u32, f32)> = std::sync::OnceLock::new();
@@ -59,6 +62,9 @@ impl Rig {
         let mut host = Headless::new(width, height, pixels_per_point)?;
         if let Some(q) = QUALITY.get() {
             host.ctx.quality = *q;
+        }
+        if let Some(g) = GLASS.get() {
+            host.ctx.theme.glass_style = *g;
         }
         let mut app = Showcase::new();
         app.sync_wallpaper = true;

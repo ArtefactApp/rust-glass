@@ -146,6 +146,7 @@ pub(crate) struct Paint {
     pub data: DrawData,
     /// Global material adjustments, from the theme.
     pub glass_tint: f32,
+    pub glass_style: crate::material::GlassStyle,
     pub reduce_transparency: bool,
     pub increase_contrast: bool,
 }
@@ -532,7 +533,8 @@ impl Painter<'_> {
             return;
         }
         let s = self.paint.ppp;
-        let m: &Material = &g.material;
+        let styled = self.paint.glass_style.apply(&g.material);
+        let m: &Material = &styled;
         // The setting runs from clear over the preset to fully tinted.
         let setting = self.paint.glass_tint.clamp(0.0, 1.0);
         let preset = crate::theme::Theme::DEFAULT_GLASS_TINT;

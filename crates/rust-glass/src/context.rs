@@ -526,6 +526,7 @@ impl Context {
         }
         self.paint.begin(ppp);
         self.paint.glass_tint = self.theme.glass_tint;
+        self.paint.glass_style = self.theme.glass_style;
         self.paint.reduce_transparency = self.theme.reduce_transparency;
         self.paint.increase_contrast = self.theme.increase_contrast;
         self.text.begin_frame(ppp, time);
