@@ -97,6 +97,7 @@ pub mod prelude {
     pub use crate::widgets::popup::{popup, tooltip};
     pub use crate::widgets::progress::{Gauge, ProgressBar, Spinner};
     pub use crate::widgets::scroll::ScrollArea;
+    pub use crate::widgets::search::SearchButton;
     pub use crate::widgets::segmented::Segmented;
     pub use crate::widgets::slider::{DragValue, Slider, Stepper};
     pub use crate::widgets::tab_bar::TabBar;

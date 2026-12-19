@@ -4,11 +4,12 @@ use super::{Marks, hint, row, section};
 
 pub struct State {
     liked: bool,
+    query: String,
 }
 
 impl Default for State {
     fn default() -> Self {
-        Self { liked: true }
+        Self { liked: true, query: String::new() }
     }
 }
 
@@ -52,7 +53,7 @@ pub fn show(state: &mut State, marks: &mut Marks, ui: &mut Ui) {
     section(ui, "Icon buttons", |ui| {
         hint(ui, "Hover a button to see its name. The heart stays on when clicked.");
         row(ui, "icons", 58.0, |ui| {
-            for icon in [Icon::Plus, Icon::Search, Icon::Share, Icon::Trash] {
+            for icon in [Icon::Plus, Icon::Share, Icon::Trash] {
                 ui.add(Button::icon_only(icon)).on_hover_text(ui, icon.name());
             }
             ui.add(Button::icon_only(Icon::Phone).large().tinted(Color::GREEN));
@@ -60,6 +61,10 @@ pub fn show(state: &mut State, marks: &mut Marks, ui: &mut Ui) {
                 state.liked = !state.liked;
             }
         });
+        // The magnifier stretches into a search bar across the card.
+        hint(ui, "The magnifier turns into a search bar.");
+        let r = ui.horizontal(|ui| ui.add(SearchButton::new(&mut state.query).hint("Search buttons")));
+        marks.set("search button", Rect::from_min_size(r.rect.min, vec2(r.rect.height(), r.rect.height())));
     });
 
     section(ui, "Button groups", |ui| {

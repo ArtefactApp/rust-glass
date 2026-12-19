@@ -16,6 +16,7 @@ pub mod popup;
 pub mod press;
 pub mod progress;
 pub mod scroll;
+pub mod search;
 pub mod segmented;
 pub mod slider;
 pub mod tab_bar;

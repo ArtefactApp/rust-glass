@@ -328,6 +328,13 @@ pub fn main_with_args(args: Vec<String>) {
         }
         return;
     }
+    if let Some(dir) = folder("--search") {
+        if let Err(e) = capture::search(&dir) {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if let Some(dir) = folder("--phone") {
         if let Err(e) = capture::phone(&dir) {
             eprintln!("{e}");

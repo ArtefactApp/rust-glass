@@ -638,3 +638,33 @@ pub fn morph(dir: &str) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Renders the search button opening into a bar and closing again, frame by
+/// frame (1/60 s apart), on a phone-sized screen.
+pub fn search(dir: &str) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let (w, h, ppp) = (1240, 2772, 3.5);
+    let mut rig = Rig::new(w, h, ppp)?;
+    rig.host.ctx.set_insets([0.0, 139.0 / ppp, 0.0, 56.0 / ppp, 0.0]);
+    rig.app.wallpaper = PETALS;
+    rig.app.nav.open = Some(Page::Buttons);
+    rig.settle(1.5);
+    rig.reveal("search button");
+    let at = rig.mark("search button");
+    rig.step(&[Event::Touch(true), Event::PointerMoved(at), Event::PointerDown]);
+    rig.step(&[Event::PointerUp]);
+    for f in 0..40 {
+        rig.save(&format!("{dir}/open_{f:02}.png"))?;
+        rig.step(&[]);
+    }
+    rig.settle(1.0);
+    rig.step(&[Event::Text("glass".into())]);
+    rig.settle(0.5);
+    rig.save(&format!("{dir}/typed.png"))?;
+    rig.step(&[Event::Key(Key::Escape)]);
+    for f in 0..30 {
+        rig.save(&format!("{dir}/close_{f:02}.png"))?;
+        rig.step(&[]);
+    }
+    Ok(())
+}
