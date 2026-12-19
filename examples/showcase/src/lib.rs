@@ -19,6 +19,7 @@
 
 mod art;
 mod bench;
+mod glassref;
 mod soak;
 mod capture;
 mod pages;
@@ -323,6 +324,13 @@ pub fn main_with_args(args: Vec<String>) {
     if let Some(file) = folder("--soak") {
         let rounds = folder("--rounds").and_then(|r| r.parse().ok()).unwrap_or(8);
         if let Err(e) = soak::run(&file, rounds) {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if let Some(dir) = folder("--glassref") {
+        if let Err(e) = glassref::run(&dir) {
             eprintln!("{e}");
             std::process::exit(1);
         }
