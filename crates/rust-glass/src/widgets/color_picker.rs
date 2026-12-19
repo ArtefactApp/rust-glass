@@ -43,6 +43,12 @@ impl Widget for ColorPicker<'_> {
         m.tint = Some(self.color.alpha(0.95));
         m.tint_follow = 0.4;
         let mut g = Glass::new(gel.rect, Corner::Capsule, m);
+        // While the picker is out the swatch is its morph: it draws no glass,
+        // and the morph starts and ends in its color.
+        ui.ctx.set(r.id.with("tint"), Some(*self.color));
+        if crate::widgets::popup::hand_over(ui.ctx, r.id) {
+            g.presence = 0.0;
+        }
         g.brightness = 0.02 * gel.amount.max(0.0);
         g.glow = gel.glow;
         ui.painter().glass(&g);

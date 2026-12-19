@@ -243,7 +243,12 @@ impl Widget for Button<'_> {
         let mut color = ui.surface.text_color();
         // A context menu morphing out of the button takes its glass, and its
         // label is gone early in the morph, as on a menu button.
-        let morph = crate::widgets::popup::popup_progress(ui.ctx, id.with("ctx"));
+        let menu = id.with("ctx");
+        let morph = crate::widgets::popup::popup_progress(ui.ctx, menu);
+        let handed =
+            crate::widgets::menu::morphs_from(rect) && crate::widgets::popup::hand_over(ui.ctx, menu);
+        // Its shape now, for a context menu to morph out of.
+        ui.ctx.set(menu.with("shape"), Some((ui.ctx.frame, gel.rect)));
         let theme_regular = ui.ctx.theme.regular;
         let theme_clear = ui.ctx.theme.clear;
         match (self.kind, on_glass) {
@@ -272,7 +277,10 @@ impl Widget for Button<'_> {
                 let mut g = Glass::new(gel.rect, self.corner, m);
                 let a = ui.ctx.prepare_glass(id, &mut g, true);
                 gel.apply(&mut g);
-                g.presence *= 1.0 - crate::widgets::popup::popup_presence(morph);
+                // A context menu morphing out of the button is the button.
+                if handed {
+                    g.presence = 0.0;
+                }
                 color = if fill.is_some() { Color::WHITE } else { a.surface().text_color() };
                 ui.painter().glass(&g);
             }
@@ -282,7 +290,8 @@ impl Widget for Button<'_> {
         let c = gel.rect.center();
         let total = (tw + gap + iw) * gel.scale;
         let mut x = c.x - total * 0.5;
-        let mut p = ui.painter();
+        // Handed over, the label is drawn over the morph, which is the button.
+        let mut p = if handed { crate::widgets::popup::over_morph(ui, menu) } else { ui.painter() };
         if let Some(i) = self.icon {
             p.icon(vec2(x + iw * gel.scale * 0.5, c.y), icon_size * gel.scale, i, color);
             x += (iw + gap) * gel.scale;

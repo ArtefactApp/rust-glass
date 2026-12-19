@@ -41,7 +41,7 @@ struct PopupState {
     /// The jelly of the landing: how much taller than at rest.
     jelly: f32,
     /// How much of a solid button's tint the menu still has while opening.
-    tint_fade: Spring,
+    tint_solid: f32,
     size: Vec2,
     live: bool,
     anchor: Rect,
@@ -55,9 +55,45 @@ struct PopupState {
     born: u64,
 }
 
-/// How long a morph menu takes to open at the normal speed, in seconds: as
-/// long as the dismiss takes to the eye.
-const OPEN_DURATION: f32 = 0.50;
+/// How long a morph menu takes to open at the normal speed, in seconds.
+const OPEN_DURATION: f32 = 0.40;
+
+/// The pace of the opening: exponential, slow to fast. It sets off gently
+/// and gathers speed into place.
+fn rush(k: f32) -> f32 {
+    const A: f32 = 3.0;
+    ((A * k.clamp(0.0, 1.0)).exp() - 1.0) / (A.exp() - 1.0)
+}
+
+/// A painter above the morph of the popup `id`, for the label of a button
+/// that has handed its glass over (see [`hand_over`]): under the morph's
+/// glass the label would be blurred by it.
+pub fn over_morph<'a>(ui: &'a mut Ui<'_>, id: Id) -> Painter<'a> {
+    let layer = ui.ctx.layer(id.with("over morph"), Order::Toast);
+    let (clip, opacity) = (ui.clip, ui.opacity);
+    let mut p = ui.ctx.painter(layer, clip);
+    p.opacity = opacity;
+    p
+}
+
+/// Whether the button `id` has handed its glass to its morph this frame (see
+/// [`hand_over`]).
+fn handed(ctx: &mut Context, id: Id) -> bool {
+    ctx.get::<Option<u64>>(id.with("handed")) == Some(ctx.frame)
+}
+
+/// Called by a button whose popup morphs out of it: returns `true` while the
+/// popup is out, and the button then draws no glass of its own (it keeps its
+/// label, which the morph covers), as the morph is the button. The button
+/// asks before it draws, every frame.
+pub fn hand_over(ctx: &mut Context, id: Id) -> bool {
+    let s: PopupState = ctx.get(id.with("popup"));
+    let out = s.live || ctx.popup_open(id);
+    if out {
+        ctx.set(id.with("handed"), Some(ctx.frame));
+    }
+    out
+}
 
 /// The jelly of a morph menu landing, `t` seconds after it set off (before
 /// that, nothing): how much taller than at rest it is, and whether it is
@@ -186,7 +222,7 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
         if !s.live {
             s = PopupState {
                 p: Spring::new(0.0),
-                tint_fade: Spring::new(1.0),
+                tint_solid: 1.0,
                 size: s.size,
                 live: true,
                 anchor,
@@ -198,7 +234,7 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
         if s.close != Close::No {
             // Opened again while folding: the tint goes on from where it is.
             let pv = if s.reached { 1.0 } else { s.p.value.clamp(0.0, 1.0) };
-            s.tint_fade = Spring::new(1.0 - smoothstep(0.5, 1.0, pv));
+            s.tint_solid = 1.0 - smoothstep(0.5, 1.0, pv);
         }
         // The opening runs from wherever the morph is.
         s.opened_at = now;
@@ -228,43 +264,45 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
     }
 
     let m = ctx.motion();
-    let mut moving;
-    if s.close == Close::No {
-        // Opening: a timed curve as long to the eye as the dismiss, which
-        // slows into place and stops there: no tail creeping on after it
-        // looks open, and nothing swinging once it has landed.
-        let duration = OPEN_DURATION / m.speed.clamp(0.4, 2.5).sqrt();
-        let duration = if ctx.theme.reduce_motion { duration.min(0.25) } else { duration } as f64;
-        let k = ((now - s.opened_at) / duration).clamp(0.0, 1.0) as f32;
-        let value = lerp(s.open_from, 1.0, motion::Curve::STANDARD.ease(k));
+    // The style's speed sets the pace; reduced motion makes it short.
+    let pace = |d: f32| {
+        let d = d / m.speed.clamp(0.4, 2.5).sqrt();
+        (if ctx.theme.reduce_motion { d.min(0.2) } else { d }) as f64
+    };
+    let moving = if s.close == Close::No {
+        // Opening: slow to fast, straight into place, then the style's jelly.
+        let duration = pace(OPEN_DURATION);
+        let k = ((now - s.opened_at) / duration) as f32;
+        let value = lerp(s.open_from, 1.0, rush(k));
         s.p.velocity = if k < 1.0 { (value - s.p.value) / ctx.dt.max(1e-4) } else { 0.0 };
         s.p.value = value;
         s.reached = k >= 1.0;
+        // A solid button's tint holds while the drop sets off and melts into
+        // the glass of the menu as it pours, on the clock of the opening.
+        s.tint_solid = s.tint_solid.min(1.0 - smoothstep(0.35, 1.0, k));
         // The jelly of the style, set off as the menu lands and over at a
         // set time: none at Calm, a swing at Bouncy, several at Jelly.
-        let (j, swinging) = landing_jelly(&m, (now - s.opened_at) as f32 - 0.8 * duration as f32);
+        let (j, swinging) = landing_jelly(&m, (now - s.opened_at - duration) as f32);
         s.jelly = j;
-        moving = !s.reached || swinging;
+        !s.reached || swinging
     } else {
+        // Closing runs the same path back, pour, spread, then drip, on a
+        // spring that never bounces: off at once, easing into the button.
         let (target, tuning, rest) = match s.close {
             Close::Dismissed => (0.0, motion::glass::morph_close(&m), motion::glass::MORPH_CLOSE_REST),
             Close::Chosen => (0.0, motion::glass::morph_chosen(&m), motion::glass::MORPH_CHOSEN_REST),
             _ => (s.p.value, motion::glass::morph_close(&m), 1.0),
         };
-        // Closing runs the same path back: pour, spread, then drip.
         s.reached = false;
-        moving = s.close != Close::Gone && s.p.step_within(target, ctx.tuning(tuning), ctx.dt, rest);
-    }
-    // A solid button's tint melts into the glass of the menu on a spring of
-    // its own while opening, however quick the shape is.
-    if s.close == Close::No {
-        moving |= s.tint_fade.step_within(0.0, m.spring_fixed(1.0, 110.0), ctx.dt, 0.002);
-    }
+        s.close != Close::Gone && s.p.step_within(target, ctx.tuning(tuning), ctx.dt, rest)
+    };
     // Melting away: a morph whose button is gone fades over 150 ms; one
     // without a button (a context menu) melts over the last 110 ms.
     let gone = if s.close == Close::Gone { 1.0 - ((now - s.gone_at) / 0.150) as f32 } else { 1.0 };
-    let closed = (s.close == Close::Dismissed || s.close == Close::Chosen) && !moving;
-    if closed || gone <= 0.0 {
+    // Folded back: this frame still draws it, as the button, which takes its
+    // glass back from the next frame on.
+    let finished = (s.close == Close::Dismissed || s.close == Close::Chosen) && !moving;
+    if gone <= 0.0 {
         s.live = false;
         if s.close == Close::Chosen {
             s.deliver = s.chosen.take();
@@ -282,7 +320,12 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
     // Below the button if it fits, otherwise above, clear of system bars.
     let full = place(anchor, size, ctx.safe_area);
     let jelly = if s.close == Close::No && !ctx.theme.reduce_motion { s.jelly } else { 0.0 };
-    let shape = morph(anchor, full, p, s.reached, s.size != Vec2::ZERO, jelly);
+    // The drop sets off from the button's shape now, swollen by a long press
+    // as it may be, while the menu's place stays that of the button at rest,
+    // so the menu does not slide as the swelling goes down.
+    let current: Option<(u64, Rect)> = ctx.get(id.with("shape"));
+    let button = current.filter(|c| c.0 == ctx.frame).map_or(anchor, |c| c.1);
+    let shape = morph(button, full, p, s.reached, s.size != Vec2::ZERO, jelly);
     let pv = if s.reached { 1.0 } else { p.clamp(0.0, 1.0) };
     let layer = ctx.layer(key, Order::Popup);
     ctx.interact(key.with("block"), shape.body.union(anchor), Rect::EVERYTHING, layer, Sense::Hover);
@@ -293,17 +336,20 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
     let mut mat = ctx.theme.regular.lerp(&ctx.theme.thick, wash);
     // The morph casts no shadow and has no shade inside it: no drop shadow,
     // no inner shadow, no dark line inside its outline. Through the glass of
-    // the forming menu they read as dark smudges.
-    mat.shadow = 0.0;
-    mat.inner_shadow = 0.0;
-    mat.dark_edge = 0.0;
+    // the forming menu they read as dark smudges. Out of a button it starts
+    // as the button, with the button's, and sheds them as the drop sets off.
+    let from_button = handed(ctx, id);
+    let shade = if from_button { 1.0 - smoothstep(0.0, 0.2, pv) } else { 0.0 };
+    mat.shadow *= shade;
+    mat.inner_shadow *= shade;
+    mat.dark_edge *= shade;
     // A solid tinted button stays solid at the button's end and holds its
     // tint through the last half of the fold.
     let tint: Option<Color> = ctx.get(id.with("tint"));
     if let Some(c) = tint {
         // Opening: the tint melts away on its own spring. Closing: it is
         // held through the last half of the fold.
-        let solid = if s.close == Close::No { s.tint_fade.value } else { 1.0 - smoothstep(0.5, 1.0, pv) };
+        let solid = if s.close == Close::No { s.tint_solid } else { 1.0 - smoothstep(0.5, 1.0, pv) };
         mat = mat.lerp(&crate::widgets::button::tinted(mat, c), solid);
     }
     // A little livelier while it travels: tied to the path, never to the
@@ -312,7 +358,9 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
         (std::f32::consts::PI * ((shape.drip + shape.spread + shape.pour) / 3.0).clamp(0.0, 1.0)).sin();
     mat.refraction *= 1.0 + 0.17 * lively;
     mat.blur *= 1.0 + 0.12 * lively;
-    let presence = popup_presence(p) * gone.clamp(0.0, 1.0);
+    // Out of a button the morph is the button from the start; out of nothing
+    // (a context menu at the finger) it fades in as it grows.
+    let presence = if from_button { 1.0 } else { popup_presence(p) } * gone.clamp(0.0, 1.0);
     let mut shapes = vec![GlassShape::new(shape.body, Corner::Radius(shape.radius))];
     if let Some(b) = shape.button {
         shapes.insert(0, GlassShape::new(b, Corner::Capsule));
@@ -368,6 +416,13 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
         ctx.request_repaint();
     }
     let young = ctx.frame <= s.born + 1;
+    if finished {
+        s.live = false;
+        if s.close == Close::Chosen {
+            s.deliver = s.chosen.take();
+        }
+        ctx.request_repaint();
+    }
     ctx.set(key, s);
     if open && !young && s.close == Close::No {
         let outside = ctx.pressed_outside(shape.body.union(anchor));

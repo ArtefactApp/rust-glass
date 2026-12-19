@@ -9,7 +9,7 @@ use crate::icon::Icon;
 use crate::material::{Corner, Glass};
 use crate::text::{TextStyle, Weight};
 use crate::ui::{Ui, Widget};
-use crate::widgets::popup::{popup, popup_presence, popup_progress};
+use crate::widgets::popup::{hand_over, over_morph, popup, popup_progress};
 use crate::widgets::press::PressEffect;
 
 /// Row inside a menu.
@@ -186,7 +186,9 @@ impl<'a> MenuButton<'a> {
         }
         let t = popup_progress(ui.ctx, r.id);
         let gel = PressEffect::update(ui.ctx, &r, 1.0);
-        let fade = 1.0 - popup_presence(t);
+        // While its menu is out the button is the morph: it draws no glass.
+        let handed = hand_over(ui.ctx, r.id);
+        let fade = if handed { 0.0 } else { 1.0 };
         let mut s = ui.surface;
         if ui.surface.is_glass() {
             let c = s.fill_color();
@@ -217,7 +219,8 @@ impl<'a> MenuButton<'a> {
         };
         let cy = gel.rect.center().y;
         let sec = s.secondary_color().fade(glyph);
-        let mut p = ui.painter();
+        // Handed over, the label is drawn over the morph, which is the button.
+        let mut p = if handed { over_morph(ui, r.id) } else { ui.painter() };
         if let Some(i) = self.icon {
             p.icon(vec2(x + iw * k * 0.5, cy), 17.0 * k, i, c);
             x += (iw + gap) * k;
@@ -279,7 +282,15 @@ impl<'a> ComboBox<'a> {
     }
 }
 
-/// Menu on secondary click, forming at the pointer.
+/// Whether a context menu morphs out of a target of this size, rather than
+/// out of a drop at the finger.
+pub(crate) fn morphs_from(rect: Rect) -> bool {
+    rect.height() <= 64.0 && rect.width() <= 360.0
+}
+
+/// Menu on a secondary click or a long press. Out of a button-sized target
+/// it morphs out of the target; out of a bigger one, out of a drop at the
+/// pointer.
 pub fn context_menu(ctx: &mut Context, target: &Response, width: f32, f: impl FnOnce(&mut Ui)) {
     let id = target.id.with("ctx");
     // A long press of anything, not just a button that reports one: held
@@ -314,8 +325,7 @@ pub fn context_menu(ctx: &mut Context, target: &Response, width: f32, f: impl Fn
     }
     // Out of a button-sized target the menu morphs out of the target itself,
     // like a menu button's; out of a bigger one, out of a drop at the finger.
-    let small = target.rect.height() <= 64.0 && target.rect.width() <= 360.0;
-    let (anchor, width) = if small {
+    let (anchor, width) = if morphs_from(target.rect) {
         (target.rect, width.max(target.rect.width()))
     } else {
         let at: Vec2 = ctx.get(id);

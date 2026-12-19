@@ -2,8 +2,11 @@
 //! screen with a card for every page, and each page full screen behind a
 //! glass back button. The back gesture returns to the home screen.
 
+use std::rc::Rc;
+
 use rust_glass::input::Key;
 use rust_glass::prelude::*;
+use rust_glass::text::TextLayout;
 
 use crate::Showcase;
 use crate::art;
@@ -141,10 +144,15 @@ fn home(app: &mut Showcase, ctx: &mut Context, dx: f32, fade: f32) {
                 ui.space(4.0);
 
                 let columns = ((ui.available_width() + 12.0) / 172.0).floor().clamp(2.0, 4.0) as usize;
+                let card_w = (ui.available_width() - 12.0 * (columns - 1) as f32) / columns as f32;
                 for start in (0..Page::ALL.len()).step_by(columns) {
+                    // A row is as tall as its tallest card, whatever the width
+                    // of the phone and its font.
+                    let end = (start + columns).min(Page::ALL.len());
+                    let h = (start..end).map(|i| card_text(ui, i, card_w).2).fold(0.0, f32::max);
                     ui.grid(columns, 12.0, |ui, column| {
                         let i = start + column;
-                        if i < Page::ALL.len() && card(ui, i) {
+                        if i < Page::ALL.len() && card(ui, i, h) {
                             app.nav.open = Some(Page::ALL[i]);
                             ui.ctx.request_repaint();
                         }
@@ -158,11 +166,23 @@ fn home(app: &mut Showcase, ctx: &mut Context, dx: f32, fade: f32) {
     });
 }
 
-/// A card that opens a page. Returns `true` when tapped.
-fn card(ui: &mut Ui, i: usize) -> bool {
-    let (icon, title) = Page::NAVIGATION[i];
+/// The text of card `i` laid out for a card `w` wide, both lines wrapping
+/// inside it, and the height of the card that holds it.
+fn card_text(ui: &mut Ui, i: usize, w: f32) -> (Rc<TextLayout>, Rc<TextLayout>, f32) {
+    let inner = (w - 28.0).max(40.0);
+    let title = Page::NAVIGATION[i].1;
+    let name =
+        ui.layout_text(title, &TextStyle::new(ui.ctx.theme.body_size).weight(Weight::Semibold).wrap(inner));
+    let about = ui.layout_text(ABOUT[i], &TextStyle::new(ui.ctx.theme.body_size - 2.0).wrap(inner));
+    let h = (60.0 + name.size.y + 2.0 + about.size.y + 14.0).max(118.0);
+    (name, about, h)
+}
+
+/// A card `h` tall that opens a page. Returns `true` when tapped.
+fn card(ui: &mut Ui, i: usize, h: f32) -> bool {
+    let icon = Page::NAVIGATION[i].0;
     let w = ui.available_width();
-    let r = ui.allocate_response(vec2(w, 118.0), Sense::Click);
+    let r = ui.allocate_response(vec2(w, h), Sense::Click);
     if r.hovered() {
         ui.ctx.cursor = rust_glass::context::Cursor::Pointer;
     }
@@ -174,9 +194,7 @@ fn card(ui: &mut Ui, i: usize) -> bool {
     let accent = ui.ctx.theme.accent;
     let text = ui.surface.text_color();
     let secondary = ui.surface.secondary_color();
-    let name = ui.layout_text(title, &TextStyle::new(ui.ctx.theme.body_size).weight(Weight::Semibold));
-    let about =
-        ui.layout_text(ABOUT[i], &TextStyle::new(ui.ctx.theme.body_size - 2.0).wrap(rect.width() - 28.0));
+    let (name, about, _) = card_text(ui, i, w);
     let mut p = ui.painter();
     p.fill(rect, 22.0, fill);
     let badge = Rect::from_min_size(rect.min + vec2(14.0, 14.0), vec2(36.0, 36.0));
