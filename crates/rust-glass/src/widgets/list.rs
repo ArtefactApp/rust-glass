@@ -138,22 +138,24 @@ impl<'a> SettingsRow<'a> {
     pub fn show(self, ui: &mut Ui, trailing: impl FnOnce(&mut Ui)) {
         let w = ui.available_width();
         let id = ui.next_id();
-        // Right aligned by remembering last frame's width, and whether the
-        // controls took all the room they were given, as a slider does.
+        // Right aligned by remembering last frame's width.
         #[derive(Clone, Copy, Default)]
-        struct W(f32, bool);
+        struct W(f32);
         let prev: Option<W> = ui.ctx.try_get(id);
         if prev.is_none() {
             ui.ctx.request_relayout();
         }
-        let (tw, fills) = prev.map_or((0.0, false), |w| (w.0, w.1));
+        let tw = prev.map_or(0.0, |w| w.0);
         let lead = if self.icon.is_some() { 40.0 } else { 0.0 };
-        // The controls keep to the trailing edge; a title too long to leave
-        // them room wraps onto more lines, as on iOS, and the row grows.
-        let room = (w - lead - tw - 16.0).max(40.0);
+        // The controls keep to the trailing edge. Where they did not fit
+        // beside the title, it wraps onto more lines, as on iOS, and the row
+        // grows. Controls that fill the row, such as a slider, take the room
+        // they are given and so always fit.
         let st = TextStyle::new(ui.ctx.theme.body_size);
         let mut l = ui.layout_text(self.title, &st);
-        if tw > 0.0 && !fills && l.size.x > room {
+        let beside = w - lead - l.size.x - 16.0;
+        if tw > beside + 0.5 {
+            let room = (w - lead - tw - 16.0).max(40.0);
             l = ui.layout_text(self.title, &st.wrap(room));
         }
         let r = ui.allocate(vec2(w, 40.0f32.max(l.size.y + 12.0)));
@@ -175,6 +177,6 @@ impl<'a> SettingsRow<'a> {
         let from = ui.ctx.access_nodes().len();
         let (_, used) = ui.row_sized(id, tr, trailing);
         ui.ctx.access_label_since(from, self.title);
-        ui.ctx.set(id, W(used.x, used.x >= tr.width() - 1.0));
+        ui.ctx.set(id, W(used.x));
     }
 }

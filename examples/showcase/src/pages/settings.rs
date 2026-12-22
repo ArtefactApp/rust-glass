@@ -31,8 +31,12 @@ pub fn show(state: &mut State, ui: &mut Ui) {
             ui.add(Toggle::new(&mut state.bluetooth));
         });
         ui.separator();
+        // As wide as the row leaves beside the icon and the title, up to 180
+        // points: on a phone 180 runs past the margin.
+        let title = ui.ctx.measure("Volume", ui.ctx.theme.body_size, Weight::Regular).x;
+        let width = (ui.available_width() - 40.0 - title - 16.0).clamp(80.0, 180.0);
         SettingsRow::new("Volume").icon(Icon::Volume, Color::PINK).show(ui, |ui| {
-            ui.add(Slider::new(&mut state.volume, 0.0..=1.0).width(180.0).tint(Color::PINK));
+            ui.add(Slider::new(&mut state.volume, 0.0..=1.0).width(width).tint(Color::PINK));
         });
         ui.separator();
         SettingsRow::new("Text Size").icon(Icon::Sun, Color::INDIGO).show(ui, |ui| {
