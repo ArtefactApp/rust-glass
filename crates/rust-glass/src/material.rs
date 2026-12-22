@@ -556,6 +556,10 @@ pub struct Glass {
     pub glow_radius: Option<f32>,
     /// Measure the backdrop for this slot.
     pub(crate) stat_key: Option<u64>,
+    /// The half size, in points, that limits the depth of the lens, instead
+    /// of that of the smallest shape. See the morph in
+    /// [`popup`](crate::widgets::popup::popup).
+    pub(crate) depth_half: Option<f32>,
 }
 
 impl Glass {
@@ -577,6 +581,7 @@ impl Glass {
             glow: None,
             glow_radius: None,
             stat_key: None,
+            depth_half: None,
         }
     }
     /// Sets [`Glass::presence`].

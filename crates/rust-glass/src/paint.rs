@@ -772,6 +772,7 @@ impl Painter<'_> {
         }
         // The curved part cannot be wider than the element, and the bend scales
         // with it so small controls keep the same look.
+        let min_half = g.depth_half.unwrap_or(min_half);
         let max_depth = min_half * 0.98;
         let k = (max_depth / m.depth.max(0.1)).min(1.0);
         let depth = m.depth * k;

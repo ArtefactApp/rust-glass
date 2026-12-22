@@ -88,6 +88,24 @@ pub fn hand_over(ctx: &mut Context, id: Id) -> bool {
     out
 }
 
+/// The look of the glass of a button that has handed it over: its material
+/// and its shade over what is behind it. The morph lands in exactly that, so
+/// the button takes its glass back without a step in color or shade.
+#[derive(Clone, Copy)]
+struct Look {
+    frame: u64,
+    material: Material,
+    darkness: f32,
+    shadow_boost: f32,
+}
+
+/// Called by a button that has handed its glass over (see [`hand_over`]),
+/// every frame, with the material and the prepared glass it would draw.
+pub fn publish_look(ctx: &mut Context, id: Id, material: Material, glass: &Glass) {
+    let look = Look { frame: ctx.frame, material, darkness: glass.darkness, shadow_boost: glass.shadow_boost };
+    ctx.set(id.with("look"), Some(look));
+}
+
 /// How far a popup has formed, 0 to 1. The anchor fades out with it.
 pub fn popup_progress(ctx: &mut Context, id: Id) -> f32 {
     let s: PopupState = ctx.get(id.with("popup"));
@@ -340,11 +358,40 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
     // (a context menu at the finger) it fades in as it grows.
     let presence = if from_button { 1.0 } else { popup_presence(p) } * gone.clamp(0.0, 1.0);
     let mut shapes = vec![GlassShape::new(shape.body, Corner::Radius(shape.radius))];
+    // The lens is as deep as the smallest shape allows. The drop sets off
+    // from inside the button, where it adds no edge: it limits the depth
+    // only as far as it shows outside the button, so at the button's end
+    // the morph is exactly as deep as the button, and the button hands its
+    // glass over and takes it back without a step.
+    let mut depth_half = None;
     if let Some(b) = shape.button {
         shapes.insert(0, GlassShape::new(b, Corner::Capsule));
+        let half = |r: Rect| r.width().min(r.height()) * 0.5;
+        let area = |r: Rect| r.width().max(0.0) * r.height().max(0.0);
+        let inside = (area(b.intersect(shape.body)) / area(shape.body).max(1e-3)).clamp(0.0, 1.0);
+        let drop = half(shape.body) + (half(b) - half(shape.body)).max(0.0) * inside;
+        depth_half = Some(half(b).min(drop));
+        // Wholly inside, the drop shows nothing: the glass is the button's.
+        if inside >= 0.999 {
+            shapes.truncate(1);
+        }
     }
     let mut g = Glass::group(shapes, mat).fuse(shape.fuse.max(0.001)).presence(presence);
+    g.depth_half = depth_half;
     let a = ctx.prepare_glass(key, &mut g, false);
+    // At the button's end it is the button's glass exactly: its material,
+    // tint and shade over what is behind it. Without it the button, taking
+    // its glass back, changed color a moment after the fold landed (a color
+    // swatch went dark, Crystal glass went to Default and back).
+    if from_button
+        && let Some(look) = ctx.get::<Option<Look>>(id.with("look"))
+        && look.frame + 1 >= ctx.frame
+    {
+        let k = 1.0 - smoothstep(0.0, 0.3, pv);
+        g.material = g.material.lerp(&look.material, k);
+        g.darkness += (look.darkness - g.darkness) * k;
+        g.shadow_boost += (look.shadow_boost - g.shadow_boost) * k;
+    }
     ctx.painter(layer, Rect::EVERYTHING).glass(&g);
 
     // The rows are laid out once, at the menu's resting place, and revealed

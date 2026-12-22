@@ -9,7 +9,7 @@ use crate::icon::Icon;
 use crate::material::{Corner, Glass};
 use crate::text::{TextStyle, Weight};
 use crate::ui::{Ui, Widget};
-use crate::widgets::popup::{hand_over, over_morph, popup, popup_progress};
+use crate::widgets::popup::{hand_over, over_morph, popup, popup_progress, publish_look};
 use crate::widgets::press::PressEffect;
 
 /// Row inside a menu.
@@ -205,6 +205,9 @@ impl<'a> MenuButton<'a> {
             let mut g = Glass::new(gel.rect, Corner::Capsule, m);
             s = ui.ctx.prepare_glass(r.id, &mut g, true).surface();
             gel.apply(&mut g);
+            if handed {
+                publish_look(ui.ctx, r.id, m, &g);
+            }
             g.presence = fade;
             ui.painter().glass(&g);
         }

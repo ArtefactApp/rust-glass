@@ -47,6 +47,7 @@ impl Widget for ColorPicker<'_> {
         // and the morph starts and ends in its color.
         ui.ctx.set(r.id.with("tint"), Some(*self.color));
         if crate::widgets::popup::hand_over(ui.ctx, r.id) {
+            crate::widgets::popup::publish_look(ui.ctx, r.id, m, &g);
             g.presence = 0.0;
         }
         g.brightness = 0.02 * gel.amount.max(0.0);

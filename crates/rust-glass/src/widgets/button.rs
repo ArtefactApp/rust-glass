@@ -277,8 +277,11 @@ impl Widget for Button<'_> {
                 let mut g = Glass::new(gel.rect, self.corner, m);
                 let a = ui.ctx.prepare_glass(id, &mut g, true);
                 gel.apply(&mut g);
-                // A context menu morphing out of the button is the button.
+                // A context menu morphing out of the button is the button. It
+                // lands in the button's look, so the button can take its
+                // glass back without a step in shade.
                 if handed {
+                    crate::widgets::popup::publish_look(ui.ctx, menu, m, &g);
                     g.presence = 0.0;
                 }
                 color = if fill.is_some() { Color::WHITE } else { a.surface().text_color() };
