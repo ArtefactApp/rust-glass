@@ -76,6 +76,10 @@ struct GShape {
 };
 
 @group(0) @binding(3) var<storage, read> glasses: array<Glass>;
+// The element of this draw, the same as glasses[instance]: a uniform, which
+// the GPU keeps close, where a storage read per pixel went through the
+// texture unit.
+@group(0) @binding(5) var<uniform> one: Glass;
 @group(0) @binding(4) var<storage, read> gshapes: array<GShape>;
 @group(1) @binding(0) var backdrop: texture_2d<f32>;
 
@@ -89,7 +93,7 @@ struct VOut {
 // half resolution, a strip around that inside so it is not drawn twice.
 @vertex
 fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
-    let g = glasses[ii];
+    let g = one;
     let lo = max(g.bounds.xy, g.clip.xy);
     let hi = min(g.bounds.zw, g.clip.zw);
     var o: VOut;
@@ -241,7 +245,7 @@ fn vibrance(c: vec3f, s: f32) -> vec3f {
 // covers the edge around it.
 @vertex
 fn vs_half(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
-    let g = glasses[ii];
+    let g = one;
     // Two pixels more than the inside, for the filter that scales it up.
     let r = g.interior + vec4f(-2.0, -2.0, 2.0, 2.0);
     var o: VOut;
@@ -253,12 +257,12 @@ fn vs_half(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
 
 @fragment
 fn fs_half(in: VOut) -> @location(0) vec4f {
-    return shade(glasses[in.i], in.p);
+    return shade(one, in.p);
 }
 
 @fragment
 fn fs(in: VOut) -> @location(0) vec4f {
-    let g = glasses[in.i];
+    let g = one;
     let p = in.p;
     return shade(g, p) * mask_coverage(g.mask, p) * clip_coverage(g.clip, p);
 }

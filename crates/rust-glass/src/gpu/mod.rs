@@ -884,6 +884,13 @@ pub struct Renderer {
     masks: Growable,
     shape_group: wgpu::BindGroup,
     glass_group: wgpu::BindGroup,
+    /// Each glass element of the canvas being drawn, at `glass_stride`
+    /// bytes from the next: the glass shader reads its element from a
+    /// uniform at a dynamic offset. Read from the storage buffer, the 240
+    /// bytes of an element went through the texture unit on every pixel.
+    glass_uniform: wgpu::Buffer,
+    glass_stride: u64,
+    glass_bytes: Vec<u8>,
     atlas: wgpu::Texture,
     atlas_size: u32,
     sprites: wgpu::Texture,
@@ -991,6 +998,7 @@ impl Renderer {
                 sampler_entry(2, fr),
                 storage(3, vf, true),
                 storage(4, vf, true),
+                uniform(5, vf, true),
             ],
         );
         let atlas_layout = layout("atlas", &[texture(0, fr), texture(1, fr)]);
@@ -1213,8 +1221,18 @@ impl Renderer {
         let atlas_group = Self::atlas_group(&device, &atlas_layout, &atlas, &sprites);
 
         let shape_group = Self::group4(&device, &shape_layout, &globals, &masks, &sampler, &[&shapes]);
-        let glass_group =
-            Self::group4(&device, &glass_layout, &globals, &masks, &sampler, &[&glasses, &gshapes]);
+        let glass_stride = (std::mem::size_of::<GlassInst>() as u64)
+            .next_multiple_of(device.limits().min_uniform_buffer_offset_alignment as u64);
+        let glass_uniform = Self::make_glass_uniform(&device, 64 * glass_stride);
+        let glass_group = Self::glass_group(
+            &device,
+            &glass_layout,
+            &globals,
+            &masks,
+            &sampler,
+            &[&glasses, &gshapes],
+            &glass_uniform,
+        );
 
         let readbacks = (0..3)
             .map(|_| Readback {
@@ -1276,6 +1294,9 @@ impl Renderer {
             masks,
             shape_group,
             glass_group,
+            glass_uniform,
+            glass_stride,
+            glass_bytes: Vec::new(),
             atlas,
             atlas_size: ATLAS_SIZE,
             sprites,
@@ -1326,6 +1347,46 @@ impl Renderer {
                 },
             ],
         })
+    }
+
+    fn make_glass_uniform(device: &wgpu::Device, size: u64) -> wgpu::Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("glass uniform"),
+            size,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    }
+
+    /// The bind group of the glass pipelines: [`Self::group4`] and the glass
+    /// of the draw, as a uniform at a dynamic offset.
+    fn glass_group(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        globals: &wgpu::Buffer,
+        masks: &Growable,
+        sampler: &wgpu::Sampler,
+        rest: &[&Growable],
+        uniform: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        let mut entries = vec![
+            wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: masks.buffer.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(sampler) },
+        ];
+        for (i, b) in rest.iter().enumerate() {
+            entries
+                .push(wgpu::BindGroupEntry { binding: 3 + i as u32, resource: b.buffer.as_entire_binding() });
+        }
+        entries.push(wgpu::BindGroupEntry {
+            binding: 5,
+            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                buffer: uniform,
+                offset: 0,
+                size: std::num::NonZeroU64::new(std::mem::size_of::<GlassInst>() as u64),
+            }),
+        });
+        device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries: &entries })
     }
 
     fn group4(
@@ -2184,16 +2245,39 @@ impl Renderer {
                 &[&self.shapes],
             );
         }
-        if self.glasses.write(&dev, &q, &glasses) | self.gshapes.write(&dev, &q, &data.gshapes) | masks_new {
-            self.glass_group = Self::group4(
+        // Each glass element at its own offset of the uniform buffer.
+        let stride = self.glass_stride as usize;
+        let mut bytes = std::mem::take(&mut self.glass_bytes);
+        bytes.clear();
+        bytes.resize(glasses.len() * stride, 0);
+        for (i, g) in glasses.iter().enumerate() {
+            let b = bytemuck::bytes_of(g);
+            bytes[i * stride..i * stride + b.len()].copy_from_slice(b);
+        }
+        let uniform_grown = bytes.len() as u64 > self.glass_uniform.size();
+        if uniform_grown {
+            self.glass_uniform = Self::make_glass_uniform(&dev, (bytes.len() as u64).next_power_of_two());
+        }
+        if !bytes.is_empty() {
+            q.write_buffer(&self.glass_uniform, 0, &bytes);
+        }
+        self.glass_bytes = bytes;
+        if self.glasses.write(&dev, &q, &glasses)
+            | self.gshapes.write(&dev, &q, &data.gshapes)
+            | masks_new
+            | uniform_grown
+        {
+            self.glass_group = Self::glass_group(
                 &dev,
                 &self.glass_layout,
                 &self.globals,
                 &self.masks,
                 &self.sampler,
                 &[&self.glasses, &self.gshapes],
+                &self.glass_uniform,
             );
         }
+        let glass_at = |index: u32| (index as u64 * self.glass_stride) as u32;
         let t = self.targets.as_ref().unwrap();
         let size = [w as f32, h as f32];
         let tex_size = [t.tex.0 as f32, t.tex.1 as f32];
@@ -2416,12 +2500,12 @@ impl Renderer {
                     });
                     rp.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
                     rp.set_pipeline(&self.half_pipe);
-                    rp.set_bind_group(0, &self.glass_group, &[]);
                     if let Some(lv) = level {
                         rp.set_bind_group(1, &lv.glass_group, &[]);
                     }
                     for u in &p.glass {
                         if half_shapes[u.index as usize] != u32::MAX {
+                            rp.set_bind_group(0, &self.glass_group, &[glass_at(u.index)]);
                             rp.draw(0..4, u.index..u.index + 1);
                         }
                     }
@@ -2504,10 +2588,10 @@ impl Renderer {
                             if mode != 3 {
                                 mode = 3;
                                 rp.set_pipeline(wave_pipe);
-                                rp.set_bind_group(0, &self.glass_group, &[]);
                                 rp.set_bind_group(1, &lv.glass_group, &[]);
                                 rp.set_bind_group(2, &self.wave_group, &[]);
                             }
+                            rp.set_bind_group(0, &self.glass_group, &[glass_at(index)]);
                             rp.draw(0..4, index..index + 1);
                             continue;
                         }
@@ -2525,9 +2609,9 @@ impl Renderer {
                         if mode != 2 {
                             mode = 2;
                             rp.set_pipeline(glass_pipe);
-                            rp.set_bind_group(0, &self.glass_group, &[]);
                             rp.set_bind_group(1, &lv.glass_group, &[]);
                         }
+                        rp.set_bind_group(0, &self.glass_group, &[glass_at(index)]);
                         rp.draw(0..10, index..index + 1);
                     }
                 }
