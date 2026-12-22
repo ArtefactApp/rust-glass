@@ -176,7 +176,8 @@ impl<'a> MenuButton<'a> {
         }
         if r.clicked && !ui.ctx.popup_open(r.id) {
             ui.ctx.set_popup(r.id, true);
-            // The menu covers it: no ringing under it.
+            // The menu covers it: no ringing under it. The swell eases back
+            // as the drop leaves, from the shape handed to the morph below.
             PressEffect::settle(ui.ctx, r.id);
         }
         let open = ui.ctx.popup_open(r.id);
@@ -186,6 +187,9 @@ impl<'a> MenuButton<'a> {
         }
         let t = popup_progress(ui.ctx, r.id);
         let gel = PressEffect::update(ui.ctx, &r, 1.0);
+        // Its shape now, swollen by the press as it may be: the drop sets off
+        // from it, so the swell flows into the morph instead of snapping back.
+        ui.ctx.set(r.id.with("shape"), Some((ui.ctx.frame, gel.rect)));
         // While its menu is out the button is the morph: it draws no glass.
         let handed = hand_over(ui.ctx, r.id);
         let fade = if handed { 0.0 } else { 1.0 };

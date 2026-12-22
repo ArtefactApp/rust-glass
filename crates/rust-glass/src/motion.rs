@@ -159,6 +159,20 @@ pub mod glass {
     pub fn morph_unfold(m: &MotionStyle) -> Tuning {
         m.spring_fixed(1.0, 67.0)
     }
+    /// The morph menu opening, the same in every motion style: the search
+    /// bar's kind of spring, setting off at once and landing with a little
+    /// give, softer, as a menu travels further than a bar grows.
+    pub fn morph_open_fixed() -> Tuning {
+        spring(0.62, 120.0)
+    }
+    /// The morph menu closing when dismissed, the same in every style.
+    pub fn morph_close_fixed() -> Tuning {
+        spring(1.0, 150.0)
+    }
+    /// The morph menu closing after a row was chosen, the same in every style.
+    pub fn morph_chosen_fixed() -> Tuning {
+        spring(1.0, 300.0)
+    }
     /// The morph menu closing when dismissed: unhurried, no bounce.
     pub fn morph_close(m: &MotionStyle) -> Tuning {
         m.spring_fixed(1.0, 150.0)

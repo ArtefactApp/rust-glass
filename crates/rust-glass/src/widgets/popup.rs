@@ -55,47 +55,8 @@ struct PopupState {
     born: u64,
 }
 
-/// How long a morph menu takes to open at the normal speed, in seconds.
-const OPEN_DURATION: f32 = 0.40;
-
-/// The pace of the opening: exponential, slow to fast. It sets off gently
-/// and gathers speed into place.
-fn rush(k: f32) -> f32 {
-    const A: f32 = 3.0;
-    ((A * k.clamp(0.0, 1.0)).exp() - 1.0) / (A.exp() - 1.0)
-}
-
-/// The slope of [`rush`].
-fn rush_slope(k: f32) -> f32 {
-    const A: f32 = 3.0;
-    A * (A * k.clamp(0.0, 1.0)).exp() / (A.exp() - 1.0)
-}
-
-/// The part of the opening, at its end, in which a menu of bounciness
-/// `bounce` brakes into place: Calm over its last third, softly; Jelly in a
-/// short stop that it swings out of.
-fn brake(bounce: f32) -> f32 {
-    0.36 - 0.26 * bounce.clamp(0.0, 1.0)
-}
-
-/// The opening's progress at `k` of its time: slow to fast as [`rush`], then
-/// braking into place over the style's [`brake`], with no jolt where one
-/// meets the other. Flung into place at full speed, a menu would stop dead
-/// in a frame or two; the calmer the style, the softer it lands.
-fn open_pace(k: f32, bounce: f32) -> f32 {
-    let b = brake(bounce);
-    let k1 = 1.0 - b;
-    if k <= k1 {
-        return rush(k);
-    }
-    if k >= 1.0 {
-        return 1.0;
-    }
-    // A cubic from where the rush is, at its speed, to rest at the end.
-    let (p1, s1, u) = (rush(k1), rush_slope(k1) * b, (k - k1) / b);
-    let (u2, u3) = (u * u, u * u * u);
-    (2.0 * u3 - 3.0 * u2 + 1.0) * p1 + (u3 - 2.0 * u2 + u) * s1 + (3.0 * u2 - 2.0 * u3)
-}
+/// How close to the menu the opening spring comes before it is let go.
+const MORPH_REST: f32 = 0.002;
 
 /// A painter above the morph of the popup `id`, for the label of a button
 /// that has handed its glass over (see [`hand_over`]): under the morph's
@@ -125,26 +86,6 @@ pub fn hand_over(ctx: &mut Context, id: Id) -> bool {
         ctx.set(id.with("handed"), Some(ctx.frame));
     }
     out
-}
-
-/// The jelly of a morph menu landing, `t` seconds after it set off (before
-/// that, nothing): how much taller than at rest it is, and whether it is
-/// still swinging. The motion style sets it: Calm none, Normal a little,
-/// Bouncy a swing, Jelly three or four. It ends at a set time, to the frame.
-fn landing_jelly(m: &motion::MotionStyle, t: f32) -> (f32, bool) {
-    let amp = 0.045 * smoothstep(0.25, 1.0, m.bounce) * (m.wobble / 1.6).clamp(0.0, 1.5);
-    if amp <= 0.0 || t <= 0.0 {
-        return (0.0, amp > 0.0 && t <= 0.0);
-    }
-    let speed = m.speed.clamp(0.4, 2.5).sqrt();
-    let period = 0.30 / speed;
-    let decay = (0.08 + 0.22 * m.bounce.clamp(0.0, 1.0)) / speed;
-    let span = 4.0 * decay;
-    if t >= span {
-        return (0.0, false);
-    }
-    let env = (-t / decay).exp() * (1.0 - smoothstep(0.6 * span, span, t));
-    (amp * (std::f32::consts::TAU * t / period).sin() * env, true)
 }
 
 /// How far a popup has formed, 0 to 1. The anchor fades out with it.
@@ -298,38 +239,27 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
         s.close = Close::Dismissed;
     }
 
-    let m = ctx.motion();
-    // The style's speed sets the pace; reduced motion makes it short.
-    let pace = |d: f32| {
-        let d = d / m.speed.clamp(0.4, 2.5).sqrt();
-        (if ctx.theme.reduce_motion { d.min(0.2) } else { d }) as f64
-    };
     let moving = if s.close == Close::No {
-        // Opening: slow to fast, braking into place as the style lands.
-        let duration = pace(OPEN_DURATION);
-        let k = ((now - s.opened_at) / duration) as f32;
-        let value = lerp(s.open_from, 1.0, open_pace(k, m.bounce));
-        s.p.velocity = if k < 1.0 { (value - s.p.value) / ctx.dt.max(1e-4) } else { 0.0 };
-        s.p.value = value;
-        s.reached = k >= 1.0;
+        // Opening: one spring from wherever the morph is, the search bar's,
+        // the same in every motion style. It sets off at once, so the
+        // button's swell flows straight into the drop, and lands with a
+        // little give that swings the menu's height, as jelly.
+        let tuning = ctx.tuning(motion::glass::morph_open_fixed());
+        let moving = s.p.step_within(1.0, tuning, ctx.dt, MORPH_REST);
+        s.reached = s.p.value >= 1.0;
         // A solid button's tint holds while the drop sets off and melts into
-        // the glass of the menu as it pours, on the clock of the opening.
-        s.tint_solid = s.tint_solid.min(1.0 - smoothstep(0.35, 1.0, k));
-        // The jelly of the style, set off halfway through the brake, so the
-        // menu swings on out of its landing instead of stopping and then
-        // swinging, and over at a set time: none at Calm, a swing at
-        // Bouncy, several at Jelly.
-        let lead = duration * f64::from(brake(m.bounce)) * 0.5;
-        let (j, swinging) = landing_jelly(&m, (now - s.opened_at - duration + lead) as f32);
-        s.jelly = j;
-        !s.reached || swinging
+        // the glass of the menu as it pours.
+        s.tint_solid = s.tint_solid.min(1.0 - smoothstep(0.35, 1.0, s.p.value));
+        // Past the menu the spring swings its height, as jelly does.
+        s.jelly = 0.24 * (s.p.value - 1.0).clamp(-0.4, 0.4);
+        moving
     } else {
         // Closing runs the same path back, pour, spread, then drip, on a
         // spring that never bounces: off at once, easing into the button.
         let (target, tuning, rest) = match s.close {
-            Close::Dismissed => (0.0, motion::glass::morph_close(&m), motion::glass::MORPH_CLOSE_REST),
-            Close::Chosen => (0.0, motion::glass::morph_chosen(&m), motion::glass::MORPH_CHOSEN_REST),
-            _ => (s.p.value, motion::glass::morph_close(&m), 1.0),
+            Close::Dismissed => (0.0, motion::glass::morph_close_fixed(), motion::glass::MORPH_CLOSE_REST),
+            Close::Chosen => (0.0, motion::glass::morph_chosen_fixed(), motion::glass::MORPH_CHOSEN_REST),
+            _ => (s.p.value, motion::glass::morph_close_fixed(), 1.0),
         };
         s.reached = false;
         s.close != Close::Gone && s.p.step_within(target, ctx.tuning(tuning), ctx.dt, rest)
@@ -580,71 +510,5 @@ impl Response {
             tooltip(ui.ctx, self.id, self.rect, text);
         }
         self
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{landing_jelly, open_pace};
-    use crate::motion::MotionStyle;
-
-    /// Times the jelly crosses rest, and when it is over.
-    fn swings(m: &MotionStyle) -> (usize, f32, f32) {
-        let (mut crossings, mut peak, mut over) = (0, 0.0f32, 0.0);
-        let mut last = 0.0f32;
-        let mut t = 0.0;
-        while t < 3.0 {
-            t += 1.0 / 120.0;
-            let (j, swinging) = landing_jelly(m, t);
-            if j * last < 0.0 {
-                crossings += 1;
-            }
-            peak = peak.max(j.abs());
-            if j != 0.0 {
-                last = j;
-            }
-            if !swinging && over == 0.0 {
-                over = t;
-            }
-        }
-        (crossings, peak, over)
-    }
-
-    #[test]
-    fn the_opening_brakes_into_place_without_a_jolt() {
-        for (name, m) in MotionStyle::PRESETS {
-            let n = 400;
-            let mut last = (0.0f32, 0.0f32);
-            for i in 1..=n {
-                let k = i as f32 / n as f32;
-                let p = open_pace(k, m.bounce);
-                let v = (p - last.0) * n as f32;
-                assert!(p >= last.0 && p <= 1.0, "{name}: {p} at {k}");
-                // Speed changes smoothly, even in Jelly's short brake.
-                assert!(i == 1 || (v - last.1).abs() < 0.3, "{name}: speed {} then {v} at {k}", last.1);
-                last = (p, v);
-            }
-            assert_eq!(open_pace(1.0, m.bounce), 1.0);
-            // No jump in speed where the rush meets the brake.
-            let (k1, e) = (1.0 - super::brake(m.bounce), 1e-3);
-            let before = (open_pace(k1, m.bounce) - open_pace(k1 - e, m.bounce)) / e;
-            let after = (open_pace(k1 + e, m.bounce) - open_pace(k1, m.bounce)) / e;
-            assert!((before - after).abs() < 0.02 * before, "{name}: {before} then {after}");
-            // Its speed at the last step is a tenth of the mean or less.
-            assert!(last.1 < 0.15, "{name} lands at {} times the mean speed", last.1);
-        }
-    }
-
-    #[test]
-    fn each_style_lands_its_own_way_and_stops_on_time() {
-        let (calm, peak, _) = swings(&MotionStyle::CALM);
-        assert_eq!((calm, peak), (0, 0.0), "Calm lands still");
-        let (bouncy, bouncy_peak, bouncy_over) = swings(&MotionStyle::BOUNCY);
-        let (jelly, jelly_peak, jelly_over) = swings(&MotionStyle::JELLY);
-        assert!(bouncy >= 1 && jelly > bouncy, "swings: bouncy {bouncy}, jelly {jelly}");
-        assert!(jelly_peak > bouncy_peak && jelly_peak < 0.1);
-        assert!(bouncy_over < 1.5 && jelly_over < 2.0, "over at {bouncy_over} and {jelly_over}");
-        let (_, normal_peak, _) = swings(&MotionStyle::NORMAL);
-        assert!(normal_peak > 0.0 && normal_peak < bouncy_peak);
     }
 }

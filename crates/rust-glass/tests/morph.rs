@@ -128,7 +128,7 @@ fn holding_anything_still_opens_its_context_menu() {
 }
 
 #[test]
-fn a_morph_opens_steadily_and_then_holds_still() {
+fn a_morph_opens_at_once_and_settles() {
     let mut ctx = Context::new();
     let mut color = Color::BLUE;
     let mut t = 0.0;
@@ -148,19 +148,32 @@ fn a_morph_opens_steadily_and_then_holds_still() {
     let swatch = vec2(23.0, 15.0);
     frame(&mut ctx, &[Event::Touch(true), Event::PointerMoved(swatch), Event::PointerDown], &mut p);
     frame(&mut ctx, &[Event::PointerUp, Event::PointerLeft], &mut p);
+    // It sets off at once: no pause between the tap and the drop.
+    frame(&mut ctx, &[], &mut p);
+    frame(&mut ctx, &[], &mut p);
+    assert!(p > 0.01, "still at {p} two frames after the tap");
     let mut last = p;
     let mut landed = None;
+    let mut still = None;
     for i in 0..240 {
         frame(&mut ctx, &[], &mut p);
-        assert!(p >= last, "went back from {last} to {p} at frame {i}");
-        if p == 1.0 && landed.is_none() {
-            landed = Some(i);
+        if landed.is_none() {
+            assert!(p >= last, "went back from {last} to {p} at frame {i}, before landing");
+            if p >= 0.999 {
+                landed = Some(i);
+            }
+        } else {
+            // The landing gives a little, and no more.
+            assert!(p > 0.99, "fell back to {p} at frame {i} after landing");
         }
-        if landed.is_some() {
-            assert_eq!(p, 1.0, "moved after landing, at frame {i}");
+        if landed.is_some() && p == 1.0 && last == 1.0 && still.is_none() {
+            still = Some(i);
         }
         last = p;
     }
     let landed = landed.expect("never landed");
-    assert!((40..90).contains(&landed), "landed after {landed} frames");
+    assert!((12..75).contains(&landed), "landed after {landed} frames");
+    let still = still.expect("never came to rest");
+    assert!(still < 150, "still moving {still} frames after the tap");
+    assert_eq!(p, 1.0, "moved after coming to rest");
 }
