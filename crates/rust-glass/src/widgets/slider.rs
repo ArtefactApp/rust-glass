@@ -94,6 +94,8 @@ impl Widget for Slider<'_> {
             offset: f32,
             on_thumb: bool,
             sliding: bool,
+            /// Gliding to where the track was tapped, lifted into its lens.
+            gliding: bool,
         }
         let mut grab: Grab = ui.ctx.get(r.id);
         let mut over = 0.0;
@@ -104,7 +106,10 @@ impl Widget for Slider<'_> {
         {
             let at = d.pos.value + ox;
             let on_thumb = (p.x - at).abs() < lifted.x * 0.6;
-            grab = Grab { offset: if on_thumb { p.x - at } else { 0.0 }, on_thumb, sliding: !touch };
+            // A mouse pressed beside the thumb sends it gliding at once; a
+            // finger does once it is lifted (see `tapped`).
+            let gliding = (!on_thumb && !touch) || grab.gliding;
+            grab = Grab { offset: if on_thumb { p.x - at } else { 0.0 }, on_thumb, sliding: !touch, gliding };
         }
         let origin = ui.ctx.input.press_origin;
         if let Some(p) = r.pointer
@@ -116,6 +121,9 @@ impl Widget for Slider<'_> {
         }
         // A tap beside the thumb: the value goes where the finger was.
         let tapped = (touch && r.clicked && !grab.sliding && !grab.on_thumb).then_some(origin);
+        if tapped.is_some() {
+            grab.gliding = true;
+        }
         let finger = if r.held && grab.sliding { r.pointer } else { None };
         if let Some(p) = finger.or(tapped) {
             let x = p.x - ox - if tapped.is_some() { 0.0 } else { grab.offset };
@@ -128,7 +136,6 @@ impl Widget for Slider<'_> {
             }
             *self.value = v;
         }
-        ui.ctx.set(r.id, grab);
         if r.focused {
             let s = self.step.unwrap_or(span / 40.0);
             if ui.ctx.input.take_key(Key::Right) || ui.ctx.input.take_key(Key::Up) {
@@ -155,16 +162,34 @@ impl Widget for Slider<'_> {
         }
 
         let target = to_x(*self.value) + over;
+        // A tap on the track, as Artefact's slider: the thumb lifts into its
+        // lens at once and glides there fast without overshooting,
+        // stretched along its way by its speed, and drops back once it is
+        // within 2.5 % of the track of where it is going, with the jelly of
+        // its width and height settling out of phase.
+        if grab.gliding && (d.pos.value - target).abs() < 0.025 * (x1 - x0).max(1.0) && !(r.held && grab.sliding) {
+            grab.gliding = false;
+        }
+        if grab.gliding && r.held && grab.sliding {
+            // Dragged on from the tap: the finger leads from here.
+            grab.gliding = false;
+        }
+        ui.ctx.set(r.id, grab);
         // Tight under the finger, loose while catching up after a press elsewhere.
         let gap = (d.pos.value - target).abs() / lifted.x;
-        let follow = if r.held && self.step.is_none() {
+        let follow = if grab.gliding {
+            crate::motion::spring(1.0, 1000.0)
+        } else if r.held && self.step.is_none() {
             Tuning::new(0.085 + 0.16 * smoothstep(0.4, 1.6, gap), 0.92)
         } else {
             Tuning::new(0.30, 0.82)
         };
         // On a touch screen the thumb lifts once the finger slides it, not
         // for a finger that only passes on its way up or down the page.
-        let lifting = r.held && (grab.sliding || !touch);
+        let lifting = grab.gliding || (r.held && (grab.sliding || !touch));
+        if grab.gliding {
+            ui.ctx.request_repaint();
+        }
         let f = d.step(ui.ctx, target, follow, lifting, rest, lifted);
         store_thumb(ui.ctx, r.id, d);
         let px = ox + d.pos.value;
@@ -367,5 +392,68 @@ impl Ui<'_> {
     /// Adds a slider for `value` within `range`.
     pub fn slider(&mut self, value: &mut f32, range: RangeInclusive<f32>) -> Response {
         self.add(Slider::new(value, range))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::context::Context;
+    use crate::geometry::rect;
+    use crate::input::Event;
+    use crate::widgets::panel::region;
+    use crate::widgets::thumb::load_thumb;
+
+    #[test]
+    fn a_tap_on_the_track_lifts_the_thumb_and_glides_it_there() {
+        use crate::context::Id;
+        let mut ctx = Context::new();
+        let mut value = 0.2f32;
+        let mut t = 0.0;
+        let mut frame = |ctx: &mut Context, events: &[Event], value: &mut f32| -> (Id, Rect) {
+            t += 1.0 / 120.0;
+            ctx.begin_frame(vec2(400.0, 200.0), 1.0, t, events);
+            let mut seen = (Id::new(""), Rect::NOTHING);
+            region(ctx, "page", rect(0.0, 0.0, 400.0, 200.0), |ui| {
+                let r = ui.add(Slider::new(value, 0.0..=1.0).width(300.0));
+                seen = (r.id, r.rect);
+            });
+            ctx.end_frame();
+            seen
+        };
+        frame(&mut ctx, &[], &mut value);
+        let (id, track) = frame(&mut ctx, &[], &mut value);
+        let at = vec2(track.min.x + track.width() * 0.8, track.center().y);
+        frame(&mut ctx, &[Event::Touch(true), Event::PointerMoved(at), Event::PointerDown], &mut value);
+        frame(&mut ctx, &[Event::PointerUp, Event::PointerLeft], &mut value);
+        assert!(value > 0.7, "the value goes where the track was tapped: {value}");
+        let mut lifted_by = None;
+        let mut arrived = None;
+        let mut down_by = None;
+        let mut most = 0.0f32;
+        for i in 0..120 {
+            frame(&mut ctx, &[], &mut value);
+            let th = load_thumb(&mut ctx, id);
+            let target = th.pos.value;
+            most = most.max(target);
+            if lifted_by.is_none() && th.lift.value > 0.8 {
+                lifted_by = Some(i);
+            }
+            if arrived.is_none() && th.pos.velocity.abs() < 1.0 && i > 2 {
+                arrived = Some(i);
+            }
+            if lifted_by.is_some() && down_by.is_none() && th.lift.value < 0.1 {
+                down_by = Some(i);
+            }
+        }
+        let th = load_thumb(&mut ctx, id);
+        let lifted_by = lifted_by.expect("never lifted into its lens");
+        assert!(lifted_by < 20, "lifted only after {lifted_by} frames");
+        // No overshoot: it never passes where it ends up.
+        assert!(most - th.pos.value < 0.5, "overshot by {}", most - th.pos.value);
+        let arrived = arrived.expect("never arrived");
+        assert!(arrived < 40, "arrived after {arrived} frames");
+        let down_by = down_by.expect("never dropped back");
+        assert!(down_by > lifted_by && down_by < 100, "dropped back at frame {down_by}");
     }
 }
