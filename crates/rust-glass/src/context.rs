@@ -378,6 +378,9 @@ pub struct Context {
     pub(crate) popup_stack: Vec<Id>,
     /// A menu row chosen this frame in the innermost popup.
     pub(crate) chosen_row: Option<Id>,
+    /// The widest natural width of the rows of the popup being drawn, in
+    /// points: a menu is never narrower than its rows.
+    pub(crate) menu_fit: f32,
     /// The menu row whose click is being delivered after its menu folded.
     pub(crate) delivering: Option<Id>,
     pub(crate) focus: Option<Id>,
@@ -481,6 +484,7 @@ impl Context {
             active: None,
             popup_stack: Vec::new(),
             chosen_row: None,
+            menu_fit: 0.0,
             delivering: None,
             focus: None,
             focus_by_key: false,

@@ -410,9 +410,14 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
         ui.surface = a.surface();
         ui.spacing = 2.0;
         ui.ctx.popup_stack.push(key);
+        let outer_fit = std::mem::replace(&mut ui.ctx.menu_fit, 0.0);
         f(&mut ui);
+        let fit = std::mem::replace(&mut ui.ctx.menu_fit, outer_fit);
         ui.ctx.popup_stack.pop();
-        used = vec2(width, ui.used().height() + 16.0);
+        // As wide as asked, and never narrower than its rows need, within
+        // the screen. It settles while the rows are still hidden.
+        let most = (ui.ctx.safe_area.width() - 16.0).max(width);
+        used = vec2(width.max(fit + 16.0).min(most), ui.used().height() + 16.0);
     }
     // A row was chosen: fold back quicker, and report it once landed.
     if let Some(item) = ctx.chosen_row.take() {

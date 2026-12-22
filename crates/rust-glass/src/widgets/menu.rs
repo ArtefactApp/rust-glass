@@ -88,6 +88,15 @@ impl Widget for MenuItem<'_> {
         let st = TextStyle::new(ui.ctx.theme.body_size).weight(Weight::Medium);
         let l = ui.layout_text(self.label, &st);
         let s = ui.layout_text(self.shortcut, &TextStyle::new(ui.ctx.theme.caption_size));
+        // What the row needs: its label clear of the icon, the shortcut and
+        // the check, with room between them. The menu grows to the widest.
+        let need = 12.0
+            + if self.icon.is_some() { 30.0 } else { 0.0 }
+            + l.size.x
+            + if s.size.x > 0.0 { 16.0 + s.size.x } else { 0.0 }
+            + if self.checked { 16.0 + 24.0 } else { 0.0 }
+            + 12.0;
+        ui.ctx.menu_fit = ui.ctx.menu_fit.max(need);
         let c = if self.destructive { Color::RED } else { ui.surface.text_color() };
         let (fill, sec) = (ui.surface.fill_color(), ui.surface.secondary_color());
         if r.hovered {
