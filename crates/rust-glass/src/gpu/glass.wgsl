@@ -59,6 +59,11 @@ struct Glass {
     // The inside of the body that is drawn at half resolution, in pixels.
     // Empty (zero size) when the whole element is drawn here.
     interior: vec4f,
+
+    contrast: f32,      // strength of the Increase Contrast border
+    pad0: f32,
+    pad1: f32,
+    pad2: f32,
 };
 
 struct GShape {
@@ -400,6 +405,16 @@ fn shade(g: Glass, p: vec2f) -> vec4f {
         let rim_rgb = mix(vec3f(1.0), min(vibrance(c, 1.4) * 1.5 + 0.15, vec3f(1.0)), 0.25);
         let rim_a = clamp(g.rim * (key * profile + dir * halo), 0.0, 1.0) * op;
         c = mix(c, rim_rgb, rim_a);
+
+        // Increase Contrast: a neutral line one point wide, even all round
+        // whatever the light and the backdrop, dark on light glass and light on
+        // dark glass, so the outline reads against any surroundings.
+        if (g.contrast > 0.0) {
+            let w = max(G.ppp, 1.0);
+            let line_a = 1.0 - smoothstep(w - 0.6, w + 0.6, sd);
+            let tone = vec3f(smoothstep(0.3, 0.7, g.tint.z));
+            c = mix(c, tone, line_a * mix(0.5, 0.55, g.tint.z) * g.contrast * op);
+        }
 
         // Press feedback: an even white wash, and a light under the finger
         // that fades to nothing at its radius. Both add light.

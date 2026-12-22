@@ -31,11 +31,24 @@ const HALF: u32 = 6u;
 // A cached layer: premultiplied, times its opacity.
 const LAYER: u32 = 7u;
 
+// The shape travels to the fragment shader as flat values, read once per
+// corner: read per pixel from the storage buffer it cost a fetch through the
+// texture unit on every pixel of every shape, half of a frame that only
+// composites on a phone's GPU.
 struct VOut {
     @builtin(position) pos: vec4f,
     @location(0) p: vec2f,
     @location(1) t: vec2f,
-    @location(2) @interpolate(flat) i: u32,
+    @location(2) @interpolate(flat) rect: vec4f,
+    @location(3) @interpolate(flat) uv: vec4f,
+    @location(4) @interpolate(flat) color: vec4f,
+    @location(5) @interpolate(flat) color2: vec4f,
+    // radius.xy, stroke, soft
+    @location(6) @interpolate(flat) form: vec4f,
+    @location(7) @interpolate(flat) clip: vec4f,
+    // kind, mask
+    @location(8) @interpolate(flat) km: vec2u,
+    @location(9) @interpolate(flat) power: f32,
 };
 
 @vertex
@@ -57,13 +70,20 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
     o.p = mix(lo, hi, c);
     o.t = mix(s.uv.xy, s.uv.zw, c);
     o.pos = to_ndc(o.p);
-    o.i = ii;
+    o.rect = s.rect;
+    o.uv = s.uv;
+    o.color = s.color;
+    o.color2 = s.color2;
+    o.form = vec4f(s.radius, s.stroke, s.soft);
+    o.clip = s.clip;
+    o.km = vec2u(s.kind, s.mask);
+    o.power = s.power;
     return o;
 }
 
 @fragment
 fn fs(in: VOut) -> @location(0) vec4f {
-    let s = shapes[in.i];
+    let s = Shape(in.rect, in.uv, in.color, in.color2, in.form.xy, in.form.z, in.form.w, in.clip, in.km.x, in.km.y, in.power, 0.0);
     let p = in.p;
     var cov = 1.0;
     var color = s.color;

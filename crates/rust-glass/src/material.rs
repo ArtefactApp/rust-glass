@@ -453,8 +453,9 @@ impl GlassStyle {
         saturation: 1.13,
         ..Self::DEFAULT
     };
-    /// No blur and no bend, for slower phones: the lightest glass to draw.
-    /// A heavier wash stands in for the blur, so labels still read.
+    /// No bend, and for blur a single lookup in a small level of the blur
+    /// chain, for slower phones: the lightest glass to draw. A heavier wash
+    /// does the rest, so labels still read.
     pub const LITE: GlassStyle =
         GlassStyle { blur: 0.0, refraction_height: 0.0, refraction_amount: 0.0, tint: 2.2, ..Self::DEFAULT };
     /// The styles by name, for a picker.
@@ -470,6 +471,13 @@ impl GlassStyle {
         }
         let mut s = *m;
         s.blur = m.blur * self.blur.max(0.0);
+        // Glass carries labels, so a clearer style still frosts what is behind
+        // them: about 60 % of the material's own blur, at least 3 pt, never more
+        // than its own. A style with no blur at all gets the near free blur of
+        // Painter::glass instead.
+        if s.blur > 0.0 {
+            s.blur = s.blur.max((m.blur * 0.6).max(3.0).min(m.blur));
+        }
         let height = self.refraction_height.max(0.0) * if self.depth_effect { 1.25 } else { 1.0 };
         let amount = self.refraction_amount.max(0.0);
         s.depth = (m.depth * height).max(0.1);
@@ -486,11 +494,26 @@ impl GlassStyle {
         }
         s.saturation = m.saturation * self.saturation.max(0.0);
         s.rim = m.rim * self.highlight.max(0.0);
-        // The wash: light glass lifts its darkest backdrop towards white, dark
-        // glass holds its brightest down. A colored button keeps its color.
+        // The wash: light glass lifts its darkest backdrop towards white. A
+        // colored button keeps its color.
         let k = self.tint.clamp(0.05, 4.0);
         s.light_range.0 = (1.0 - (1.0 - m.light_range.0) / k).clamp(0.0, 0.97);
-        s.dark_range.1 = (m.dark_range.1 / k).clamp(m.dark_range.0 + 0.02, 1.0);
+        if k >= 1.0 {
+            // Dark glass draws its range in towards a dark mid tone, so a heavy
+            // wash (Lite) stays a little lighter than the card under it
+            // instead of sinking to black.
+            let mid = 0.24;
+            let pull = |v: f32| (mid + (v - mid) / k).clamp(0.0, 1.0);
+            s.dark_range = (pull(m.dark_range.0), pull(m.dark_range.1));
+        } else {
+            // A thinner wash (Crystal) lets more of the backdrop through, but
+            // only so far that labels keep their contrast: light glass stays
+            // within 0.06 of its own darkest, and dark glass within 0.08 of its
+            // own brightest, which keeps a dark button from vanishing over a
+            // bright sky.
+            s.light_range.0 = s.light_range.0.max(m.light_range.0 - 0.06);
+            s.dark_range.1 = (m.dark_range.1 / k).min(m.dark_range.1 + 0.08).clamp(m.dark_range.0 + 0.02, 1.0);
+        }
         let b = self.brightness.clamp(-1.0, 1.0);
         if b != 0.0 {
             let lift = |r: (f32, f32)| ((r.0 + b).clamp(0.0, 1.0), (r.1 + b).clamp(0.0, 1.0));
@@ -629,5 +652,23 @@ mod tests {
         let crystal = GlassStyle::CRYSTAL.apply(&Material::REGULAR.tinted(Color::BLUE));
         assert!(crystal.dispersion > Material::REGULAR.dispersion);
         assert_eq!(crystal.tint, Some(Color::BLUE), "a colored button keeps its color");
+    }
+
+    #[test]
+    fn clear_and_light_styles_keep_labels_legible() {
+        let r = Material::REGULAR;
+        let crystal = GlassStyle::CRYSTAL.apply(&r);
+        assert!(crystal.blur >= 3.0 && crystal.blur < r.blur, "frosted, but clearer than the default");
+        assert!(crystal.dark_range.1 <= 0.6 + 1e-6, "dark glass does not let a bright sky through");
+        assert!(crystal.light_range.0 >= r.light_range.0 - 0.06 - 1e-6);
+        assert!(GlassStyle::CRYSTAL.apply(&Material::THICK).light_range.0 >= 0.62 - 1e-6);
+        // Clear glass stays as clear as it was designed.
+        assert_eq!(GlassStyle::CRYSTAL.apply(&Material::CLEAR).blur, Material::CLEAR.blur);
+        // Lite on dark: lighter than the material's darkest, and Clear stays
+        // lighter than Regular.
+        let lite = GlassStyle::LITE.apply(&r);
+        let lite_clear = GlassStyle::LITE.apply(&Material::CLEAR);
+        assert!(lite.dark_range.0 > r.dark_range.0);
+        assert!(lite_clear.dark_range.1 > lite.dark_range.1);
     }
 }

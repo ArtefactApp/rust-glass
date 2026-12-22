@@ -781,6 +781,10 @@ struct LayerCanvas {
     /// The texture as the source of a copy, for captures.
     copy_group: wgpu::BindGroup,
     damage: Damage,
+    /// The backdrops of its passes with glass. Its own: shared with the
+    /// window, each canvas capturing into them made the other's glass all
+    /// capture again, and a screen sliding back re-rendered in full.
+    levels: Vec<Option<Level>>,
     /// Counts the frames that changed what it holds.
     generation: u32,
     /// The last frame it was drawn in.
@@ -853,6 +857,11 @@ pub struct Renderer {
     /// Draws shapes straight into the window's surface, for frames drawn in
     /// full without glass.
     shape_pipe_out: wgpu::RenderPipeline,
+    /// The last frame went straight to the surface, so the scene holds an
+    /// older one and the next frame has to be drawn in full.
+    scene_stale: bool,
+    /// The next frame goes through the scene, to make it current again.
+    refresh: bool,
     /// The cached layers, kept while not used for the next ones.
     layer_canvases: Vec<LayerCanvas>,
     /// The canvas of each cached layer of the frame.
@@ -1246,6 +1255,8 @@ impl Renderer {
             clear_pipe_l,
             over_pipe,
             shape_pipe_out,
+            scene_stale: false,
+            refresh: false,
             layer_canvases: Vec::new(),
             group_slots: Vec::new(),
             stale: Vec::new(),
@@ -1564,7 +1575,13 @@ impl Renderer {
         // the first time a screen needs one: made in the middle of a page
         // sliding in, one stalled that frame by 30 ms on a desktop.
         for pass in 1..=READY_LEVELS {
-            self.ensure_level(pass);
+            self.ensure_level(None, pass);
+        }
+        // And two cached layers with theirs: the first page that slides in
+        // would otherwise make them mid-transition.
+        for _ in 0..2 {
+            let canvas = self.make_canvas(u64::MAX, 0);
+            self.layer_canvases.push(canvas);
         }
     }
 
@@ -1579,17 +1596,37 @@ impl Renderer {
         })
     }
 
-    /// Makes the backdrop of pass `pass`. Each pass with glass keeps its own,
-    /// so glass that reads nothing new keeps what it captured before.
-    fn ensure_level(&mut self, pass: usize) {
-        let t = self.targets.as_ref().expect("targets exist");
-        if t.levels.get(pass).is_some_and(Option::is_some) {
+    /// Makes the backdrop of pass `pass` of the window (`None`) or of a
+    /// cached layer. Each pass with glass keeps its own, so glass that reads
+    /// nothing new keeps what it captured before.
+    fn ensure_level(&mut self, canvas: Option<usize>, pass: usize) {
+        let levels = match canvas {
+            Some(c) => &self.layer_canvases[c].levels,
+            None => &self.targets.as_ref().expect("targets exist").levels,
+        };
+        if levels.get(pass).is_some_and(Option::is_some) {
             return;
         }
+        let tex = self.targets.as_ref().expect("targets exist").tex;
+        let level = self.make_level(tex.0, tex.1);
+        let levels = match canvas {
+            Some(c) => &mut self.layer_canvases[c].levels,
+            None => &mut self.targets.as_mut().expect("targets exist").levels,
+        };
+        while levels.len() <= pass {
+            levels.push(None);
+        }
+        // The new backdrop holds nothing: it has no owner, so its glass
+        // captures.
+        levels[pass] = Some(level);
+    }
+
+    /// A backdrop `w` by `h` pixels with its blur chain.
+    fn make_level(&self, w: u32, h: u32) -> Level {
         let d = &self.device;
         let backdrop = d.create_texture(&wgpu::TextureDescriptor {
             label: Some("backdrop"),
-            size: wgpu::Extent3d { width: t.tex.0, height: t.tex.1, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
             mip_level_count: MIPS,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -1634,14 +1671,7 @@ impl Renderer {
                 },
             ],
         });
-        let level = Level { backdrop, mip_views, mip_groups, glass_group, stats_group, owner: NO_OWNER };
-        let t = self.targets.as_mut().expect("targets exist");
-        while t.levels.len() <= pass {
-            t.levels.push(None);
-        }
-        // The new backdrop holds nothing: it has no owner, so its glass
-        // captures.
-        t.levels[pass] = Some(level);
+        Level { backdrop, mip_views, mip_groups, glass_group, stats_group, owner: NO_OWNER }
     }
 
     /// Split the command list into passes, see the module docs.
@@ -1802,6 +1832,19 @@ impl Renderer {
         }
     }
 
+    /// Returns `true` when the last frame went straight to the surface, so
+    /// the next one would be drawn in full. A window that is about to go idle
+    /// calls [`Self::refresh_scene`] and draws one more frame, so a tap that
+    /// follows changes only what it touches.
+    pub fn scene_stale(&self) -> bool {
+        self.scene_stale
+    }
+
+    /// Draws the next frame through the scene, making it current again.
+    pub fn refresh_scene(&mut self) {
+        self.refresh = true;
+    }
+
     /// Sets how far glass may be simplified to keep up.
     pub fn set_quality(&mut self, quality: Quality) {
         if self.quality != quality {
@@ -1854,37 +1897,8 @@ impl Renderer {
         let i = match self.layer_canvases.iter().position(|c| c.used + 1 < frame) {
             Some(i) => i,
             None => {
-                let tex = self.targets.as_ref().expect("targets exist").tex;
-                let t = self.device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("cached layer"),
-                    size: wgpu::Extent3d { width: tex.0, height: tex.1, depth_or_array_layers: 1 },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: LAYER_FORMAT,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
-                });
-                let view = t.create_view(&Default::default());
-                let image_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("cached layer"),
-                    layout: &self.image_layout,
-                    entries: &[wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&view),
-                    }],
-                });
-                let copy_group = self.blur_group(&view);
-                self.layer_canvases.push(LayerCanvas {
-                    id,
-                    tex: t,
-                    view,
-                    image_group,
-                    copy_group,
-                    damage: Damage::default(),
-                    generation: 0,
-                    used: frame,
-                });
+                let canvas = self.make_canvas(id, frame);
+                self.layer_canvases.push(canvas);
                 self.layer_canvases.len() - 1
             }
         };
@@ -1893,6 +1907,46 @@ impl Renderer {
         c.used = frame;
         c.damage.valid = false;
         i
+    }
+
+    /// A cached layer's texture, with the backdrops of its first passes.
+    fn make_canvas(&self, id: u64, frame: u64) -> LayerCanvas {
+        let tex = self.targets.as_ref().expect("targets exist").tex;
+        let t = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("cached layer"),
+            size: wgpu::Extent3d { width: tex.0, height: tex.1, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: LAYER_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = t.create_view(&Default::default());
+        let image_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("cached layer"),
+            layout: &self.image_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&view),
+            }],
+        });
+        let copy_group = self.blur_group(&view);
+        let mut levels: Vec<Option<Level>> = (0..=READY_LEVELS).map(|_| None).collect();
+        for level in levels.iter_mut().skip(1) {
+            *level = Some(self.make_level(tex.0, tex.1));
+        }
+        LayerCanvas {
+            id,
+            tex: t,
+            view,
+            image_group,
+            copy_group,
+            damage: Damage::default(),
+            levels,
+            generation: 0,
+            used: frame,
+        }
     }
 
     fn render_frame(&mut self, data: &mut DrawData, target: &wgpu::TextureView, w: u32, h: u32) {
@@ -1965,7 +2019,7 @@ impl Renderer {
         // its glass captures.
         for (pi, pass) in plan.passes.iter().enumerate() {
             if !pass.glass.is_empty() {
-                self.ensure_level(pi);
+                self.ensure_level(canvas, pi);
             }
         }
         let mut damage = match canvas {
@@ -1975,15 +2029,18 @@ impl Renderer {
         if self.full_redraw {
             damage.valid = false;
         }
-        // The canvases share the backdrops: glass reads again what another
-        // canvas captured over since.
+        // A backdrop made since the last frame holds nothing: its glass
+        // captures.
         let mut stale = std::mem::take(&mut self.stale);
         stale.clear();
         {
-            let t = self.targets.as_ref().unwrap();
+            let levels = match canvas {
+                Some(c) => &self.layer_canvases[c].levels,
+                None => &self.targets.as_ref().unwrap().levels,
+            };
             stale.extend(
                 (0..plan.passes.len())
-                    .map(|pi| t.levels.get(pi).and_then(Option::as_ref).is_some_and(|l| l.owner != owner)),
+                    .map(|pi| levels.get(pi).and_then(Option::as_ref).is_some_and(|l| l.owner != owner)),
             );
         }
         let area = match damage.find(data, &plan, screen, &stale) {
@@ -2144,8 +2201,9 @@ impl Renderer {
         // only composites cached layers, goes straight to the surface: one
         // pass, where the scene and the copy to the surface take two. The
         // scene keeps an older frame, so the next frame is drawn in full.
-        let direct = target
-            .filter(|_| !layer && whole && plan.passes.len() == 1 && plan.passes[0].glass.is_empty());
+        let direct = target.filter(|_| {
+            !layer && !self.refresh && whole && plan.passes.len() == 1 && plan.passes[0].glass.is_empty()
+        });
         q.write_buffer(
             &self.globals,
             0,
@@ -2218,7 +2276,7 @@ impl Renderer {
         };
 
         for (pi, p) in passes.iter().enumerate() {
-            let level = t.levels.get(pi).and_then(Option::as_ref);
+            let level = lc.map_or(&t.levels, |c| &c.levels).get(pi).and_then(Option::as_ref);
             copied.clear();
             // A backdrop whose glass all captures again is cleared, not
             // loaded: on a tiled GPU a load reads the whole texture back in,
@@ -2533,19 +2591,29 @@ impl Renderer {
             tm.large = run.large;
             arm(&tm.read, &tm.state);
         }
-        // The backdrops this canvas's glass captured into are its own now.
-        if !nothing && let Some(t) = self.targets.as_mut() {
-            for (pi, p) in plan.passes.iter().enumerate() {
-                if !p.glass.is_empty()
-                    && let Some(Some(l)) = t.levels.get_mut(pi)
-                {
-                    l.owner = owner;
+        // The backdrops this canvas's glass captured into now hold it.
+        if !nothing {
+            let levels = match canvas {
+                Some(c) => Some(&mut self.layer_canvases[c].levels),
+                None => self.targets.as_mut().map(|t| &mut t.levels),
+            };
+            if let Some(levels) = levels {
+                for (pi, p) in plan.passes.iter().enumerate() {
+                    if !p.glass.is_empty()
+                        && let Some(Some(l)) = levels.get_mut(pi)
+                    {
+                        l.owner = owner;
+                    }
                 }
             }
         }
         damage.dirty = dirty;
         if direct.is_some() {
             damage.valid = false;
+        }
+        if target.is_some() && !nothing {
+            self.scene_stale = direct.is_some();
+            self.refresh = false;
         }
         match canvas {
             Some(c) => self.layer_canvases[c].damage = damage,

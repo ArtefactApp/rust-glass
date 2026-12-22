@@ -112,6 +112,9 @@ pub(crate) struct GlassInst {
     /// The inside of the body drawn at half resolution, in pixels. Set by the
     /// renderer; empty when the glass is drawn at full resolution.
     pub interior: [f32; 4],
+    /// Strength of the neutral border of Increase Contrast, from 0 to 1.
+    pub contrast: f32,
+    pub pad: [f32; 3],
 }
 
 const RRECT: u32 = 0;
@@ -773,15 +776,40 @@ impl Painter<'_> {
         // The curved part cannot be wider than the element, and the bend scales
         // with it so small controls keep the same look.
         let min_half = g.depth_half.unwrap_or(min_half);
-        let max_depth = min_half * 0.98;
+        let own = &g.material;
+        let mut max_depth = min_half * 0.98;
+        // A style that deepens the edge (Crystal) keeps the middle flat, where
+        // the labels are: its extra depth stops at 40 % of the half size.
+        let deeper = m.depth > own.depth;
+        if deeper {
+            max_depth = max_depth.min((min_half * 0.4).max(own.depth));
+        }
         let k = (max_depth / m.depth.max(0.1)).min(1.0);
         let depth = m.depth * k;
-        let refraction = m.refraction * k.max(0.35) * presence;
+        let bend = if deeper {
+            // No floor on small elements, which would bend a thin edge hard;
+            // still never less than the glass as designed bends there.
+            let own_k = (min_half * 0.98 / own.depth.max(0.1)).min(1.0);
+            (m.refraction * k).max((own.refraction * own_k.max(0.35)).min(m.refraction))
+        } else {
+            m.refraction * k.max(0.35)
+        };
+        let refraction = bend * presence;
+        // A style's prism splits the colours by at most 2 pt where the bend is
+        // greatest, at the rim, and never by less than the glass as designed,
+        // so no rainbow spreads deep into the body.
+        let dispersion = if m.dispersion > own.dispersion && bend > 0.0 {
+            m.dispersion.min((2.0 / bend).max(own.dispersion))
+        } else {
+            m.dispersion
+        };
 
         let d = g.darkness;
         let mut lo = lerp(m.light_range.0, m.dark_range.0, d);
         let mut hi = lerp(m.light_range.1, m.dark_range.1, d);
-        let solid = (solid_ui * 0.9).max(frost * 0.72);
+        // Increase Contrast frosts glass a little more, besides its border.
+        let contrast = if self.paint.increase_contrast && m.rim > 0.0 { 1.0 } else { 0.0 };
+        let solid = solid_ui.max(frost * 0.72).max(0.3 * contrast * m.glass_tint_response);
         let target = lerp(0.97, 0.13, d);
         if m.tint.is_none() {
             lo *= 1.0 - 0.05 * clear;
@@ -793,11 +821,24 @@ impl Painter<'_> {
             hi = lerp(hi, lerp(1.0, 0.18, d), solid);
         }
         let blur = m.blur * (1.0 + frost * 1.5) * (1.0 - 0.62 * clear) + 12.0 * solid_ui;
+        let mut blur_px = blur * s;
+        if blur <= 0.0 && own.blur > 0.0 && m.style_response > 0.0 {
+            // A style without blur (Lite) still reads the backdrop from level 3
+            // of the blur chain, which the light spill and the dark edge
+            // already need. log2(1 + 0.75 * 9.35) is just over 3 (exactly 3
+            // falls a rounding below it), so the shader takes one lookup there
+            // and mixes no second level, and the full size copy is not needed.
+            blur_px = 9.35;
+        }
         let bounds = g.bounds();
-        let grow = m.shadow_radius * 2.0 + m.shadow_y.abs() + 3.0;
-        let shadow = (m.shadow * (1.0 + g.shadow_boost)).min(0.6);
-        // Stronger edges, except on glass that has no edge at all.
-        let hc = if self.paint.increase_contrast && m.rim > 0.0 { 0.5 } else { 0.0 };
+        // The owner turned glass drop shadows off; to restore them, use the
+        // line below instead of 0.0 and everything else follows.
+        // let shadow = (m.shadow * (1.0 + g.shadow_boost)).min(0.6);
+        let shadow: f32 = 0.0;
+        let cast = shadow > 0.0;
+        // Without a shadow each glass shades only its body, its soft outline
+        // and the bridges between fused shapes.
+        let grow = if cast { m.shadow_radius * 2.0 + m.shadow_y.abs() + 3.0 } else { 2.0 };
         let c = bounds.center();
         // The light of a press covers small controls and stays a spot on
         // large ones.
@@ -816,8 +857,8 @@ impl Painter<'_> {
             inner_height: depth * s,
             outer_amount: m.outer_refraction * k * presence * s,
             outer_height: m.outer_depth * k * s,
-            dispersion: m.dispersion,
-            blur: blur * s * presence.sqrt(),
+            dispersion,
+            blur: blur_px * presence.sqrt(),
             magnify: lerp(1.0, m.magnify, presence),
             opacity: presence,
             face_lo: lo,
@@ -826,7 +867,7 @@ impl Painter<'_> {
             light_bend: g.light_bend,
             rim: (m.rim * lerp(1.0, 0.72, d)).min(1.0),
             rim_width: m.rim_width * s.max(1.0),
-            dark_edge: (m.dark_edge + hc).min(0.9),
+            dark_edge: m.dark_edge.min(0.9),
             light_spill: m.light_spill * presence,
             inner_glow: m.inner_glow * lerp(1.0, 0.6, d),
             inner_shadow: m.inner_shadow,
@@ -836,13 +877,17 @@ impl Painter<'_> {
             pinch_width: m.pinch_width * k * s,
             origin: [c.x * s, c.y * s],
             shadow: shadow * presence,
-            shadow_radius: m.shadow_radius * s,
-            shadow_y: m.shadow_y * s,
+            // The renderer keeps later paint above the shadow's reach, so a
+            // glass that casts none reaches nowhere.
+            shadow_radius: if cast { m.shadow_radius * s } else { 0.0 },
+            shadow_y: if cast { m.shadow_y * s } else { 0.0 },
             shadow_tint: m.shadow_tint,
             glow_pos: [glow_at.x * s, glow_at.y * s],
             glow: glow * presence,
             glow_radius: glow_radius * s,
             interior: [0.0; 4],
+            contrast,
+            pad: [0.0; 3],
         };
         let l = &mut self.paint.layers[self.layer];
         l.order.push((true, l.glasses.len() as u32, ImageId(0)));

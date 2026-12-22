@@ -140,3 +140,43 @@ fn a_cached_layer_takes_input_where_it_is_shown() {
     h.step(&mut scene, 1.0 / 60.0, &[]);
     assert_eq!(scene.clicks, 1);
 }
+
+/// Glass on a plain backdrop, so it shows the same wherever it is: moved in a
+/// cached layer it must look as it does drawn in place, lit and shaded alike.
+struct GlassScene {
+    cached: bool,
+    dx: f32,
+}
+
+impl App for GlassScene {
+    fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
+        ctx.clear_color = Color::rgb(0.35, 0.55, 0.85);
+        let draw = |ctx: &mut Context, dx: f32| {
+            let layer = ctx.layer(Id::new("glass"), Order::Content);
+            let r = Rect::from_min_size(vec2(40.0 + dx, 60.0), vec2(140.0, 52.0));
+            let clip = ctx.screen;
+            ctx.painter(layer, clip).glass(&Glass::new(r, Corner::Capsule, Material::REGULAR));
+        };
+        if self.cached {
+            ctx.cached_layer("glass", vec2(self.dx, 0.0), 1.0, |ctx| draw(ctx, 0.0));
+        } else {
+            draw(ctx, self.dx);
+        }
+    }
+}
+
+#[test]
+fn glass_in_a_moved_cached_layer_is_lit_as_in_place() {
+    let render = |cached| -> Option<Vec<u8>> {
+        let mut h = Headless::new(W, H, 3.0).ok()?;
+        let mut scene = GlassScene { cached, dx: 20.0 };
+        for _ in 0..4 {
+            h.step(&mut scene, 1.0 / 60.0, &[]);
+        }
+        Some(h.pixels())
+    };
+    let Some(live) = render(false) else { return };
+    let cached = render(true).unwrap();
+    let d = diff(&live, &cached);
+    assert!(d <= 6, "glass differs by {d}");
+}

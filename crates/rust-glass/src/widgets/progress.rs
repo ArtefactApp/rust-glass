@@ -123,6 +123,29 @@ impl<'a> Gauge<'a> {
         self.padding = Some(padding);
         self
     }
+    /// Returns the label size at which every one of `labels` fits a gauge
+    /// `size` points wide, with the default ring and padding. Pass it to
+    /// [`Gauge::label_size`] of each gauge of a row, so their labels share
+    /// one size instead of each shrinking to fit on its own.
+    ///
+    /// ```
+    /// # use rust_glass::prelude::*;
+    /// # fn f(ui: &mut Ui) {
+    /// let size = Gauge::shared_label_size(ui, 76.0, &["62%", "Battery", "Disk"]);
+    /// ui.horizontal(|ui| {
+    ///     ui.add(Gauge::new(0.62, "62%").size(76.0).label_size(size));
+    ///     ui.add(Gauge::new(0.8, "Battery").size(76.0).label_size(size));
+    ///     ui.add(Gauge::new(0.35, "Disk").size(76.0).label_size(size));
+    /// });
+    /// # }
+    /// ```
+    pub fn shared_label_size(ui: &mut Ui, size: f32, labels: &[&str]) -> f32 {
+        let radius = size * 0.5;
+        let w = (size * 0.11).clamp(1.0, radius * 0.6);
+        let room = (radius - w - size * 0.09).max(1.0);
+        let largest = size * 0.22;
+        labels.iter().fold(largest, |s, l| s.min(fitted_size(ui, l, largest, room)))
+    }
 }
 
 /// Smallest label size a gauge shrinks to, in points.
@@ -156,21 +179,30 @@ impl Widget for Gauge<'_> {
     }
 }
 
-/// Lays out `text` at `size`, or smaller until its box fits in a circle of
-/// `room` points radius.
-fn fit_label(ui: &mut Ui, text: &str, size: f32, room: f32) -> std::rc::Rc<crate::text::TextLayout> {
-    let style = |s: f32| TextStyle::new(s).weight(Weight::Semibold);
-    let l = ui.layout_text(text, &style(size));
+fn label_style(size: f32) -> TextStyle {
+    TextStyle::new(size).weight(Weight::Semibold)
+}
+
+/// The size, `size` or smaller, at which the box of `text` fits in a circle
+/// of `room` points radius.
+fn fitted_size(ui: &mut Ui, text: &str, size: f32, room: f32) -> f32 {
+    let l = ui.layout_text(text, &label_style(size));
     // Glyphs fill about three quarters of the line height.
     let half = vec2(l.size.x, l.size.y * 0.74) * 0.5;
     let k = room / half.length().max(0.01);
     if k >= 1.0 {
-        return l;
+        return size;
     }
     // Text scales with its size. Round down to half points so the layout
     // is not redone for every tiny change.
-    let fitted = ((size * k * 2.0).floor() * 0.5).max(MIN_GAUGE_LABEL);
-    ui.layout_text(text, &style(fitted))
+    ((size * k * 2.0).floor() * 0.5).max(MIN_GAUGE_LABEL)
+}
+
+/// Lays out `text` at `size`, or smaller until its box fits in a circle of
+/// `room` points radius.
+fn fit_label(ui: &mut Ui, text: &str, size: f32, room: f32) -> std::rc::Rc<crate::text::TextLayout> {
+    let fitted = fitted_size(ui, text, size, room);
+    ui.layout_text(text, &label_style(fitted))
 }
 
 /// An activity indicator for work of unknown length.
@@ -199,10 +231,17 @@ impl Spinner {
 impl Widget for Spinner {
     fn ui(self, ui: &mut Ui) -> Response {
         let r = ui.allocate_response(Vec2::splat(self.size), Sense::Hover);
-        let t = ui.ctx.time as f32;
+        let t = ui.ctx.time;
         let c = ui.surface.text_color();
         let n = 8;
-        let head = (t * 1.1).fract() * n as f32;
+        // It turns in steps, three to a spoke, 26 a second, as the iOS
+        // indicator steps: drawn on every refresh it kept the window, and
+        // the glass beside it, drawing 120 frames a second for as long as it
+        // was on screen.
+        const SUBSTEPS: f64 = 3.0;
+        let step = 1.0 / (1.1 * n as f64 * SUBSTEPS);
+        let k = (t / step).floor();
+        let head = ((k / SUBSTEPS) % n as f64) as f32;
         let mut p = ui.painter();
         for i in 0..n {
             let a = i as f32 / n as f32 * TAU - TAU / 4.0;
@@ -216,7 +255,7 @@ impl Widget for Spinner {
                 c.alpha(0.12 + 0.62 * (1.0 - age).powf(1.8)),
             );
         }
-        ui.ctx.request_repaint();
+        ui.ctx.request_repaint_after(std::time::Duration::from_secs_f64(((k + 1.0) * step - t).max(0.001)));
         r
     }
 }

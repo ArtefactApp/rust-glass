@@ -165,10 +165,18 @@ impl Response {
     }
 }
 
+/// The least width and height a finger can hit, in points. A control smaller
+/// than this on a touch screen reacts a little beyond its edges.
+pub const MIN_TOUCH_TARGET: f32 = 44.0;
+
 #[derive(Clone, Copy)]
 struct Hit {
     id: Id,
+    /// What reacts to the pointer: the widget's visible rectangle, on a
+    /// touch screen grown to [`MIN_TOUCH_TARGET`] around its center.
     rect: Rect,
+    /// The visible rectangle itself.
+    real: Rect,
     layer: usize,
     sense: Sense,
     /// Axes a scroll area takes wheel input for: bit 0 x, bit 1 y.
@@ -562,14 +570,28 @@ impl Context {
             type Best = Option<((Order, u64, usize), Hit)>;
             let mut best: Best = None;
             let mut best_scroll: [Best; 2] = [None; 2];
+            // A control the finger reaches only through its grown rectangle,
+            // by its squared distance: the nearest one wins.
+            let mut near: Option<(f32, (Order, u64, usize), Hit)> = None;
             for (i, h) in self.prev_hits.iter().enumerate() {
                 if !h.rect.contains(p) {
                     continue;
                 }
                 let k = key(h, i);
                 if h.scroll == 0 {
-                    if best.as_ref().is_none_or(|b| k > b.0) {
-                        best = Some((k, *h));
+                    if h.real.contains(p) {
+                        if best.as_ref().is_none_or(|b| k > b.0) {
+                            best = Some((k, *h));
+                        }
+                    } else {
+                        let d = vec2(
+                            (h.real.min.x - p.x).max(p.x - h.real.max.x).max(0.0),
+                            (h.real.min.y - p.y).max(p.y - h.real.max.y).max(0.0),
+                        );
+                        let d = d.dot(d);
+                        if near.as_ref().is_none_or(|n| d < n.0 || (d == n.0 && k > n.1)) {
+                            near = Some((d, k, *h));
+                        }
                     }
                     continue;
                 }
@@ -578,6 +600,13 @@ impl Context {
                         *slot = Some((k, *h));
                     }
                 }
+            }
+            // A control only nearly hit takes the press unless something
+            // above it is really under the finger.
+            if let Some((_, k, h)) = near
+                && best.as_ref().is_none_or(|b| k > b.0)
+            {
+                best = Some((k, h));
             }
             // A scroll area below an opaque layer does not scroll.
             let top = best.map(|(k, _)| (k.0, k.1));
@@ -622,6 +651,12 @@ impl Context {
         // movement while scrolling.
         let mut target = self.tilt.x + self.scroll_energy * 0.22;
         self.scroll_energy *= (-self.dt * 9.0).exp();
+        // Left to decay forever, the energy changed the light on every frame
+        // drawn for a thousand frames after a scroll, and every change of the
+        // light draws the whole window again.
+        if self.scroll_energy.abs() < 1e-3 {
+            self.scroll_energy = 0.0;
+        }
         if self.theme.reduce_motion {
             target = 0.0;
         }
@@ -674,13 +709,21 @@ impl Context {
         }));
         self.paint.flatten(&order);
         self.drawn = order;
-        let a = self.light.value;
+        // To 1/1024 of a radian: the light changes only when it shows.
+        let a = (self.light.value * 1024.0).round() / 1024.0;
         let d = &mut self.paint.data;
         d.clear = self.clear_color.to_array();
         d.light = [a.sin(), -a.cos()];
         d.time = self.time as f32;
         d.ppp = self.pixels_per_point;
         d.quality = self.quality;
+        // A cached layer's glass is lit and sized like the rest of the frame.
+        // Without these it was drawn unlit while its screen slid, and its top
+        // shade and bottom glow came on only once the screen came to rest.
+        for g in &mut d.groups {
+            let gd = &mut g.data;
+            (gd.clear, gd.light, gd.time, gd.ppp, gd.quality) = (d.clear, d.light, d.time, d.ppp, d.quality);
+        }
         if self.input.pending() || self.text.needs_rebuild() {
             self.repaint = true;
         }
@@ -1017,7 +1060,35 @@ impl Context {
     /// Registers `rect` on `layer` for input and returns what happened to it.
     /// Parts outside `clip` do not react. Only the topmost widget under the
     /// pointer is hovered.
+    ///
+    /// On a touch screen a widget that is clicked or pressed and is smaller
+    /// than [`MIN_TOUCH_TARGET`] reacts to a finger a little beyond its
+    /// edges, as far as that size around its center, and never beyond `clip`.
+    /// Where such areas overlap, the widget nearest to the finger wins, and a
+    /// widget the finger is really on, above it or later in the same layer,
+    /// still comes first. [`Response::rect`] stays the rectangle given.
     pub fn interact(&mut self, id: Id, rect: Rect, clip: Rect, layer: usize, sense: Sense) -> Response {
+        let grow = matches!(sense, Sense::Click | Sense::Press);
+        self.interact_with(id, rect, clip, layer, sense, grow)
+    }
+
+    /// Like [`Self::interact`], and a dragged widget grows to
+    /// [`MIN_TOUCH_TARGET`] on a touch screen too, such as a switch that is
+    /// tapped and slid. Not for thin handles, such as a scroll bar, which
+    /// would take the presses of what is beside them.
+    pub fn interact_touch(&mut self, id: Id, rect: Rect, clip: Rect, layer: usize, sense: Sense) -> Response {
+        self.interact_with(id, rect, clip, layer, sense, sense != Sense::Hover)
+    }
+
+    fn interact_with(
+        &mut self,
+        id: Id,
+        rect: Rect,
+        clip: Rect,
+        layer: usize,
+        sense: Sense,
+        grow: bool,
+    ) -> Response {
         // On a touch screen what reacts to a press waits for the release: the
         // finger may still turn out to scroll.
         let sense = if self.input.touch && sense == Sense::Press { Sense::Click } else { sense };
@@ -1029,8 +1100,25 @@ impl Context {
         }
         let visible = rect.intersect(clip);
         if visible.is_positive() {
-            let visible = visible.translate(self.layer_offset(layer));
-            self.hits.push(Hit { id, rect: visible, layer, sense, scroll: 0, sideways: false });
+            let offset = self.layer_offset(layer);
+            let size = rect.size();
+            let reach = if grow
+                && self.input.touch
+                && (size.x < MIN_TOUCH_TARGET || size.y < MIN_TOUCH_TARGET)
+            {
+                Rect::from_center_size(rect.center(), size.max(Vec2::splat(MIN_TOUCH_TARGET))).intersect(clip)
+            } else {
+                visible
+            };
+            self.hits.push(Hit {
+                id,
+                rect: reach.translate(offset),
+                real: visible.translate(offset),
+                layer,
+                sense,
+                scroll: 0,
+                sideways: false,
+            });
         }
         let hovered = self.hovered == Some(id) && (self.active.is_none() || self.active == Some(id));
         let held = self.active == Some(id) && (self.input.down || self.input.released);
@@ -1074,6 +1162,20 @@ impl Context {
     /// them; tests and renders of a phone layout set them by hand.
     pub fn set_insets(&mut self, insets: [f32; 5]) {
         self.insets = insets;
+    }
+
+    /// The part of the safe area the soft keyboard leaves free. Place what
+    /// must stay in view while typing here, such as menus, dialogs and
+    /// sheets. The same as [`Self::safe_area`] while the keyboard is hidden.
+    pub fn usable_area(&self) -> Rect {
+        let a = self.safe_area;
+        let bottom = a.max.y.min(self.screen.max.y - self.keyboard_height).max(a.min.y);
+        Rect { min: a.min, max: vec2(a.max.x, bottom) }
+    }
+
+    /// Returns `true` while a finger scrolls something.
+    pub(crate) fn finger_scrolling(&self) -> bool {
+        self.pan.as_ref().is_some_and(|p| p.axis.is_some())
     }
 
     /// Lets `id` take keyboard focus with Tab. Call it every frame the widget is
@@ -1136,12 +1238,24 @@ impl Context {
         }
         let scroll = x as u8 | (y as u8) << 1;
         let shown = rect.translate(self.layer_offset(layer));
-        self.hits.push(Hit { id, rect: shown, layer, sense: Sense::Hover, scroll, sideways: false });
+        self.hits.push(Hit { id, rect: shown, real: shown, layer, sense: Sense::Hover, scroll, sideways: false });
         let s = self.input.scroll;
         vec2(
             if x && self.scroll_target[0] == Some(id) { s.x } else { 0.0 },
             if y && self.scroll_target[1] == Some(id) { s.y } else { 0.0 },
         )
+    }
+
+    /// The visible part of the sideways scroll area that has been laid out
+    /// around height `y` on `layer` this frame, innermost first. Content
+    /// that must not grow past the edge of such a row reads it here: the
+    /// clip of the content also covers the room around the area, which is
+    /// faded or empty.
+    pub fn scroll_view_x(&self, layer: usize, y: f32) -> Option<Rect> {
+        let shown = self.hits.iter().rev().find(|h| {
+            h.layer == layer && h.scroll & 1 != 0 && h.rect.min.y <= y && y < h.rect.max.y
+        })?;
+        Some(shown.rect.translate(-self.layer_offset(layer)))
     }
 
     /// Follows a finger that may scroll: once it moves past the slop over a

@@ -606,6 +606,13 @@ impl<A: App> Host<A> {
         }
         self.was_animating = self.ctx.wants_repaint();
         self.redraw |= self.was_animating;
+        // Motion has ended on a frame drawn straight to the surface: one more,
+        // through the scene, while the GPU is still warm, so the next tap
+        // starts from a current scene and redraws only what it changes.
+        if !self.was_animating && live.renderer.scene_stale() {
+            live.renderer.refresh_scene();
+            self.redraw = true;
+        }
         self.wake_at =
             self.ctx.repaint_deadline().map(|at| self.start + Duration::from_secs_f64(at.max(0.0)));
         self.sync_window_theme();
