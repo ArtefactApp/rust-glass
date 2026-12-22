@@ -137,9 +137,26 @@ impl<'a> SettingsRow<'a> {
     /// Shows the row. `trailing` draws the controls at its end.
     pub fn show(self, ui: &mut Ui, trailing: impl FnOnce(&mut Ui)) {
         let w = ui.available_width();
-        let r = ui.allocate(vec2(w, 40.0));
+        let id = ui.next_id();
+        // Right aligned by remembering last frame's width, and whether the
+        // controls took all the room they were given, as a slider does.
+        #[derive(Clone, Copy, Default)]
+        struct W(f32, bool);
+        let prev: Option<W> = ui.ctx.try_get(id);
+        if prev.is_none() {
+            ui.ctx.request_relayout();
+        }
+        let (tw, fills) = prev.map_or((0.0, false), |w| (w.0, w.1));
+        let lead = if self.icon.is_some() { 40.0 } else { 0.0 };
+        // The controls keep to the trailing edge; a title too long to leave
+        // them room wraps onto more lines, as on iOS, and the row grows.
+        let room = (w - lead - tw - 16.0).max(40.0);
         let st = TextStyle::new(ui.ctx.theme.body_size);
-        let l = ui.layout_text(self.title, &st);
+        let mut l = ui.layout_text(self.title, &st);
+        if tw > 0.0 && !fills && l.size.x > room {
+            l = ui.layout_text(self.title, &st.wrap(room));
+        }
+        let r = ui.allocate(vec2(w, 40.0f32.max(l.size.y + 12.0)));
         let c = ui.surface.text_color();
         let mut x = r.min.x;
         let mut p = ui.painter();
@@ -147,26 +164,17 @@ impl<'a> SettingsRow<'a> {
             let b = Rect::from_center_size(vec2(x + 14.0, r.center().y), Vec2::splat(28.0));
             p.gradient(b, 8.0, bg.lerp(Color::WHITE, 0.14), bg, vec2(0.0, 1.0));
             p.icon(b.center(), 17.0, i, Color::WHITE);
-            x += 40.0;
+            x += lead;
         }
         p.text(vec2(x, r.center().y - l.size.y * 0.5), &l, c);
         let left = x + l.size.x + 16.0;
-        let id = ui.next_id();
         if let Some(n) = ui.access(id.with("title"), Role::Label, r) {
             n.label(self.title);
         }
-        // Right aligned by remembering last frame's width.
-        #[derive(Clone, Copy, Default)]
-        struct W(f32);
-        let prev: Option<W> = ui.ctx.try_get(id);
-        if prev.is_none() {
-            ui.ctx.request_relayout();
-        }
-        let tw = prev.map_or(0.0, |w| w.0);
         let tr = Rect { min: vec2((r.max.x - tw).max(left), r.min.y), max: r.max };
         let from = ui.ctx.access_nodes().len();
         let (_, used) = ui.row_sized(id, tr, trailing);
         ui.ctx.access_label_since(from, self.title);
-        ui.ctx.set(id, W(used.x));
+        ui.ctx.set(id, W(used.x, used.x >= tr.width() - 1.0));
     }
 }
