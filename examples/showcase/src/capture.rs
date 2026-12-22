@@ -650,6 +650,8 @@ pub fn audit(dir: &str) -> Result<(), String> {
             rig.save(&format!("{dir}/{name}_{k:02}.png"))?;
             last = px;
             rig.scroll(over, step);
+            // A finger leaves no hover behind.
+            rig.step(&[Event::PointerLeft]);
         }
         Ok(())
     };
@@ -660,6 +662,31 @@ pub fn audit(dir: &str) -> Result<(), String> {
         rig.settle(1.5);
         let name = format!("page_{i:02}_{}", page.title().to_lowercase().replace([' ', '&'], "_").replace("__", "_"));
         shoot(&mut rig, &name)?;
+        rig.app.nav.open = None;
+        rig.settle(1.0);
+    }
+    // Menus, pickers, alerts, sheets and toasts, a second after they open.
+    let opens = [
+        (Page::Menus, "options menu", "open_options_menu"),
+        (Page::Motion, "curve picker", "open_curve_picker"),
+        (Page::Buttons, "split button", "open_split_button"),
+        (Page::Buttons, "search button", "open_search_bar"),
+        (Page::Feedback, "alert button", "open_alert"),
+        (Page::Feedback, "toast button", "open_toast"),
+        (Page::Windows, "sheet button", "open_sheet"),
+    ];
+    for (page, mark, name) in opens {
+        rig.app.wallpaper = wallpaper_for(page);
+        rig.app.nav.open = Some(page);
+        rig.settle(1.5);
+        rig.scroll(over, -20000.0);
+        rig.reveal(mark);
+        rig.click(rig.mark(mark));
+        rig.step(&[Event::PointerLeft]);
+        rig.wait(60);
+        rig.save(&format!("{dir}/{name}.png"))?;
+        rig.step(&[Event::Key(Key::Escape)]);
+        rig.settle(1.0);
         rig.app.nav.open = None;
         rig.settle(1.0);
     }

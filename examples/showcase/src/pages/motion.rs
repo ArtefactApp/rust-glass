@@ -36,7 +36,7 @@ fn rows(ui: &mut Ui, picked: &mut &'static str) {
     }
 }
 
-pub fn show(state: &mut State, ui: &mut Ui) {
+pub fn show(state: &mut State, marks: &mut super::Marks, ui: &mut Ui) {
     section(ui, "Motion style", |ui| {
         hint(ui, "How bouncy, quick and lively everything moves. Bouncy is the default.");
         let names: Vec<&str> = MotionStyle::PRESETS.iter().map(|p| p.0).collect();
@@ -75,6 +75,8 @@ pub fn show(state: &mut State, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.vertical(70.0, |ui| ui.caption("Curve"));
             let names: Vec<&str> = Curve::SCREEN_CURVES.iter().map(|c| c.0).collect();
+            let at = Rect::from_min_size(ui.next_pos(), vec2(slider_w, ui.ctx.theme.control_height));
+            marks.set("curve picker", at);
             if ComboBox::new(&mut state.curve, &names).width(slider_w).show(ui) {
                 ui.ctx.theme.motion_curve = Curve::SCREEN_CURVES[state.curve].1;
             }

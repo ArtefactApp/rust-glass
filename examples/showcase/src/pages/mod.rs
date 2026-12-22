@@ -199,7 +199,7 @@ fn scrolling_page(state: &mut State, ctx: &mut Context, area: Rect, page: Page) 
                 Page::Windows => windows::show(&mut state.windows, marks, ui),
                 Page::Lists => lists::show(&mut state.lists, marks, ui),
                 Page::Settings => settings::show(&mut state.settings, ui),
-                Page::Motion => motion::show(&mut state.motion, ui),
+                Page::Motion => motion::show(&mut state.motion, marks, ui),
                 Page::Player | Page::Lab | Page::Waves => {}
             }
         });
