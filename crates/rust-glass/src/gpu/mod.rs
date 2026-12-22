@@ -18,10 +18,14 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use bytemuck::{Pod, Zeroable};
 
-use crate::paint::{Cmd, DrawData, GShapeInst, GlassInst, ImageId, MaskInst, ShapeInst};
+use crate::paint::{Cmd, DrawData, GShapeInst, GlassInst, ImageId, LAYER, LAYER_IMAGE, MaskInst, ShapeInst};
 use crate::text::{ATLAS_SIZE, SPRITE_ATLAS_SIZE, TextEngine};
 
 const SCENE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgb10a2Unorm;
+/// Format of the texture of a cached layer: premultiplied, with alpha.
+const LAYER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+/// Owner of a backdrop that no canvas has drawn into yet.
+const NO_OWNER: u32 = u32::MAX;
 const MIPS: u32 = 6;
 const PAD: u32 = 32;
 const MAX_PROBES: u64 = 512;
@@ -467,7 +471,8 @@ impl Damage {
 
     /// Returns what to draw again, or `None` when nothing changed. The first
     /// frame, and any after [`Self::valid`] was cleared, is drawn in full.
-    fn find(&mut self, data: &DrawData, plan: &Plan, screen: Px) -> Option<Found> {
+    /// The glass of passes marked in `stale` reads its backdrop again.
+    fn find(&mut self, data: &DrawData, plan: &Plan, screen: Px, stale: &[bool]) -> Option<Found> {
         let (w, h) = ((screen.x1 / DAMAGE_TILE).ceil() as usize, (screen.y1 / DAMAGE_TILE).ceil() as usize);
         if (w, h) != (self.w, self.h) {
             (self.w, self.h) = (w, h);
@@ -476,6 +481,9 @@ impl Damage {
         let mut gh = hash_bytes(0, bytemuck::cast_slice(&data.clear));
         gh = hash_bytes(gh, bytemuck::cast_slice(&data.light));
         gh = hash_bytes(gh, bytemuck::bytes_of(&data.ppp));
+        for (s, image) in &data.under {
+            gh = hash_bytes(gh ^ image.0 as u64, bytemuck::bytes_of(s));
+        }
         if gh != self.globals {
             self.globals = gh;
             self.valid = false;
@@ -508,6 +516,7 @@ impl Damage {
                 let key = (look, self.read(&u.reads), level as u32);
                 let i = self.inputs.len();
                 let again = !self.valid
+                    || stale.get(level).copied().unwrap_or(false)
                     || self.prev_inputs.get(i) != Some(&key)
                     || moved.iter().any(|m| m.intersects(&u.reads));
                 dirty.push(again);
@@ -750,6 +759,39 @@ struct Level {
     mip_groups: Vec<wgpu::BindGroup>,
     glass_group: wgpu::BindGroup,
     stats_group: wgpu::BindGroup,
+    /// The canvas whose glass captured into it last: 0 the window, `i + 1`
+    /// cached layer `i`. Another canvas's glass must capture again.
+    owner: u32,
+}
+
+/// The texture a cached layer is drawn into, and what it keeps from frame
+/// to frame.
+struct LayerCanvas {
+    /// The cached layer it holds.
+    id: u64,
+    // The views keep it alive.
+    #[allow(dead_code)]
+    tex: wgpu::Texture,
+    view: wgpu::TextureView,
+    /// The texture as an image of the shape pipeline, for compositing.
+    image_group: wgpu::BindGroup,
+    /// The texture as the source of a copy, for captures.
+    copy_group: wgpu::BindGroup,
+    damage: Damage,
+    /// Counts the frames that changed what it holds.
+    generation: u32,
+    /// The last frame it was drawn in.
+    used: u64,
+}
+
+/// One frame across its canvases.
+struct FrameRun {
+    stats: FrameStats,
+    /// The frame is timed, and its first pass is still to come.
+    timed: bool,
+    first: bool,
+    /// A canvas redrew a large part of the window.
+    large: bool,
 }
 
 struct Growable {
@@ -797,6 +839,21 @@ pub struct Renderer {
     /// Copies the scene into a backdrop, pixel for pixel.
     copy_pipe: wgpu::RenderPipeline,
     present_pipe: wgpu::RenderPipeline,
+    /// The pipelines that draw into the texture of a cached layer.
+    shape_pipe_l: wgpu::RenderPipeline,
+    glass_pipe_l: wgpu::RenderPipeline,
+    wave_pipe_l: wgpu::RenderPipeline,
+    /// Clears part of a cached layer: a shape that replaces what is there.
+    clear_pipe_l: wgpu::RenderPipeline,
+    /// Draws a cached layer over its wallpaper into a backdrop.
+    over_pipe: wgpu::RenderPipeline,
+    /// The cached layers, kept while not used for the next ones.
+    layer_canvases: Vec<LayerCanvas>,
+    /// The canvas of each cached layer of the frame.
+    group_slots: Vec<usize>,
+    /// Passes whose backdrop another canvas captured into last.
+    stale: Vec<bool>,
+    frame: u64,
     stats_pipe: wgpu::ComputePipeline,
     shape_layout: wgpu::BindGroupLayout,
     glass_layout: wgpu::BindGroupLayout,
@@ -971,8 +1028,9 @@ impl Renderer {
                     targets: &[Some(wgpu::ColorTargetState {
                         format,
                         blend,
-                        // The scene keeps no alpha; the half target needs it.
-                        write_mask: if format == HALF_FORMAT {
+                        // The scene keeps no alpha; the half target and
+                        // cached layers need it.
+                        write_mask: if format == HALF_FORMAT || format == LAYER_FORMAT {
                             wgpu::ColorWrites::ALL
                         } else {
                             wgpu::ColorWrites::COLOR
@@ -1034,6 +1092,49 @@ impl Renderer {
             pipe("copy", &blur_pl, &blur_mod, ("vs", "copy"), TriangleList, SCENE_FORMAT, None, &[]);
         let present_pipe =
             pipe("present", &blur_pl, &blur_mod, ("vs", "present"), TriangleList, output, None, &[]);
+        let shape_pl = pipe_layout(&[Some(&shape_layout), Some(&atlas_layout), Some(&image_layout)]);
+        let shape_pipe_l = pipe(
+            "shape layer",
+            &shape_pl,
+            &shape_mod,
+            ("vs", "fs"),
+            TriangleStrip,
+            LAYER_FORMAT,
+            Some(premultiplied),
+            &[],
+        );
+        let clear_pipe_l =
+            pipe("clear layer", &shape_pl, &shape_mod, ("vs", "fs"), TriangleStrip, LAYER_FORMAT, None, &[]);
+        let glass_pipe_l = pipe(
+            "glass layer",
+            &glass_pl,
+            &glass_mod,
+            ("vs", "fs"),
+            TriangleStrip,
+            LAYER_FORMAT,
+            Some(premultiplied),
+            &[],
+        );
+        let wave_pipe_l = pipe(
+            "wave layer",
+            &pipe_layout(&[Some(&glass_layout), Some(&backdrop_layout), Some(&wave_layout)]),
+            &glass_mod,
+            ("vs", "fs_wave"),
+            TriangleStrip,
+            LAYER_FORMAT,
+            Some(premultiplied),
+            &[],
+        );
+        let over_pipe = pipe(
+            "over",
+            &blur_pl,
+            &blur_mod,
+            ("vs", "copy"),
+            TriangleList,
+            SCENE_FORMAT,
+            Some(premultiplied),
+            &[],
+        );
         let stats_pipe = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("stats"),
             layout: Some(&pipe_layout(&[Some(&stats_layout)])),
@@ -1131,6 +1232,15 @@ impl Renderer {
             blur_pipe,
             copy_pipe,
             present_pipe,
+            shape_pipe_l,
+            glass_pipe_l,
+            wave_pipe_l,
+            clear_pipe_l,
+            over_pipe,
+            layer_canvases: Vec::new(),
+            group_slots: Vec::new(),
+            stale: Vec::new(),
+            frame: 0,
             stats_pipe,
             shape_layout,
             glass_layout,
@@ -1255,7 +1365,7 @@ impl Renderer {
             let entry = self.create_image_entry(w, h, rgba, mip_count > 1);
             self.images.insert(id.0, entry);
         }
-        self.damage.valid = false;
+        self.invalidate();
     }
 
     fn add_image_with_mipmaps(&mut self, w: u32, h: u32, rgba: &[u8], mipmaps: bool) -> ImageId {
@@ -1342,7 +1452,7 @@ impl Renderer {
     /// Uploads new glyphs, and follows the atlas when it grew or was emptied.
     pub fn upload_atlas(&mut self, text: &mut TextEngine) {
         if std::mem::take(&mut text.atlas_reset) {
-            self.damage.valid = false;
+            self.invalidate();
         }
         if text.atlas_size != self.atlas_size {
             self.grow_atlas(text.atlas_size);
@@ -1427,8 +1537,10 @@ impl Renderer {
                 resource: wgpu::BindingResource::TextureView(&half_view),
             }],
         });
-        // New textures hold nothing yet.
-        self.damage.valid = false;
+        // New textures hold nothing yet, and cached layers are made again at
+        // the new size.
+        self.layer_canvases.clear();
+        self.invalidate();
         self.targets = Some(Targets {
             size: (w, h),
             tex,
@@ -1513,14 +1625,14 @@ impl Renderer {
                 },
             ],
         });
-        let level = Level { backdrop, mip_views, mip_groups, glass_group, stats_group };
+        let level = Level { backdrop, mip_views, mip_groups, glass_group, stats_group, owner: NO_OWNER };
         let t = self.targets.as_mut().expect("targets exist");
         while t.levels.len() <= pass {
             t.levels.push(None);
         }
+        // The new backdrop holds nothing: it has no owner, so its glass
+        // captures.
         t.levels[pass] = Some(level);
-        // The new backdrop holds nothing: its glass must capture.
-        self.damage.valid = false;
     }
 
     /// Split the command list into passes, see the module docs.
@@ -1651,6 +1763,9 @@ impl Renderer {
                 self.frame_stats.gpu_ms_last = Some(ms);
                 // A frame that redrew a small part says little about the rest.
                 if self.quality == Quality::Auto && t.large && self.auto.feed(ms) {
+                    for c in &mut self.layer_canvases {
+                        c.damage.valid = false;
+                    }
                     self.damage.valid = false;
                     log::debug!("quality step {} after a frame of {ms:.1} ms", self.auto.step);
                 }
@@ -1674,7 +1789,7 @@ impl Renderer {
     pub fn set_half_resolution(&mut self, on: bool) {
         if self.half != on {
             self.half = on;
-            self.damage.valid = false;
+            self.invalidate();
         }
     }
 
@@ -1682,7 +1797,7 @@ impl Renderer {
     pub fn set_quality(&mut self, quality: Quality) {
         if self.quality != quality {
             if self.quality.step() != quality.step() || quality == Quality::Auto {
-                self.damage.valid = false;
+                self.invalidate();
             }
             self.quality = quality;
             self.auto = AutoQuality::default();
@@ -1698,68 +1813,217 @@ impl Renderer {
         self.readbacks.iter().any(|r| r.state.load(Ordering::Acquire) != 0)
     }
 
-    pub fn render(&mut self, data: &DrawData, target: &wgpu::TextureView, w: u32, h: u32) {
+    pub fn render(&mut self, data: &mut DrawData, target: &wgpu::TextureView, w: u32, h: u32) {
         // On Vulkan (seen on an AMD RX 6800M; DX12 is fine) the first frame
         // drawn into newly made targets loses its scene draws when no glass
         // reads the scene before it: the clear shows, the shapes do not. Every
         // later frame is fine, so a new target is drawn twice. This costs one
         // frame's work at start and on resize. The cause is not found yet.
         if self.targets.as_ref().is_none_or(|t| t.size != (w, h)) {
-            self.render_once(data, target, w, h);
-            self.damage.valid = false;
+            self.render_frame(data, target, w, h);
+            self.invalidate();
         }
-        self.render_once(data, target, w, h);
+        self.render_frame(data, target, w, h);
     }
 
-    fn render_once(&mut self, data: &DrawData, target: &wgpu::TextureView, w: u32, h: u32) {
+    /// Makes every canvas draw its next frame in full.
+    fn invalidate(&mut self) {
+        self.damage.valid = false;
+        for c in &mut self.layer_canvases {
+            c.damage.valid = false;
+        }
+    }
+
+    /// The canvas that holds cached layer `id`: its own from the last time,
+    /// else one no layer used in the last frame, else a new one.
+    fn canvas_for(&mut self, id: u64) -> usize {
+        let frame = self.frame;
+        if let Some(i) = self.layer_canvases.iter().position(|c| c.id == id) {
+            self.layer_canvases[i].used = frame;
+            return i;
+        }
+        let i = match self.layer_canvases.iter().position(|c| c.used + 1 < frame) {
+            Some(i) => i,
+            None => {
+                let tex = self.targets.as_ref().expect("targets exist").tex;
+                let t = self.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("cached layer"),
+                    size: wgpu::Extent3d { width: tex.0, height: tex.1, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: LAYER_FORMAT,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                });
+                let view = t.create_view(&Default::default());
+                let image_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("cached layer"),
+                    layout: &self.image_layout,
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&view),
+                    }],
+                });
+                let copy_group = self.blur_group(&view);
+                self.layer_canvases.push(LayerCanvas {
+                    id,
+                    tex: t,
+                    view,
+                    image_group,
+                    copy_group,
+                    damage: Damage::default(),
+                    generation: 0,
+                    used: frame,
+                });
+                self.layer_canvases.len() - 1
+            }
+        };
+        let c = &mut self.layer_canvases[i];
+        c.id = id;
+        c.used = frame;
+        c.damage.valid = false;
+        i
+    }
+
+    fn render_frame(&mut self, data: &mut DrawData, target: &wgpu::TextureView, w: u32, h: u32) {
         self.set_quality(data.quality);
         self.ensure_targets(w, h);
+        self.frame += 1;
+        let tex = self.targets.as_ref().unwrap().tex;
+        let timed = self.timing.as_ref().is_some_and(|t| t.state.load(Ordering::Acquire) == 0);
+        let mut run = FrameRun {
+            stats: FrameStats {
+                gpu_ms: self.frame_stats.gpu_ms,
+                gpu_ms_last: self.frame_stats.gpu_ms_last,
+                quality: Quality::from_step(self.quality_step()),
+                glasses: data.glasses.len() as u32,
+                ..Default::default()
+            },
+            timed,
+            first: true,
+            large: false,
+        };
+        // The cached layers first, each into its texture where it changed.
+        let mut slots = std::mem::take(&mut self.group_slots);
+        slots.clear();
+        for g in &data.groups {
+            slots.push(self.canvas_for(g.id));
+        }
+        for (g, &slot) in data.groups.iter().zip(&slots) {
+            run.stats.glasses += g.data.glasses.len() as u32;
+            if self.render_canvas(Some(slot), &g.data, &slots, &mut run, None) {
+                let c = &mut self.layer_canvases[slot];
+                c.generation = c.generation.wrapping_add(1);
+            }
+        }
+        // Each is composited by one shape the size of its texture. The shape
+        // changes with what the layer holds, so the window sees it change.
+        for s in data.shapes.iter_mut().filter(|s| s.kind == LAYER) {
+            let Some(&slot) = slots.get(s.stroke as usize) else { continue };
+            let (x, y) = (s.rect[0], s.rect[1]);
+            s.rect = [x, y, x + tex.0 as f32, y + tex.1 as f32];
+            s.uv = [0.0, 0.0, 1.0, 1.0];
+            s.pad = (self.layer_canvases[slot].generation % 1_000_000) as f32;
+        }
+        self.render_canvas(None, data, &slots, &mut run, Some(target));
+        self.group_slots = slots;
+        self.frame_stats = run.stats;
+    }
+
+    /// Draws `data` into a canvas: the window's scene, presented to `target`,
+    /// or with `canvas` the texture of that cached layer. Only what changed
+    /// is drawn. Returns `true` when it drew anything.
+    fn render_canvas(
+        &mut self,
+        canvas: Option<usize>,
+        data: &DrawData,
+        slots: &[usize],
+        run: &mut FrameRun,
+        target: Option<&wgpu::TextureView>,
+    ) -> bool {
+        let layer = canvas.is_some();
+        let owner = canvas.map_or(0, |c| c as u32 + 1);
         let (dev, q) = (self.device.clone(), self.queue.clone());
+        let (w, h) = self.targets.as_ref().unwrap().size;
         let tex = self.targets.as_ref().unwrap().tex;
         let screen = Px { x0: 0.0, y0: 0.0, x1: tex.0 as f32, y1: tex.1 as f32 };
         let mut grid = std::mem::take(&mut self.grid);
         let mut plan = std::mem::take(&mut self.plan);
         Self::plan_into(data, screen, &mut grid, &mut plan);
         self.grid = grid;
-        // Backdrops for the passes with glass. A new one makes the frame full.
+        // Backdrops for the passes with glass. A new one has no owner, so
+        // its glass captures.
         for (pi, pass) in plan.passes.iter().enumerate() {
             if !pass.glass.is_empty() {
                 self.ensure_level(pi);
             }
         }
+        let mut damage = match canvas {
+            Some(c) => std::mem::take(&mut self.layer_canvases[c].damage),
+            None => std::mem::take(&mut self.damage),
+        };
         if self.full_redraw {
-            self.damage.valid = false;
+            damage.valid = false;
         }
-        let area = match self.damage.find(data, &plan, screen) {
+        // The canvases share the backdrops: glass reads again what another
+        // canvas captured over since.
+        let mut stale = std::mem::take(&mut self.stale);
+        stale.clear();
+        {
+            let t = self.targets.as_ref().unwrap();
+            stale.extend(
+                (0..plan.passes.len())
+                    .map(|pi| t.levels.get(pi).and_then(Option::as_ref).is_some_and(|l| l.owner != owner)),
+            );
+        }
+        let area = match damage.find(data, &plan, screen, &stale) {
             Some(f) => f.area,
             None => Px { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 },
         };
-        let dirty = std::mem::take(&mut self.damage.dirty);
-        let mut sc = std::mem::take(&mut self.scratch);
+        self.stale = stale;
+        let dirty = std::mem::take(&mut damage.dirty);
         let nothing = area.empty();
+        // A cached layer where nothing changed keeps its texture as it is.
+        if nothing && layer {
+            damage.dirty = dirty;
+            if let Some(c) = canvas {
+                self.layer_canvases[c].damage = damage;
+            }
+            self.plan = plan;
+            return false;
+        }
+        let mut sc = std::mem::take(&mut self.scratch);
         let whole =
             !nothing && area.x0 <= 0.0 && area.y0 <= 0.0 && area.x1 >= screen.x1 && area.y1 >= screen.y1;
+        let rect_shape = |r: Px, c: [f32; 4]| ShapeInst {
+            rect: [r.x0, r.y0, r.x1, r.y1],
+            uv: [0.0; 4],
+            color: c,
+            color2: c,
+            radius: [0.0; 2],
+            stroke: 0.0,
+            soft: 0.0,
+            clip: [r.x0, r.y0, r.x1, r.y1],
+            kind: 0,
+            mask: 0,
+            power: 2.0,
+            pad: 0.0,
+        };
+        let opaque = [data.clear[0], data.clear[1], data.clear[2], 1.0];
         // A part of the window is cleared by a rectangle in the clear color,
-        // drawn first in the first pass.
+        // drawn first in the first pass. A cached layer is cleared to nothing.
         let clear = (!whole && !nothing).then(|| {
-            let c = data.clear;
-            let r = area.grow(4.0);
-            plan.shapes.push(ShapeInst {
-                rect: [r.x0, r.y0, r.x1, r.y1],
-                uv: [0.0; 4],
-                color: [c[0], c[1], c[2], 1.0],
-                color2: [c[0], c[1], c[2], 1.0],
-                radius: [0.0; 2],
-                stroke: 0.0,
-                soft: 0.0,
-                clip: [r.x0, r.y0, r.x1, r.y1],
-                kind: 0,
-                mask: 0,
-                power: 2.0,
-                pad: 0.0,
-            });
+            plan.shapes.push(rect_shape(area.grow(4.0), if layer { [0.0; 4] } else { opaque }));
             plan.shapes.len() as u32 - 1
         });
+        // What the glass of a cached layer sees under it: the clear color
+        // and the wallpaper, drawn into its captures before the layer.
+        let under = plan.shapes.len() as u32;
+        if layer {
+            plan.shapes.push(rect_shape(screen, opaque));
+            plan.shapes.extend(data.under.iter().map(|u| u.0));
+        }
 
         // The insides drawn at half resolution, each composited by a shape.
         let mut glasses = std::mem::take(&mut self.glass_scratch);
@@ -1824,7 +2088,10 @@ impl Renderer {
                 if !again || nothing {
                     continue;
                 }
-                add_capture(caps, Capture { rect: u.reads.intersect(&area), first: u.first.min(u.lod) });
+                // A cached layer's capture is put together with its
+                // wallpaper, so its glass reads from the full size level.
+                let first = if layer { 0 } else { u.first.min(u.lod) };
+                add_capture(caps, Capture { rect: u.reads.intersect(&area), first });
                 lod = lod.max(u.lod);
                 if u.probe != u32::MAX && probe_list.len() < MAX_PROBES as usize {
                     probe_list.push(u.probe);
@@ -1897,17 +2164,12 @@ impl Renderer {
         }
 
         let mut enc = dev.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
-        let time_this = self.timing.as_ref().filter(|t| t.state.load(Ordering::Acquire) == 0);
-        let mut fs = FrameStats {
-            passes: passes.len() as u32,
-            shapes: if nothing { 0 } else { plan.shapes.len() as u32 },
-            glasses: data.glasses.len() as u32,
-            gpu_ms: self.frame_stats.gpu_ms,
-            gpu_ms_last: self.frame_stats.gpu_ms_last,
-            captured_px: 0,
-            redrawn_px: if nothing { 0 } else { area.area() as u64 },
-            quality: Quality::from_step(self.quality_step()),
-        };
+        let time_this = self.timing.as_ref().filter(|_| run.timed);
+        let fs = &mut run.stats;
+        fs.passes += passes.len() as u32;
+        fs.shapes += if nothing { 0 } else { plan.shapes.len() as u32 };
+        fs.redrawn_px += if nothing { 0 } else { area.area() as u64 };
+        run.large |= area.area() >= screen.area() * 0.25;
         // Everything is drawn inside the changed area only.
         let scissor = {
             let x0 = (area.x0.max(0.0) as u32).min(t.tex.0);
@@ -1915,6 +2177,23 @@ impl Renderer {
             let x1 = (area.x1.max(0.0).ceil() as u32).min(t.tex.0);
             let y1 = (area.y1.max(0.0).ceil() as u32).min(t.tex.1);
             (x0, y0, x1.saturating_sub(x0).max(1), y1.saturating_sub(y0).max(1))
+        };
+        let lc = canvas.map(|c| &self.layer_canvases[c]);
+        let (shape_pipe, glass_pipe, wave_pipe) = if layer {
+            (&self.shape_pipe_l, &self.glass_pipe_l, &self.wave_pipe_l)
+        } else {
+            (&self.shape_pipe, &self.glass_pipe, &self.wave_pipe)
+        };
+        let scene_view = lc.map_or(&t.scene_view, |c| &c.view);
+        // The image a shape command binds: an uploaded image, or the texture
+        // of a cached layer.
+        let image_group = |image: ImageId| -> Option<&wgpu::BindGroup> {
+            let g = if image.0 >= LAYER_IMAGE {
+                slots.get((image.0 - LAYER_IMAGE) as usize).map(|&s| &self.layer_canvases[s].image_group)
+            } else {
+                self.images.get(&image.0).map(|e| &e.1)
+            };
+            g.or_else(|| self.images.get(&0).map(|e| &e.1))
         };
 
         for (pi, p) in passes.iter().enumerate() {
@@ -1951,11 +2230,35 @@ impl Renderer {
                         })],
                         ..Default::default()
                     });
-                    rp.set_pipeline(&self.copy_pipe);
-                    rp.set_bind_group(0, &t.present_group, &[]);
-                    for &(x0, y0, x1, y1, _) in copied.iter().filter(|c| c.4 == 0) {
-                        rp.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
-                        rp.draw(0..3, 0..1);
+                    match lc {
+                        None => {
+                            rp.set_pipeline(&self.copy_pipe);
+                            rp.set_bind_group(0, &t.present_group, &[]);
+                            for &(x0, y0, x1, y1, _) in copied.iter().filter(|c| c.4 == 0) {
+                                rp.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
+                                rp.draw(0..3, 0..1);
+                            }
+                        }
+                        Some(c) => {
+                            // The wallpaper, then the layer over it.
+                            for &(x0, y0, x1, y1, _) in copied.iter().filter(|c| c.4 == 0) {
+                                rp.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
+                                rp.set_pipeline(&self.shape_pipe);
+                                rp.set_bind_group(0, &self.shape_group, &[]);
+                                rp.set_bind_group(1, &self.atlas_group, &[]);
+                                for k in 0..=data.under.len() {
+                                    let image = if k == 0 { ImageId(0) } else { data.under[k - 1].1 };
+                                    if let Some(g) = image_group(image) {
+                                        rp.set_bind_group(2, g, &[]);
+                                        let i = under + k as u32;
+                                        rp.draw(0..4, i..i + 1);
+                                    }
+                                }
+                                rp.set_pipeline(&self.over_pipe);
+                                rp.set_bind_group(0, &c.copy_group, &[]);
+                                rp.draw(0..3, 0..1);
+                            }
+                        }
                     }
                 }
                 if !copied.is_empty() {
@@ -2036,53 +2339,60 @@ impl Renderer {
                     }
                 }
             }
-            let load = if pi == 0 && whole {
-                let c = data.clear;
-                wgpu::LoadOp::Clear(wgpu::Color { r: c[0] as f64, g: c[1] as f64, b: c[2] as f64, a: 1.0 })
-            } else {
-                wgpu::LoadOp::Load
+            let load = match (pi == 0 && whole, layer) {
+                (true, false) => {
+                    let c = data.clear;
+                    wgpu::LoadOp::Clear(wgpu::Color {
+                        r: c[0] as f64,
+                        g: c[1] as f64,
+                        b: c[2] as f64,
+                        a: 1.0,
+                    })
+                }
+                (true, true) => wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                _ => wgpu::LoadOp::Load,
             };
+            // The frame's time starts with its first pass.
+            let begin = time_this.filter(|_| run.first);
+            run.first = false;
             let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("scene"),
+                label: Some(if layer { "cached layer" } else { "scene" }),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &t.scene_view,
+                    view: scene_view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
                 })],
-                timestamp_writes: match (time_this, pi) {
-                    (Some(tm), 0) => Some(wgpu::RenderPassTimestampWrites {
-                        query_set: &tm.set,
-                        beginning_of_pass_write_index: Some(0),
-                        end_of_pass_write_index: None,
-                    }),
-                    _ => None,
-                },
+                timestamp_writes: begin.map(|tm| wgpu::RenderPassTimestampWrites {
+                    query_set: &tm.set,
+                    beginning_of_pass_write_index: Some(0),
+                    end_of_pass_write_index: None,
+                }),
                 ..Default::default()
             });
             rp.set_scissor_rect(scissor.0, scissor.1, scissor.2, scissor.3);
             let mut mode = 0;
             if let (0, Some(c)) = (pi, clear)
-                && let Some((_, g)) = self.images.get(&0)
+                && let Some(g) = image_group(ImageId(0))
             {
-                mode = 1;
-                rp.set_pipeline(&self.shape_pipe);
+                // A cached layer is cleared by a shape that replaces.
+                rp.set_pipeline(if layer { &self.clear_pipe_l } else { shape_pipe });
                 rp.set_bind_group(0, &self.shape_group, &[]);
                 rp.set_bind_group(1, &self.atlas_group, &[]);
                 rp.set_bind_group(2, g, &[]);
                 rp.draw(0..4, c..c + 1);
+                mode = if layer { 0 } else { 1 };
             }
             for item in &p.items {
                 match *item {
                     Item::Shapes { start, end, image } => {
                         if mode != 1 {
                             mode = 1;
-                            rp.set_pipeline(&self.shape_pipe);
+                            rp.set_pipeline(shape_pipe);
                             rp.set_bind_group(0, &self.shape_group, &[]);
                             rp.set_bind_group(1, &self.atlas_group, &[]);
                         }
-                        let img = self.images.get(&image.0).or_else(|| self.images.get(&0));
-                        if let Some((_, g)) = img {
+                        if let Some(g) = image_group(image) {
                             rp.set_bind_group(2, g, &[]);
                             rp.draw(0..4, start..end);
                         }
@@ -2097,7 +2407,7 @@ impl Renderer {
                         if g.shape_count == 0 {
                             if mode != 3 {
                                 mode = 3;
-                                rp.set_pipeline(&self.wave_pipe);
+                                rp.set_pipeline(wave_pipe);
                                 rp.set_bind_group(0, &self.glass_group, &[]);
                                 rp.set_bind_group(1, &lv.glass_group, &[]);
                                 rp.set_bind_group(2, &self.wave_group, &[]);
@@ -2108,7 +2418,7 @@ impl Renderer {
                         let half = half_shapes[index as usize];
                         if half != u32::MAX {
                             if mode != 1 {
-                                rp.set_pipeline(&self.shape_pipe);
+                                rp.set_pipeline(shape_pipe);
                                 rp.set_bind_group(0, &self.shape_group, &[]);
                                 rp.set_bind_group(1, &self.atlas_group, &[]);
                             }
@@ -2118,7 +2428,7 @@ impl Renderer {
                         }
                         if mode != 2 {
                             mode = 2;
-                            rp.set_pipeline(&self.glass_pipe);
+                            rp.set_pipeline(glass_pipe);
                             rp.set_bind_group(0, &self.glass_group, &[]);
                             rp.set_bind_group(1, &lv.glass_group, &[]);
                         }
@@ -2128,7 +2438,10 @@ impl Renderer {
             }
         }
 
-        {
+        if let Some(target) = target {
+            // Without scene passes the frame starts here.
+            let begin = time_this.filter(|_| run.first);
+            run.first = false;
             let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("present"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -2142,8 +2455,7 @@ impl Renderer {
                 })],
                 timestamp_writes: time_this.map(|tm| wgpu::RenderPassTimestampWrites {
                     query_set: &tm.set,
-                    // Without scene passes the frame starts here.
-                    beginning_of_pass_write_index: passes.is_empty().then_some(0),
+                    beginning_of_pass_write_index: begin.map(|_| 0),
                     end_of_pass_write_index: Some(1),
                 }),
                 ..Default::default()
@@ -2153,7 +2465,8 @@ impl Renderer {
             rp.draw(0..3, 0..1);
         }
 
-        if let Some(tm) = time_this {
+        let timed = target.is_some() && time_this.is_some();
+        if timed && let Some(tm) = time_this {
             enc.resolve_query_set(&tm.set, 0..2, &tm.resolve, 0);
             enc.copy_buffer_to_buffer(&tm.resolve, 0, &tm.read, 0, 16);
         }
@@ -2163,7 +2476,6 @@ impl Renderer {
         if let Some(i) = slot {
             enc.copy_buffer_to_buffer(&self.stats, 0, &self.readbacks[i].buffer, 0, n_probes as u64 * 8);
         }
-        let timed = time_this.is_some();
         q.submit([enc.finish()]);
 
         let arm = |buffer: &wgpu::Buffer, state: &Arc<AtomicU8>| {
@@ -2180,15 +2492,29 @@ impl Renderer {
             arm(&r.buffer, &r.state);
         }
         if timed && let Some(tm) = &mut self.timing {
-            tm.large = area.area() >= screen.area() * 0.25;
+            tm.large = run.large;
             arm(&tm.read, &tm.state);
         }
-        self.frame_stats = fs;
+        // The backdrops this canvas's glass captured into are its own now.
+        if !nothing && let Some(t) = self.targets.as_mut() {
+            for (pi, p) in plan.passes.iter().enumerate() {
+                if !p.glass.is_empty()
+                    && let Some(Some(l)) = t.levels.get_mut(pi)
+                {
+                    l.owner = owner;
+                }
+            }
+        }
+        damage.dirty = dirty;
+        match canvas {
+            Some(c) => self.layer_canvases[c].damage = damage,
+            None => self.damage = damage,
+        }
         self.glass_scratch = glasses;
         self.half_shapes = half_shapes;
         self.plan = plan;
         self.scratch = sc;
-        self.damage.dirty = dirty;
+        !nothing
     }
 }
 
@@ -2388,7 +2714,7 @@ mod tests {
         };
         let mut damage = Damage::default();
         let mut find = |d: &DrawData| {
-            let found = damage.find(d, &Renderer::plan(d, screen, &mut Grid::default()), screen);
+            let found = damage.find(d, &Renderer::plan(d, screen, &mut Grid::default()), screen, &[]);
             found.map(|f| Seen { area: f.area, dirty: damage.dirty.clone() })
         };
         // The first frame is drawn in full.
@@ -2422,7 +2748,7 @@ mod tests {
         };
         let mut damage = Damage::default();
         let mut find = |d: &DrawData| {
-            let found = damage.find(d, &Renderer::plan(d, screen, &mut Grid::default()), screen);
+            let found = damage.find(d, &Renderer::plan(d, screen, &mut Grid::default()), screen, &[]);
             found.map(|f| Seen { area: f.area, dirty: damage.dirty.clone() })
         };
         find(&frame(0.0));

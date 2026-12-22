@@ -120,6 +120,11 @@ const SPRITE: u32 = 2;
 const IMAGE: u32 = 3;
 const ARC: u32 = 4;
 const LINE: u32 = 5;
+/// A cached layer composited at its offset: premultiplied, times its opacity.
+pub(crate) const LAYER: u32 = 7;
+/// Image ids at and above this name the texture of cached layer `id - LAYER_IMAGE`
+/// of the frame.
+pub(crate) const LAYER_IMAGE: u32 = 0x8000_0000;
 
 /// Handle to an uploaded image. Index 0 is a white pixel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
@@ -157,6 +162,29 @@ pub(crate) struct DrawData {
     /// The distortion wave of this frame, drawn by the glass element with no
     /// shapes.
     pub wave: Option<WaveUniform>,
+    /// Layers cached while they move or fade, each drawn into a texture of
+    /// its own. The list of the frame draws each with one shape of kind
+    /// [`LAYER`]. Empty in the list of a cached layer.
+    pub groups: Vec<GroupData>,
+    /// In the list of a cached layer: what lies under it, the wallpaper,
+    /// which its glass reads but its texture leaves out.
+    pub under: Vec<(ShapeInst, ImageId)>,
+}
+
+/// A cached layer: its id and what it draws, at rest.
+#[derive(Default)]
+pub(crate) struct GroupData {
+    pub id: u64,
+    pub data: DrawData,
+}
+
+/// A cached layer as the context hands it to [`Paint::flatten`]: its id, its
+/// offset in pixels and its opacity.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CacheGroup {
+    pub id: u64,
+    pub offset: [f32; 2],
+    pub opacity: f32,
 }
 
 #[derive(Default)]
@@ -169,6 +197,15 @@ pub(crate) struct Paint {
     pub glass_style: crate::material::GlassStyle,
     pub reduce_transparency: bool,
     pub increase_contrast: bool,
+    /// The cached layers of the frame.
+    pub groups: Vec<CacheGroup>,
+    /// For each layer by index: the cached layer it belongs to, and whether
+    /// it is a background, which cached layers draw their glass over.
+    pub layer_roles: Vec<(Option<u16>, bool)>,
+    /// The shapes of the backgrounds while flattening, kept between frames.
+    wallpaper: Vec<(ShapeInst, ImageId)>,
+    /// New numbers of masks while a cached layer gets its own.
+    remap: Vec<u32>,
 }
 
 impl Paint {
@@ -195,55 +232,176 @@ impl Paint {
         }
     }
 
-    /// Concatenate layers in the given order.
+    /// Concatenate layers in the given order. The layers of a cached layer go
+    /// to its own list, and the list of the frame composites it where its
+    /// first layer would have been drawn.
     pub fn flatten(&mut self, order: &[usize]) {
-        let d = &mut self.data;
+        let gshapes = std::mem::take(&mut self.data.gshapes);
+        let mut groups = std::mem::take(&mut self.data.groups);
+        groups.truncate(self.groups.len());
+        while groups.len() < self.groups.len() {
+            groups.push(GroupData::default());
+        }
+        for (out, g) in groups.iter_mut().zip(&self.groups) {
+            out.id = g.id;
+            let d = &mut out.data;
+            d.shapes.clear();
+            d.glasses.clear();
+            d.cmds.clear();
+            d.probes.clear();
+            d.under.clear();
+        }
+        let mut placed = 0u64;
+        let mut wallpaper = std::mem::take(&mut self.wallpaper);
+        wallpaper.clear();
         for &li in order {
             let l = &self.layers[li];
-            for &(is_glass, idx, image) in &l.order {
-                if is_glass {
-                    let (g, key) = l.glasses[idx as usize];
-                    let index = d.glasses.len() as u32;
-                    d.glasses.push(g);
-                    let probe = match key {
-                        Some(k) => {
-                            let s = d.gshapes[g.shape_start as usize];
-                            d.probes.push((
-                                k,
-                                [
-                                    s.center[0] - s.half[0],
-                                    s.center[1] - s.half[1],
-                                    s.center[0] + s.half[0],
-                                    s.center[1] + s.half[1],
-                                ],
-                            ));
-                            d.probes.len() as u32 - 1
-                        }
-                        None => u32::MAX,
-                    };
-                    d.cmds.push(Cmd::Glass { index, probe });
-                } else {
-                    let at = d.shapes.len() as u32;
-                    d.shapes.push(l.shapes[idx as usize]);
-                    if let Some(Cmd::Shapes { end, image: im, .. }) = d.cmds.last_mut()
-                        && *end == at
-                        && (*im == image || image.0 == u32::MAX || im.0 == u32::MAX)
-                    {
-                        *end += 1;
-                        if im.0 == u32::MAX {
-                            *im = image;
-                        }
-                    } else {
-                        d.cmds.push(Cmd::Shapes { start: at, end: at + 1, image });
+            let (group, background) = self.layer_roles.get(li).copied().unwrap_or((None, false));
+            match group.map(|g| g as usize).filter(|&g| g < groups.len()) {
+                Some(g) => {
+                    if g < 64 && placed & (1 << g) == 0 {
+                        placed |= 1 << g;
+                        let c = self.groups[g];
+                        let o = c.offset;
+                        // The renderer sizes it to the texture; the group is
+                        // in `stroke`, which this kind does not use.
+                        let s = ShapeInst {
+                            rect: [o[0], o[1], o[0] + 1.0, o[1] + 1.0],
+                            uv: [0.0, 0.0, 1.0, 1.0],
+                            color: [1.0, 1.0, 1.0, c.opacity],
+                            color2: [1.0, 1.0, 1.0, c.opacity],
+                            radius: [0.0; 2],
+                            stroke: g as f32,
+                            soft: 0.0,
+                            clip: [-1e9, -1e9, 1e9, 1e9],
+                            kind: LAYER,
+                            mask: 0,
+                            power: 2.0,
+                            pad: 0.0,
+                        };
+                        let d = &mut self.data;
+                        let at = d.shapes.len() as u32;
+                        d.shapes.push(s);
+                        d.cmds.push(Cmd::Shapes {
+                            start: at,
+                            end: at + 1,
+                            image: ImageId(LAYER_IMAGE | g as u32),
+                        });
                     }
+                    flatten_layer(&mut groups[g].data, l, &gshapes);
+                }
+                None => {
+                    if background {
+                        for &(is_glass, idx, image) in &l.order {
+                            if !is_glass {
+                                let image = if image == ANY_IMAGE { ImageId(0) } else { image };
+                                wallpaper.push((l.shapes[idx as usize], image));
+                            }
+                        }
+                    }
+                    flatten_layer(&mut self.data, l, &gshapes);
                 }
             }
         }
-        for c in &mut d.cmds {
-            if let Cmd::Shapes { image, .. } = c
-                && image.0 == u32::MAX
+        any_image_to_white(&mut self.data);
+        for g in &mut groups {
+            any_image_to_white(&mut g.data);
+            g.data.under.extend_from_slice(&wallpaper);
+            own_indices(&mut g.data, &gshapes, &self.data.masks, &mut self.remap);
+            g.data.wave = self.data.wave;
+        }
+        self.data.gshapes = gshapes;
+        self.data.groups = groups;
+        self.wallpaper = wallpaper;
+    }
+}
+
+/// Gives a cached layer its own glass shapes and masks, numbered in the order
+/// it uses them. What it draws then reads the same from frame to frame
+/// whatever is drawn before it, so its texture is drawn again only where it
+/// changed.
+fn own_indices(d: &mut DrawData, gshapes: &[GShapeInst], masks: &[MaskInst], remap: &mut Vec<u32>) {
+    d.gshapes.clear();
+    d.masks.clear();
+    remap.clear();
+    remap.resize(masks.len() + 1, u32::MAX);
+    remap[0] = 0;
+    // Mask `m` (from 1) and its parents, parents first; returns its new number.
+    fn take(m: u32, masks: &[MaskInst], remap: &mut [u32], out: &mut Vec<MaskInst>) -> u32 {
+        let Some(&known) = remap.get(m as usize) else { return 0 };
+        if known != u32::MAX {
+            return known;
+        }
+        let mut inst = masks[m as usize - 1];
+        inst.parent = if inst.parent < m { take(inst.parent, masks, remap, out) } else { 0 };
+        out.push(inst);
+        let n = out.len() as u32;
+        remap[m as usize] = n;
+        n
+    }
+    for sh in &mut d.shapes {
+        sh.mask = take(sh.mask, masks, remap, &mut d.masks);
+    }
+    for g in &mut d.glasses {
+        g.mask = take(g.mask, masks, remap, &mut d.masks);
+        let (start, n) = (g.shape_start as usize, g.shape_count as usize);
+        g.shape_start = d.gshapes.len() as u32;
+        d.gshapes.extend_from_slice(&gshapes[start.min(gshapes.len())..(start + n).min(gshapes.len())]);
+    }
+    for (sh, _) in &mut d.under {
+        sh.mask = take(sh.mask, masks, remap, &mut d.masks);
+    }
+}
+
+/// Shapes that do not care which image is bound get the white pixel.
+fn any_image_to_white(d: &mut DrawData) {
+    for c in &mut d.cmds {
+        if let Cmd::Shapes { image, .. } = c
+            && image.0 == u32::MAX
+        {
+            *image = ImageId(0);
+        }
+    }
+}
+
+/// Appends the paint of layer `l` to `d`. `gshapes` are the glass shapes of
+/// the frame.
+fn flatten_layer(d: &mut DrawData, l: &LayerList, gshapes: &[GShapeInst]) {
+    for &(is_glass, idx, image) in &l.order {
+        if is_glass {
+            let (g, key) = l.glasses[idx as usize];
+            let index = d.glasses.len() as u32;
+            d.glasses.push(g);
+            let probe = match key {
+                Some(k) => {
+                    let s = gshapes[g.shape_start as usize];
+                    d.probes.push((
+                        k,
+                        [
+                            s.center[0] - s.half[0],
+                            s.center[1] - s.half[1],
+                            s.center[0] + s.half[0],
+                            s.center[1] + s.half[1],
+                        ],
+                    ));
+                    d.probes.len() as u32 - 1
+                }
+                None => u32::MAX,
+            };
+            d.cmds.push(Cmd::Glass { index, probe });
+        } else {
+            let at = d.shapes.len() as u32;
+            d.shapes.push(l.shapes[idx as usize]);
+            if let Some(Cmd::Shapes { end, image: im, .. }) = d.cmds.last_mut()
+                && *end == at
+                && (*im == image || image.0 == u32::MAX || im.0 == u32::MAX)
             {
-                *image = ImageId(0);
+                *end += 1;
+                if im.0 == u32::MAX {
+                    *im = image;
+                }
+            } else {
+                d.cmds.push(Cmd::Shapes { start: at, end: at + 1, image });
             }
         }
     }

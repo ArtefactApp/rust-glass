@@ -72,11 +72,18 @@ pub fn show(app: &mut Showcase, ctx: &mut Context, info: &FrameInfo) {
         ctx.request_repaint();
     }
     let t = app.nav.t.value.clamp(0.0, 1.0);
+    // Each screen is drawn at rest. While it moves, it is drawn once into a
+    // texture and only composited after that, so a slide costs a frame of
+    // compositing and not a frame of the whole screen.
     if t < 0.999 {
-        home(app, ctx, -0.25 * width * t, 1.0 - t);
+        ctx.cached_layer("home", vec2(-0.25 * width * t, 0.0), 1.0 - t, |ctx| home(app, ctx));
     }
     match app.nav.shown {
-        Some(page) if t > 0.001 => page_screen(app, ctx, info, page, width * (1.0 - t)),
+        Some(page) if t > 0.001 => {
+            ctx.cached_layer("page", vec2(width * (1.0 - t), 0.0), 1.0, |ctx| {
+                page_screen(app, ctx, info, page)
+            });
+        }
         _ => app.nav.shown = None,
     }
 
@@ -96,18 +103,18 @@ pub fn show(app: &mut Showcase, ctx: &mut Context, info: &FrameInfo) {
 
 /// The area a page lays itself out in: the safe area below the bar, and
 /// above the soft keyboard.
-fn page_area(ctx: &Context, dx: f32) -> Rect {
+fn page_area(ctx: &Context) -> Rect {
     let safe = ctx.safe_area;
     let bottom = safe.max.y.min(ctx.screen.max.y - ctx.keyboard_height);
-    Rect { min: vec2(safe.min.x, safe.min.y + BAR), max: vec2(safe.max.x, bottom) }.translate(vec2(dx, 0.0))
+    Rect { min: vec2(safe.min.x, safe.min.y + BAR), max: vec2(safe.max.x, bottom) }
 }
 
-fn page_screen(app: &mut Showcase, ctx: &mut Context, info: &FrameInfo, page: Page, dx: f32) {
-    let area = page_area(ctx, dx);
+fn page_screen(app: &mut Showcase, ctx: &mut Context, info: &FrameInfo, page: Page) {
+    let area = page_area(ctx);
     app.pages.phone = true;
     pages::show_page(app, ctx, info, area, page);
 
-    let safe = ctx.safe_area.translate(vec2(dx, 0.0));
+    let safe = ctx.safe_area;
     let bar = Rect { min: safe.min + vec2(12.0, 6.0), max: vec2(safe.max.x - 12.0, safe.min.y + BAR - 4.0) };
     region(ctx, "phone bar", bar, |ui| {
         ui.horizontal(|ui| {
@@ -126,12 +133,11 @@ fn page_screen(app: &mut Showcase, ctx: &mut Context, info: &FrameInfo, page: Pa
     });
 }
 
-fn home(app: &mut Showcase, ctx: &mut Context, dx: f32, fade: f32) {
+fn home(app: &mut Showcase, ctx: &mut Context) {
     let safe = ctx.safe_area;
     let bottom = safe.max.y.min(ctx.screen.max.y - ctx.keyboard_height);
-    let rect = Rect { min: safe.min, max: vec2(safe.max.x, bottom) }.translate(vec2(dx, 0.0));
+    let rect = Rect { min: safe.min, max: vec2(safe.max.x, bottom) };
     region(ctx, "home", rect, |ui| {
-        ui.opacity = fade;
         ScrollArea::new().id("home").fade(0.0, 28.0).show(ui, |ui| {
             ui.padded(vec2(16.0, 0.0), |ui| {
                 ui.spacing = 12.0;

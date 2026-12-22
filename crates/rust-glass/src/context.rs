@@ -207,6 +207,9 @@ struct Layer {
     order: Order,
     z: u64,
     used: u64,
+    /// The cached layer it was drawn in, and the frame. See
+    /// [`Context::cached_layer`].
+    group: Option<(u16, u64)>,
 }
 
 /// What is behind a glass element, smoothed.
@@ -398,6 +401,10 @@ pub struct Context {
     drawn: Vec<usize>,
     drag: Option<Drag>,
     morphs: HashMap<Id, Morph>,
+    /// The cached layers being drawn, innermost last: the index of each in
+    /// the frame's list, and its offset in points and opacity, the outer
+    /// ones included.
+    cache_stack: Vec<(u16, Vec2, f32)>,
 }
 
 /// A widget's state, with the frame and time it was last used.
@@ -493,6 +500,7 @@ impl Context {
             drawn: Vec::new(),
             drag: None,
             morphs: HashMap::new(),
+            cache_stack: Vec::new(),
         }
     }
 
@@ -530,6 +538,8 @@ impl Context {
             }
         }
         self.paint.begin(ppp);
+        self.paint.groups.clear();
+        self.cache_stack.clear();
         self.paint.glass_tint = self.theme.glass_tint;
         self.paint.glass_style = self.theme.glass_style;
         self.paint.reduce_transparency = self.theme.reduce_transparency;
@@ -651,6 +661,13 @@ impl Context {
         let mut order: Vec<usize> =
             (0..self.layers.len()).filter(|&i| self.layers[i].used == self.frame).collect();
         order.sort_by_key(|&i| (self.layers[i].order, self.layers[i].z, i));
+        let frame = self.frame;
+        let roles = &mut self.paint.layer_roles;
+        roles.clear();
+        roles.extend(self.layers.iter().map(|l| {
+            let group = l.group.filter(|g| g.1 == frame).map(|g| g.0);
+            (group, l.order == Order::Background)
+        }));
         self.paint.flatten(&order);
         self.drawn = order;
         let a = self.light.value;
@@ -867,7 +884,7 @@ impl Context {
                 self.z_top += 1;
                 // Reuse slots of layers that are gone.
                 let f = self.frame;
-                let l = Layer { id, order, z: self.z_top, used: f };
+                let l = Layer { id, order, z: self.z_top, used: f, group: None };
                 match self.layers.iter().position(|l| f - l.used > 240) {
                     Some(i) => {
                         self.layers[i] = l;
@@ -887,8 +904,86 @@ impl Context {
         }
         self.layers[i].order = order;
         self.layers[i].used = self.frame;
+        // Inside a cached layer, what moves with the screen is cached with
+        // it; sheets, menus and what is above them stay live.
+        if let Some(&(g, ..)) = self.cache_stack.last()
+            && order < Order::Modal
+            && order > Order::Background
+        {
+            self.layers[i].group = Some((g, self.frame));
+        }
         self.paint.ensure_layer(i);
         i
+    }
+
+    /// Draws a screen that only moves or fades, such as one sliding in or
+    /// out in a page transition, as Android's render nodes do. `f` draws it
+    /// at rest: in place and opaque. While `offset` (in points) is not zero
+    /// or `opacity` is below 1, what it draws is cached in a texture, which
+    /// each frame is only composited at `offset` and `opacity` over what is
+    /// below. The texture is drawn again only where what `f` draws changes.
+    /// At rest it is drawn like any other content.
+    ///
+    /// The glass of a cached screen reads the wallpaper and the screen
+    /// itself, as at rest, and moves with it. Sheets, menus and other popups
+    /// that `f` opens are not cached: they are drawn live at their place at
+    /// rest. Input reaches the screen where it is shown.
+    ///
+    /// ```
+    /// # use rust_glass::prelude::*;
+    /// # fn f(ctx: &mut Context, area: Rect, t: f32) {
+    /// // A page sliding in from the right.
+    /// let offset = vec2(ctx.screen.width() * (1.0 - t), 0.0);
+    /// ctx.cached_layer("page", offset, 1.0, |ctx| {
+    ///     region(ctx, "page", area, |ui| ui.label("Settings"));
+    /// });
+    /// # }
+    /// ```
+    pub fn cached_layer<R>(
+        &mut self,
+        id: impl Hash,
+        offset: Vec2,
+        opacity: f32,
+        f: impl FnOnce(&mut Context) -> R,
+    ) -> R {
+        let (outer_offset, outer_opacity) =
+            self.cache_stack.last().map_or((Vec2::ZERO, 1.0), |&(_, o, a)| (o, a));
+        let moving = offset.x.abs() > 1e-3 || offset.y.abs() > 1e-3 || opacity < 0.999;
+        if !moving || self.hidden > 0 || self.paint.groups.len() >= 64 {
+            return f(self);
+        }
+        let total = outer_offset + offset;
+        let alpha = outer_opacity * opacity.clamp(0.0, 1.0);
+        let index = self.paint.groups.len() as u16;
+        let ppp = self.pixels_per_point;
+        self.paint.groups.push(crate::paint::CacheGroup {
+            id: Id::new(("cached layer", Id::new(id).0)).0,
+            offset: [total.x * ppp, total.y * ppp],
+            opacity: alpha,
+        });
+        self.cache_stack.push((index, total, alpha));
+        // The screen is laid out at rest: the pointer moves the other way.
+        let (pointer, origin) = (self.input.pointer, self.input.press_origin);
+        self.input.pointer = pointer.map(|p| p - offset);
+        self.input.press_origin = origin - offset;
+        let out = f(self);
+        self.input.pointer = pointer;
+        self.input.press_origin = origin;
+        self.cache_stack.pop();
+        out
+    }
+
+    /// How far the cached layer that `layer` was drawn in moves it this
+    /// frame, in points.
+    fn layer_offset(&self, layer: usize) -> Vec2 {
+        match self.layers.get(layer).and_then(|l| l.group) {
+            Some((g, f)) if f == self.frame => self
+                .paint
+                .groups
+                .get(g as usize)
+                .map_or(Vec2::ZERO, |c| vec2(c.offset[0], c.offset[1]) / self.pixels_per_point),
+            _ => Vec2::ZERO,
+        }
     }
 
     /// Returns a painter for `layer` that clips to `clip`.
@@ -930,6 +1025,7 @@ impl Context {
         }
         let visible = rect.intersect(clip);
         if visible.is_positive() {
+            let visible = visible.translate(self.layer_offset(layer));
             self.hits.push(Hit { id, rect: visible, layer, sense, scroll: 0, sideways: false });
         }
         let hovered = self.hovered == Some(id) && (self.active.is_none() || self.active == Some(id));
@@ -1035,7 +1131,8 @@ impl Context {
             return Vec2::ZERO;
         }
         let scroll = x as u8 | (y as u8) << 1;
-        self.hits.push(Hit { id, rect, layer, sense: Sense::Hover, scroll, sideways: false });
+        let shown = rect.translate(self.layer_offset(layer));
+        self.hits.push(Hit { id, rect: shown, layer, sense: Sense::Hover, scroll, sideways: false });
         let s = self.input.scroll;
         vec2(
             if x && self.scroll_target[0] == Some(id) { s.x } else { 0.0 },

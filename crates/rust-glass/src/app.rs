@@ -557,7 +557,7 @@ impl<A: App> Host<A> {
         };
         let enc = Instant::now();
         let view = frame.texture.create_view(&Default::default());
-        live.renderer.render(&self.ctx.paint.data, &view, width, height);
+        live.renderer.render(&mut self.ctx.paint.data, &view, width, height);
         live.window.pre_present_notify();
         live.gpu.queue.present(frame);
         let encode_ms = enc.elapsed().as_secs_f32() * 1000.0;

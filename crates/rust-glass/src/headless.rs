@@ -98,7 +98,7 @@ impl Headless {
         }
         let view = &self.view;
         let t1 = std::time::Instant::now();
-        self.renderer.render(&self.ctx.paint.data, view, self.size.0, self.size.1);
+        self.renderer.render(&mut self.ctx.paint.data, view, self.size.0, self.size.1);
         self.info.encode_ms = t1.elapsed().as_secs_f32() * 1000.0;
         let _ = self.gpu.device.poll(wgpu::PollType::wait_indefinitely());
         let stats = self.renderer.poll_stats();
@@ -135,11 +135,11 @@ impl Headless {
     pub fn redraw_timed(&mut self, n: usize) -> f64 {
         let (w, h) = self.size;
         self.renderer.set_full_redraw(true);
-        self.renderer.render(&self.ctx.paint.data, &self.view, w, h);
+        self.renderer.render(&mut self.ctx.paint.data, &self.view, w, h);
         let _ = self.gpu.device.poll(wgpu::PollType::wait_indefinitely());
         let t = std::time::Instant::now();
         for _ in 0..n {
-            self.renderer.render(&self.ctx.paint.data, &self.view, w, h);
+            self.renderer.render(&mut self.ctx.paint.data, &self.view, w, h);
         }
         let _ = self.gpu.device.poll(wgpu::PollType::wait_indefinitely());
         let ms = t.elapsed().as_secs_f64() * 1000.0 / n.max(1) as f64;
