@@ -128,6 +128,26 @@ impl Headless {
         }
     }
 
+    /// Draws the last frame again `n` times in full, back to back, and
+    /// returns the time each took on average, in milliseconds. The GPU stays
+    /// busy and at its full clock, which timing single frames does not
+    /// manage: use it to compare what frames cost.
+    pub fn redraw_timed(&mut self, n: usize) -> f64 {
+        let (w, h) = self.size;
+        self.renderer.set_full_redraw(true);
+        self.renderer.render(&self.ctx.paint.data, &self.view, w, h);
+        let _ = self.gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        let t = std::time::Instant::now();
+        for _ in 0..n {
+            self.renderer.render(&self.ctx.paint.data, &self.view, w, h);
+        }
+        let _ = self.gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        let ms = t.elapsed().as_secs_f64() * 1000.0 / n.max(1) as f64;
+        self.renderer.set_full_redraw(false);
+        let _ = self.renderer.poll_stats();
+        ms
+    }
+
     /// Draws every frame in full when `on`, instead of only the part that
     /// changed. Use it to time how long a whole frame takes.
     pub fn set_full_redraw(&mut self, on: bool) {

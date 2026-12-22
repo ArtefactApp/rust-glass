@@ -171,3 +171,140 @@ pub fn run(path: &str, rounds: usize) -> Result<(), String> {
     }
     std::fs::write(path, out).map_err(|e| e.to_string())
 }
+
+/// Opens every page from the home screen and goes back, frame by frame at
+/// 120 Hz on a phone-sized screen, and prints what each transition costs:
+/// GPU time, render passes, pixels captured for glass and glass elements.
+pub fn transitions() -> Result<(), String> {
+    let (w, h, ppp) = (1240, 2772, 3.5);
+    let mut rig = Rig::new(w, h, ppp)?;
+    rig.host.ctx.set_insets([0.0, 139.0 / ppp, 0.0, 56.0 / ppp, 0.0]);
+    rig.app.wallpaper = DUNES;
+    rig.step(&[Event::Touch(true), Event::PointerMoved(vec2(-50.0, -50.0))]);
+    rig.settle(1.5);
+    let mut all = Vec::new();
+    for page in Page::ALL {
+        for (dir, open) in [("open", Some(page)), ("back", None)] {
+            rig.app.nav.open = open;
+            let mut gpu = Vec::new();
+            let mut ui = Vec::new();
+            let (mut passes, mut cap, mut glass, mut n) = (0u64, 0u64, 0u64, 0u64);
+            for _ in 0..90 {
+                rig.host.step(&mut rig.app, DT, &[]);
+                let i = rig.host.info;
+                ui.push(i.last.ui_ms + i.last.encode_ms);
+                if i.last.ui_ms + i.last.encode_ms > 5.0 {
+                    let (atlas, glyphs, resets) = rig.host.ctx.text.atlas_stats();
+                    eprintln!(
+                        "  spike in {} {dir} frame {}: ui {:.2} encode {:.2} ms, atlas {atlas} px {glyphs} glyphs {resets} resets, {} layouts cached",
+                        page.title(),
+                        ui.len(),
+                        i.last.ui_ms,
+                        i.last.encode_ms,
+                        rig.host.ctx.text.cached_layouts()
+                    );
+                }
+                if let Some(g) = i.last.gpu_ms {
+                    gpu.push(g);
+                }
+                passes += i.gpu.passes as u64;
+                cap += i.gpu.captured_px / 1000;
+                glass += i.gpu.glasses as u64;
+                n += 1;
+            }
+            let (mean, p95, max) = stats(&mut gpu);
+            let first3: f32 = ui[..3].iter().cloned().fold(0.0, f32::max);
+            let (_, _, cpu_max) = stats(&mut ui);
+            all.push(mean);
+            println!(
+                "{:<20} {dir}: cpu max {cpu_max:5.2} (first frames {first3:5.2}) gpu mean {mean:5.2} p95 {p95:5.2} max {max:5.2} ms, {:.1} passes, {:5} kpx captured, {:4.1} glass per frame",
+                page.title(),
+                passes as f32 / n as f32,
+                cap / n,
+                glass as f32 / n as f32
+            );
+            rig.settle(1.0);
+        }
+    }
+    let mean = all.iter().sum::<f32>() / all.len().max(1) as f32;
+    println!("all transitions: gpu mean {mean:.2} ms");
+    Ok(())
+}
+
+/// The GPU time of a whole frame of the home screen and of each page, drawn
+/// in full, with the glass as designed, as Lite, and at low quality, to see
+/// what costs what.
+pub fn breakdown() -> Result<(), String> {
+    let (w, h, ppp) = (1240, 2772, 3.5);
+    // The floor: a frame with only the wallpaper, then with nothing at all.
+    for (name, with_image) in [("wallpaper only", true), ("empty frame", false)] {
+        struct Bare(Option<ImageId>, bool);
+        impl App for Bare {
+            fn setup(&mut self, ctx: &mut Context) {
+                if self.1 {
+                    self.0 = Some(ctx.add_image(1800, 1200, crate::art::WALLPAPERS[0].render(1800, 1200)));
+                }
+            }
+            fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
+                let layer = ctx.layer(Id::new("bare"), Order::Background);
+                let screen = ctx.screen;
+                let mut p = ctx.painter(layer, Rect::EVERYTHING);
+                if let Some(i) = self.0 {
+                    p.image(screen, 0.0, i, Rect::from_min_size(Vec2::ZERO, vec2(1.0, 1.0)), Color::WHITE);
+                }
+            }
+        }
+        let mut host = rust_glass::headless::Headless::new(w, h, ppp)?;
+        let mut app = Bare(None, with_image);
+        app.setup(&mut host.ctx);
+        host.step(&mut app, DT, &[]);
+        host.step(&mut app, DT, &[]);
+        let ms = host.redraw_timed(60);
+        println!("{name:<20} {ms:5.2} ms");
+    }
+    let mut rig = Rig::new(w, h, ppp)?;
+    rig.host.ctx.set_insets([0.0, 139.0 / ppp, 0.0, 56.0 / ppp, 0.0]);
+    rig.app.wallpaper = DUNES;
+    rig.step(&[Event::Touch(true), Event::PointerMoved(vec2(-50.0, -50.0))]);
+    let mut screens: Vec<Option<Page>> = vec![None];
+    screens.extend(Page::ALL.iter().map(|p| Some(*p)));
+    for screen in screens {
+        rig.app.nav.open = screen;
+        rig.settle(1.5);
+        let mut line = format!("{:<20}", screen.map_or("Home", |p| p.title()));
+        for (name, style, quality, shadow) in [
+            ("glass", GlassStyle::DEFAULT, Quality::Full, 2),
+            ("untinted", GlassStyle::DEFAULT, Quality::Full, 1),
+            ("unshadowed", GlassStyle::DEFAULT, Quality::Full, 0),
+            ("low", GlassStyle::DEFAULT, Quality::Low, 2),
+        ] {
+            rig.host.ctx.theme.glass_style = style;
+            rig.host.ctx.quality = quality;
+            let base = Theme::default();
+            for (m, b) in [
+                (&mut rig.host.ctx.theme.regular, base.regular),
+                (&mut rig.host.ctx.theme.clear, base.clear),
+                (&mut rig.host.ctx.theme.thick, base.thick),
+            ] {
+                *m = b;
+                if shadow < 2 {
+                    m.shadow_tint = 0.0;
+                }
+                if shadow < 1 {
+                    m.shadow = 0.0;
+                }
+            }
+            rig.host.ctx.request_repaint();
+            rig.host.step(&mut rig.app, DT, &[]);
+            rig.host.step(&mut rig.app, DT, &[]);
+            let ms = rig.host.redraw_timed(60);
+            line += &format!(" {name} {ms:5.2}");
+        }
+        rig.host.ctx.theme = Theme::default();
+        rig.host.ctx.quality = Quality::Full;
+        let i = rig.host.info.gpu;
+        line += &format!(" ms | {} passes {} glass", i.passes, i.glasses);
+        println!("{line}");
+    }
+    Ok(())
+}

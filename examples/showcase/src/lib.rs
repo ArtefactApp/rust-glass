@@ -321,6 +321,20 @@ pub fn main_with_args(args: Vec<String>) {
         }
         return;
     }
+    if args.iter().any(|a| a == "--breakdown") {
+        if let Err(e) = soak::breakdown() {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if args.iter().any(|a| a == "--transitions") {
+        if let Err(e) = soak::transitions() {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if let Some(file) = folder("--soak") {
         let rounds = folder("--rounds").and_then(|r| r.parse().ok()).unwrap_or(8);
         if let Err(e) = soak::run(&file, rounds) {

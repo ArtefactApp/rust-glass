@@ -27,6 +27,9 @@ const PAD: u32 = 32;
 const MAX_PROBES: u64 = 512;
 const INFO_STRIDE: u64 = 256;
 const MAX_PASSES: u64 = 64;
+/// Passes with glass whose backdrops are made with the targets: a screen of
+/// glass with labels on it, and menus or sheets over that, needs three.
+const READY_LEVELS: usize = 3;
 /// Format of the half resolution target. It needs a real alpha channel.
 const HALF_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// Glass blurred by at least this many pixels has a smooth inside, drawn at
@@ -1436,6 +1439,12 @@ impl Renderer {
             half_group,
             levels: Vec::new(),
         });
+        // The backdrops of the first passes with glass, made now rather than
+        // the first time a screen needs one: made in the middle of a page
+        // sliding in, one stalled that frame by 30 ms on a desktop.
+        for pass in 1..=READY_LEVELS {
+            self.ensure_level(pass);
+        }
     }
 
     fn blur_group(&self, view: &wgpu::TextureView) -> wgpu::BindGroup {
