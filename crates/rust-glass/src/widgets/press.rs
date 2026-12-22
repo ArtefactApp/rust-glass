@@ -193,15 +193,23 @@ impl PressEffect {
         let o = s.pos.value();
         let k = 0.05 * stretch_k;
         let side = w.min(h);
-        let lean = vec2(side * (k * o.x / side).tanh(), side * (k * o.y / side).tanh());
+        // A dragging finger pulls the glass along and stretches it, a lot at
+        // first and then less and less, up to a limit, as iOS's glass does:
+        // the same give near the finger, never a control dragged out of shape.
+        let lean_max = (0.18 * side * stretch_k).clamp(1.0, 12.0);
+        let lean = vec2(lean_max * (k * o.x / lean_max).tanh(), lean_max * (k * o.y / lean_max).tanh());
         let max_drag = 4.0 * stretch_k / h;
         let angle = o.y.atan2(o.x);
         let wobble = s.wobble.value * motion;
         let wobble_x = wobble * (2.5 / w).min(0.045);
         let wobble_y = wobble * (2.5 / h).min(0.045);
         let long_side = w.max(h);
-        let scale_x = scale + max_drag * (angle.cos() * o.x / long_side).abs() * (w / h).min(1.0) + wobble_x;
-        let scale_y = scale + max_drag * (angle.sin() * o.y / long_side).abs() * (h / w).min(1.0) - wobble_y;
+        let stretch_max = (0.06 * stretch_k).max(1e-4);
+        let limit = |x: f32| stretch_max * (x / stretch_max).tanh();
+        let scale_x =
+            scale + limit(max_drag * (angle.cos() * o.x / long_side).abs() * (w / h).min(1.0)) + wobble_x;
+        let scale_y =
+            scale + limit(max_drag * (angle.sin() * o.y / long_side).abs() * (h / w).min(1.0)) - wobble_y;
         let rect = Rect::from_center_size(rest.center() + lean, vec2(w * scale_x, h * scale_y));
         let active = moving || held || s.press.value.abs() > 1e-4;
 

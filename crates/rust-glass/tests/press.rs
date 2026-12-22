@@ -79,3 +79,41 @@ fn back_clicks_one_beat_after_the_tap() {
     let after = when.expect("Back clicked");
     assert!((0.29..0.33).contains(&after), "clicked {after} s after the tap");
 }
+
+#[test]
+fn a_dragged_button_leans_and_stretches_only_so_far() {
+    use rust_glass::widgets::press::PressEffect;
+    let mut ctx = Context::new();
+    let mut t = 0.0;
+    let mut gel = None;
+    // A regular button: rect takes x, y, width and height.
+    let rest = rect(100.0, 100.0, 120.0, 36.0);
+    let mut frame = |ctx: &mut Context, events: &[Event], gel: &mut Option<PressEffect>| {
+        t += 1.0 / 120.0;
+        ctx.begin_frame(vec2(800.0, 600.0), 1.0, t, events);
+        region(ctx, "page", rect(0.0, 0.0, 800.0, 600.0), |ui| {
+            let r = ui.interact(ui.make_id("button"), rest, Sense::Click);
+            *gel = Some(PressEffect::update(ui.ctx, &r, 1.0));
+        });
+        ctx.end_frame();
+    };
+    // The jelliest style, dragged far across the screen.
+    ctx.theme.motion = Some(MotionStyle::JELLY);
+    frame(&mut ctx, &[], &mut gel);
+    let at = rest.center();
+    frame(&mut ctx, &[Event::PointerMoved(at), Event::PointerDown], &mut gel);
+    // Held still, it swells; that is the press, not the drag.
+    for _ in 0..60 {
+        frame(&mut ctx, &[], &mut gel);
+    }
+    let still = gel.unwrap().rect;
+    for i in 1..=60 {
+        frame(&mut ctx, &[Event::PointerMoved(at + vec2(8.0 * i as f32, 4.0 * i as f32))], &mut gel);
+    }
+    let g = gel.unwrap();
+    let grown = vec2(g.rect.width() / still.width(), g.rect.height() / still.height());
+    let lean = g.rect.center() - rest.center();
+    // Dragging far stretches it a tenth at most, at the jelliest style.
+    assert!(grown.x < 1.1 && grown.y < 1.1, "stretched by {grown:?} beyond the press");
+    assert!(lean.x.abs() <= 12.01 && lean.y.abs() <= 12.01, "leaned {lean:?} towards a finger far away");
+}
