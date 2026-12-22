@@ -111,11 +111,13 @@ impl<'a> SearchButton<'a> {
         let close_w = h;
 
         let m = ui.ctx.motion();
-        // The bar moves at the pace of the split button's drops (a period of
-        // 0.40 s): unfolding with their give, and folding away, once the
-        // close button has dropped back into it, without a bounce.
+        // The bar moves on the split button's spring (a period of 0.40 s,
+        // damping 0.72) both ways, as its drops do: unfolding with the
+        // style's give, and folding, once the close button has dropped back
+        // into it, at the drops' pace. It cannot fold past the button, so
+        // the fold lands without a bounce.
         let pace = (std::f32::consts::TAU / 0.40).powi(2);
-        let tuning = if s.open { m.spring(0.72, pace) } else { m.spring_fixed(1.0, pace) };
+        let tuning = if s.open { m.spring(0.72, pace) } else { m.spring_fixed(0.72, pace) };
         let tuning = ui.ctx.tuning(tuning);
         let target = (s.open || s.drop.value > 0.35) as u32 as f32;
         if s.p.step_within(target, tuning, ui.ctx.dt, motion::glass::REST) {
