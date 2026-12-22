@@ -239,7 +239,18 @@ fn row(ui: &mut Ui, id: &'static str, height: f32, f: impl FnOnce(&mut Ui)) {
     if ui.available_width() >= 560.0 {
         ui.horizontal(f);
     } else {
-        ScrollArea::horizontal().id(id).height(height).fade_sides(0.0, 18.0).hide_bars().show(ui, f);
+        // The row reaches the edges of its card, and its content starts at
+        // the card's padding: at rest the controls are where they always
+        // are, and scrolled they fade out at the card's edge instead of
+        // being cut off in the middle of the card.
+        const PAD: f32 = 18.0;
+        ui.padded(vec2(-PAD, 0.0), |ui| {
+            ScrollArea::horizontal().id(id).height(height).fade_sides(PAD, PAD).hide_bars().show(ui, |ui| {
+                ui.space(PAD);
+                f(ui);
+                ui.space(PAD);
+            });
+        });
     }
 }
 

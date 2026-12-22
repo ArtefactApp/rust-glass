@@ -276,11 +276,27 @@ impl ScrollArea {
 
         let (old_clip, old_mask) = (ui.clip, ui.mask);
         // Room for shadows and for glass that swells under a press, on the
-        // sides that do not scroll.
-        let room = vec2(if self.x { 0.0 } else { 30.0 }, if self.y { 0.0 } else { 30.0 });
-        let sides = view.expand2(room);
-        ui.clip = ui.clip.intersect(sides);
+        // sides that do not scroll, and at an end of a side that scrolls
+        // while the content rests against it: the first chip of a row grows
+        // past the edge under a finger. The room closes over the first
+        // points of scrolling, so content scrolled out never shows.
         let edge = |o: f32, m: f32| (o / 24.0).clamp(0.0, 1.0) * (m > 0.5) as u32 as f32;
+        const ROOM: f32 = 30.0;
+        let ends = |a: usize| {
+            if on[a] {
+                (
+                    ROOM * (1.0 - (off[a] / 24.0).clamp(0.0, 1.0)),
+                    ROOM * (1.0 - ((max[a] - off[a]) / 24.0).clamp(0.0, 1.0)),
+                )
+            } else {
+                (ROOM, ROOM)
+            }
+        };
+        let ((left, right), (top, bottom)) = (ends(0), ends(1));
+        let room_rect = Rect { min: view.min - vec2(left, top), max: view.max + vec2(right, bottom) };
+        // The fade still runs along the edge of the view.
+        let sides = view.expand2(vec2(if self.x { 0.0 } else { ROOM }, if self.y { 0.0 } else { ROOM }));
+        ui.clip = ui.clip.intersect(room_rect);
         let feather = Feather {
             left: self.fade.left * edge(off[0], max[0]),
             right: self.fade.right * edge(max[0] - off[0], max[0]),
@@ -288,7 +304,19 @@ impl ScrollArea {
             bottom: self.fade.bottom * edge(max[1] - off[1], max[1]),
         };
         if self.fade.left + self.fade.right + self.fade.top + self.fade.bottom > 0.0 {
-            ui.mask = ui.painter().add_mask(sides, 0.0, false, feather);
+            // A side that does not fade now leaves its room open.
+            let pick = |f: f32, at: f32, room: f32| if f > 0.0 { at } else { room };
+            let shape = Rect {
+                min: vec2(
+                    pick(feather.left, sides.min.x, room_rect.min.x),
+                    pick(feather.top, sides.min.y, room_rect.min.y),
+                ),
+                max: vec2(
+                    pick(feather.right, sides.max.x, room_rect.max.x),
+                    pick(feather.bottom, sides.max.y, room_rect.max.y),
+                ),
+            };
+            ui.mask = ui.painter().add_mask(shape, 0.0, false, feather);
         }
         // A vertical area centers a column narrower than itself.
         let column = match self.content_width {
