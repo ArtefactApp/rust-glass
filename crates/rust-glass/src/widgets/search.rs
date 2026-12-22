@@ -111,9 +111,11 @@ impl<'a> SearchButton<'a> {
         let close_w = h;
 
         let m = ui.ctx.motion();
-        // The bar unfolds unhurried, with the style's give; closing, it waits
-        // for the close button to drop back into it, then folds away.
-        let tuning = if s.open { m.spring(0.62, 250.0) } else { motion::glass::fold(&m) };
+        // The bar moves at the pace of the split button's drops (a period of
+        // 0.40 s): unfolding with their give, and folding away, once the
+        // close button has dropped back into it, without a bounce.
+        let pace = (std::f32::consts::TAU / 0.40).powi(2);
+        let tuning = if s.open { m.spring(0.72, pace) } else { m.spring_fixed(1.0, pace) };
         let tuning = ui.ctx.tuning(tuning);
         let target = (s.open || s.drop.value > 0.35) as u32 as f32;
         if s.p.step_within(target, tuning, ui.ctx.dt, motion::glass::REST) {
@@ -171,7 +173,8 @@ impl<'a> SearchButton<'a> {
             if s.open && drip > 0.5 { close_rest } else { Rect::NOTHING },
             if s.open { Sense::Click } else { Sense::Hover },
         );
-        let close_gel = PressEffect::update(ui.ctx, &Response { rect: close_rest, ..x }, if s.open { 1.0 } else { 0.0 });
+        let close_gel =
+            PressEffect::update(ui.ctx, &Response { rect: close_rest, ..x }, if s.open { 1.0 } else { 0.0 });
         let close = close_gel.rect;
         let mut shapes = vec![GlassShape::new(bar, Corner::Capsule)];
         if drip > 0.001 {
@@ -209,7 +212,9 @@ impl<'a> SearchButton<'a> {
             let fr = ui.row_in_rect("field", field_rect, |ui| {
                 ui.opacity *= fade;
                 ui.surface = surface;
-                ui.add(TextEdit::new(text).hint(hint).icon(Icon::Search).frameless().width(field_rect.width()))
+                ui.add(
+                    TextEdit::new(text).hint(hint).icon(Icon::Search).frameless().width(field_rect.width()),
+                )
             });
             s.field = Some(fr.id);
             if s.focus {
