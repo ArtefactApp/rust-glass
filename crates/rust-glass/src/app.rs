@@ -12,6 +12,7 @@ use winit::dpi::{LogicalSize, PhysicalSize};
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key as WKey, NamedKey};
+use winit::monitor::MonitorHandle;
 use winit::window::Theme as WinitTheme;
 use winit::window::{CursorIcon, Window, WindowId};
 
@@ -237,6 +238,8 @@ struct Live {
     access: accesskit_winit::Adapter,
     /// Caret rectangle given to the input method, `None` while no field has focus.
     ime: Option<Rect>,
+    /// The display the window is on.
+    monitor: Option<MonitorHandle>,
 }
 
 struct Host<A: App> {
@@ -398,9 +401,19 @@ impl<A: App> Host<A> {
             .ok_or("the surface is not supported by the adapter")?;
         let renderer = Renderer::new(&gpu, format);
         log::info!("rendering on {}", gpu.describe());
-        let mut live =
-            Live { window, gpu, surface: None, format, renderer, cursor: Cursor::Default, access, ime: None };
+        let mut live = Live {
+            window,
+            gpu,
+            surface: None,
+            format,
+            renderer,
+            cursor: Cursor::Default,
+            access,
+            ime: None,
+            monitor: None,
+        };
         live.attach(surface, o.vsync)?;
+        live.follow_display();
         #[cfg(target_os = "android")]
         {
             crate::android::request_insets(&self.android);
@@ -933,6 +946,12 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
             WindowEvent::Focused(f) => self.events.push(Event::Focus(f)),
             WindowEvent::DroppedFile(p) => self.app.file_dropped(&mut self.ctx, &p),
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {}
+            WindowEvent::Moved(_) => {
+                if let Some(l) = &mut self.live {
+                    l.follow_display();
+                }
+                dirty = false;
+            }
             WindowEvent::Occluded(false) | WindowEvent::ThemeChanged(_) => {}
             _ => dirty = false,
         }
@@ -989,6 +1008,18 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
 }
 
 impl Live {
+    /// Tells the renderer how fast the display is, when the window came to
+    /// another one.
+    fn follow_display(&mut self) {
+        let monitor = self.window.current_monitor();
+        if monitor.is_none() || monitor == self.monitor {
+            return;
+        }
+        let hz = monitor.as_ref().and_then(|m| m.refresh_rate_millihertz()).map(|mhz| mhz as f32 / 1000.0);
+        self.renderer.set_refresh_rate(hz);
+        self.monitor = monitor;
+    }
+
     /// Configures `surface` for the window and keeps it.
     fn attach(&mut self, surface: wgpu::Surface<'static>, vsync: bool) -> Result<(), String> {
         let caps = surface.get_capabilities(&self.gpu.adapter);

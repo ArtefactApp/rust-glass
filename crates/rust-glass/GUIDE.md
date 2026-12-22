@@ -732,7 +732,7 @@ fn status(ui: &mut Ui, info: &FrameInfo) {
 
 | Value | Meaning |
 | --- | --- |
-| `Auto` | The default for windows. Full quality, one step lower after three large frames over `Quality::AUTO_BUDGET_MS` (14 ms) of GPU time, and back up after 120 frames with plenty of room. Needs a GPU that can time frames. |
+| `Auto` | The default for windows. Full quality, one step lower after three large frames over the GPU time the display leaves (`Quality::AUTO_BUDGET_MS`, 14 ms, at 60 Hz and half of it at 120 Hz), and back up after 120 frames with plenty of room. Needs a GPU that can time frames. |
 | `Full` | Always full quality. `Headless` starts with it. |
 | `Reduced` | Glass casts no shadow, so it covers only its body. On integrated GPUs glass costs by the pixels it covers, so this saves the most: about 12 percent of a 4K frame on Intel UHD Graphics, and a fifth of opening a menu or a sheet. |
 | `Low` | Also no rainbow edges, no light spilled onto edges, and plain filtered blur. |

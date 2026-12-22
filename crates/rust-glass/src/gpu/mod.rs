@@ -12,6 +12,9 @@
 //! a small meter moves redraws the meter. Set `RUST_GLASS_FULL_REDRAW=1` to
 //! draw every frame in full.
 
+#[cfg(target_vendor = "apple")]
+mod metal;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -129,10 +132,10 @@ struct Globals {
 /// effect is in [`FrameStats::quality`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Quality {
-    /// Full quality, a step lower while large frames take longer than
-    /// [`Quality::AUTO_BUDGET_MS`] on the GPU, and back up once there is room
-    /// again. The default for windows. It needs a GPU that can time frames;
-    /// elsewhere it stays at full quality.
+    /// Full quality, a step lower while large frames take longer on the GPU
+    /// than the display leaves for them, and back up once there is room again.
+    /// See [`Quality::AUTO_BUDGET_MS`]. The default for windows. It needs a GPU
+    /// that can time frames; elsewhere it stays at full quality.
     #[default]
     Auto,
     /// Always full quality. [`Headless`](crate::headless::Headless) starts
@@ -147,8 +150,14 @@ pub enum Quality {
 }
 
 impl Quality {
-    /// GPU time per frame above which [`Quality::Auto`] steps down.
+    /// GPU time per frame above which [`Quality::Auto`] steps down on a 60 Hz
+    /// display. Faster displays leave less: half of it at 120 Hz.
     pub const AUTO_BUDGET_MS: f32 = 14.0;
+
+    /// The budget on a display that refreshes `hz` times a second.
+    fn auto_budget(hz: f32) -> f32 {
+        Self::AUTO_BUDGET_MS * 60.0 / hz.max(60.0)
+    }
 
     fn step(self) -> u32 {
         match self {
@@ -182,9 +191,9 @@ struct AutoQuality {
 }
 
 impl AutoQuality {
-    /// Takes the time of one frame. Returns true when the step changed.
-    fn feed(&mut self, ms: f32) -> bool {
-        let budget = Quality::AUTO_BUDGET_MS;
+    /// Takes the time of one frame and the time there is for it. Returns true
+    /// when the step changed.
+    fn feed(&mut self, ms: f32, budget: f32) -> bool {
         if ms > budget {
             self.under = 0;
             self.over += 1;
@@ -822,6 +831,9 @@ pub struct Renderer {
     infos: wgpu::Buffer,
     readbacks: Vec<Readback>,
     timing: Option<Timing>,
+    /// Times frames where `timing` cannot.
+    #[cfg(target_vendor = "apple")]
+    metal_timer: metal::FrameTimer,
     grid: Grid,
     damage: Damage,
     full_redraw: bool,
@@ -830,6 +842,8 @@ pub struct Renderer {
     /// The quality asked for, and the automatic step.
     quality: Quality,
     auto: AutoQuality,
+    /// GPU time per frame the automatic step keeps to, in milliseconds.
+    auto_budget: f32,
     /// The glass of the frame with the insides chosen for half resolution.
     glass_scratch: Vec<GlassInst>,
     /// For each glass element, the shape that composites its inside, or
@@ -1156,6 +1170,8 @@ impl Renderer {
             infos,
             readbacks,
             timing,
+            #[cfg(target_vendor = "apple")]
+            metal_timer: Default::default(),
             grid: Grid::default(),
             damage: Damage::default(),
             full_redraw: std::env::var_os("RUST_GLASS_FULL_REDRAW").is_some_and(|v| v != "0"),
@@ -1167,6 +1183,7 @@ impl Renderer {
             stats_out: Vec::new(),
             quality: Quality::Auto,
             auto: AutoQuality::default(),
+            auto_budget: Quality::AUTO_BUDGET_MS,
             frame_stats: FrameStats::default(),
         };
         r.add_image(1, 1, &[255; 4]);
@@ -1631,23 +1648,30 @@ impl Renderer {
                 _ => {}
             }
         }
+        let mut timed = None;
         if let Some(t) = &self.timing
             && t.state.load(Ordering::Acquire) == 2
         {
             if let Ok(view) = t.read.slice(..).get_mapped_range() {
                 let v: &[u64] = bytemuck::cast_slice(&view);
-                let ms = v[1].saturating_sub(v[0]) as f32 * t.period / 1e6;
-                let s = &mut self.frame_stats.gpu_ms;
-                *s = Some(s.map_or(ms, |old| old * 0.9 + ms * 0.1));
-                self.frame_stats.gpu_ms_last = Some(ms);
-                // A frame that redrew a small part says little about the rest.
-                if self.quality == Quality::Auto && t.large && self.auto.feed(ms) {
-                    self.damage.valid = false;
-                    log::debug!("quality step {} after a frame of {ms:.1} ms", self.auto.step);
-                }
+                timed = Some((v[1].saturating_sub(v[0]) as f32 * t.period / 1e6, t.large));
             }
             t.read.unmap();
             t.state.store(0, Ordering::Release);
+        }
+        #[cfg(target_vendor = "apple")]
+        if self.timing.is_none() {
+            timed = self.metal_timer.take();
+        }
+        if let Some((ms, large)) = timed {
+            let s = &mut self.frame_stats.gpu_ms;
+            *s = Some(s.map_or(ms, |old| old * 0.9 + ms * 0.1));
+            self.frame_stats.gpu_ms_last = Some(ms);
+            // A frame that redrew a small part says little about the rest.
+            if self.quality == Quality::Auto && large && self.auto.feed(ms, self.auto_budget) {
+                self.damage.valid = false;
+                log::debug!("quality step {} after a frame of {ms:.1} ms", self.auto.step);
+            }
         }
         self.stats_out = out;
         &self.stats_out
@@ -1678,6 +1702,12 @@ impl Renderer {
             self.quality = quality;
             self.auto = AutoQuality::default();
         }
+    }
+
+    /// Tells how often the display refreshes, which sets the time
+    /// [`Quality::Auto`] leaves for a frame. `None` when it is not known.
+    pub fn set_refresh_rate(&mut self, hz: Option<f32>) {
+        self.auto_budget = Quality::auto_budget(hz.unwrap_or(60.0));
     }
 
     /// The quality step in use: 0 full, 1 reduced, 2 low.
@@ -2155,7 +2185,17 @@ impl Renderer {
             enc.copy_buffer_to_buffer(&self.stats, 0, &self.readbacks[i].buffer, 0, n_probes as u64 * 8);
         }
         let timed = time_this.is_some();
-        q.submit([enc.finish()]);
+        let large = area.area() >= screen.area() * 0.25;
+        let frame = enc.finish();
+        #[cfg(target_vendor = "apple")]
+        if self.timing.is_none() {
+            self.metal_timer.before_submit(&q);
+        }
+        q.submit([frame]);
+        #[cfg(target_vendor = "apple")]
+        if self.timing.is_none() {
+            self.metal_timer.after_submit(&q, large);
+        }
 
         let arm = |buffer: &wgpu::Buffer, state: &Arc<AtomicU8>| {
             state.store(1, Ordering::Release);
@@ -2171,7 +2211,7 @@ impl Renderer {
             arm(&r.buffer, &r.state);
         }
         if timed && let Some(tm) = &mut self.timing {
-            tm.large = area.area() >= screen.area() * 0.25;
+            tm.large = large;
             arm(&tm.read, &tm.state);
         }
         self.frame_stats = fs;
@@ -2254,24 +2294,33 @@ mod tests {
     #[test]
     fn automatic_quality_steps_down_on_slow_frames_and_back_up_with_room() {
         let mut q = AutoQuality::default();
-        let over = Quality::AUTO_BUDGET_MS + 4.0;
+        let budget = Quality::AUTO_BUDGET_MS;
+        let over = budget + 4.0;
         // One slow frame is not enough.
-        assert!(!q.feed(over) && !q.feed(over));
-        assert!(q.feed(over));
+        assert!(!q.feed(over, budget) && !q.feed(over, budget));
+        assert!(q.feed(over, budget));
         assert_eq!(q.step, 1);
         // A frame within the budget restarts the count.
-        q.feed(over);
-        q.feed(over);
-        q.feed(Quality::AUTO_BUDGET_MS - 1.0);
-        assert!(!q.feed(over));
+        q.feed(over, budget);
+        q.feed(over, budget);
+        q.feed(budget - 1.0, budget);
+        assert!(!q.feed(over, budget));
         // Frames with little room keep the step; plenty of room brings it back.
         for _ in 0..500 {
-            q.feed(Quality::AUTO_BUDGET_MS * 0.8);
+            q.feed(budget * 0.8, budget);
         }
         assert_eq!(q.step, 1);
-        let fast = Quality::AUTO_BUDGET_MS * 0.3;
-        let ups = (0..AUTO_UNDER).filter(|_| q.feed(fast)).count();
+        let fast = budget * 0.3;
+        let ups = (0..AUTO_UNDER).filter(|_| q.feed(fast, budget)).count();
         assert_eq!((ups, q.step), (1, 0));
+    }
+
+    #[test]
+    fn faster_displays_leave_less_time_for_a_frame() {
+        assert_eq!(Quality::auto_budget(60.0), Quality::AUTO_BUDGET_MS);
+        assert_eq!(Quality::auto_budget(120.0), Quality::AUTO_BUDGET_MS / 2.0);
+        // A slower display, or one that reports nothing useful, changes nothing.
+        assert_eq!(Quality::auto_budget(0.0), Quality::AUTO_BUDGET_MS);
     }
 
     fn plan(d: &DrawData) -> Plan {

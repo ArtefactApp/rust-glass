@@ -4,6 +4,12 @@ All notable changes are listed here. Format: Keep a Changelog.
 
 ## [Unreleased]
 
+### Changed
+- `Quality::Auto` keeps to the refresh rate of the display: glass steps down after frames over 14 ms of GPU time at 60 Hz as before, and over 7 ms at 120 Hz.
+
+### Fixed
+- `Quality::Auto` and the GPU times in `FrameStats` work on Macs with an Intel or AMD GPU, which have no timestamp queries.
+
 ## [0.5.0] - 2026-12-18
 
 ### Changed
