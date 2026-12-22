@@ -201,6 +201,17 @@ impl Showcase {
 
 impl App for Showcase {
     fn setup(&mut self, ctx: &mut Context) {
+        // Variants for measuring what frames cost, named in SHOWCASE_MEASURE:
+        // `lite` draws all glass as Lite, `low` at the low quality step.
+        let measure = std::env::var("SHOWCASE_MEASURE").unwrap_or_default();
+        for word in measure.split_whitespace() {
+            match word {
+                "lite" => ctx.theme.glass_style = GlassStyle::LITE,
+                "low" => ctx.quality = Quality::Low,
+                "full" => ctx.quality = Quality::Full,
+                _ => {}
+            }
+        }
         self.covers = (0..12).map(|i| ctx.add_image(280, 280, art::cover(i, 280))).collect();
     }
 
