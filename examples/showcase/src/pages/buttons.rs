@@ -13,7 +13,7 @@ impl Default for State {
     }
 }
 
-pub fn show(state: &mut State, marks: &mut Marks, ui: &mut Ui) {
+pub fn show(state: &mut State, marks: &mut Marks, ui: &mut Ui, phone: bool) {
     section(ui, "Styles", |ui| {
         hint(ui, "Glass buttons swell and stretch towards the pointer while pressed.");
         row(ui, "styles", 48.0, |ui| {
@@ -51,7 +51,13 @@ pub fn show(state: &mut State, marks: &mut Marks, ui: &mut Ui) {
     });
 
     section(ui, "Icon buttons", |ui| {
-        hint(ui, "Hover a button to see its name. The heart stays on when clicked.");
+        // A finger has no hover to show a name with.
+        let how = if phone {
+            "The heart stays on when tapped."
+        } else {
+            "Hover a button to see its name. The heart stays on when clicked."
+        };
+        hint(ui, how);
         row(ui, "icons", 58.0, |ui| {
             for icon in [Icon::Plus, Icon::Share, Icon::Trash] {
                 ui.add(Button::icon_only(icon)).on_hover_text(ui, icon.name());

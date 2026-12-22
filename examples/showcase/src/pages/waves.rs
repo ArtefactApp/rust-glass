@@ -6,6 +6,8 @@
 use rust_glass::prelude::*;
 use rust_glass::wave::{DistortionWave, WaveStyle, WaveType};
 
+use super::PHONE_MARGIN;
+
 const PAGE: Color = Color::hex(0x0D0D0D);
 const FAINT: Color = Color::hex(0x8F8F8F);
 const SOFT: Color = Color::hex(0xD0D0D0);
@@ -72,7 +74,12 @@ pub fn show(state: &mut State, ctx: &mut Context, area: Rect) {
     let top = area.min.y + 16.0;
     let avatar = Rect::from_center_size(vec2(x, top + 36.0), vec2(72.0, 72.0));
     let hero = vec2(x, top + 120.0);
-    let button = Rect { min: vec2(area.min.x + 20.0, area.max.y - 88.0), max: vec2(area.max.x - 20.0, area.max.y - 30.0) };
+    // The same margin as the other pages on a phone.
+    let edge = if area.width() < 600.0 { PHONE_MARGIN } else { 20.0 };
+    let button = Rect {
+        min: vec2(area.min.x + edge, area.max.y - 88.0),
+        max: vec2(area.max.x - edge, area.max.y - 30.0),
+    };
 
     region(ctx, "waves page", area, |ui| {
         // Controls on it are drawn for a dark page.
@@ -112,8 +119,11 @@ pub fn show(state: &mut State, ctx: &mut Context, area: Rect) {
         }
 
         // The details.
-        let rows = [("From", "Everyday ·· 4821"), ("Arrives", "In seconds"), ("Fee", "Free"), ("Note", "Studio rent")];
-        let card = Rect::from_min_size(vec2(area.min.x + 20.0, top + 210.0), vec2(area.width() - 40.0, 52.0 * rows.len() as f32));
+        let rows = [("From", "Everyday •••• 4821"), ("Arrives", "In seconds"), ("Fee", "Free"), ("Note", "Studio rent")];
+        let card = Rect::from_min_size(
+            vec2(area.min.x + edge, top + 210.0),
+            vec2(area.width() - 2.0 * edge, 52.0 * rows.len() as f32),
+        );
         ui.painter().fill(card, 20.0, Color::hex(0x303030).alpha(0.5));
         for (i, (name, value)) in rows.iter().enumerate() {
             let y = card.min.y + 26.0 + 52.0 * i as f32;

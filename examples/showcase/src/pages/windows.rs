@@ -30,12 +30,27 @@ impl Default for State {
     }
 }
 
-pub fn show(state: &mut State, marks: &mut Marks, ui: &mut Ui) {
+/// Gap between the card and the windows below it, and between the windows,
+/// in points.
+const GAP: f32 = 14.0;
+/// Height of the Inspector once it has laid out its content, for putting the
+/// Palette below it: a window only tells its own state how tall it is.
+const INSPECTOR_HEIGHT: f32 = 254.0;
+
+pub fn show(state: &mut State, marks: &mut Marks, ui: &mut Ui, phone: bool) {
+    // The windows start below the card, wherever it ended up.
+    let (_, card) = ui.scope(|ui| windows_card(state, marks, ui, phone));
+    marks.set("windows card", card);
+}
+
+fn windows_card(state: &mut State, marks: &mut Marks, ui: &mut Ui, phone: bool) {
     section(ui, "Windows and sheets", |ui| {
-        hint(
-            ui,
-            "Drag a window by its title. Double click the title to fold it. Click a window to raise it.",
-        );
+        let how = if phone {
+            "Drag a window by its title. Double tap the title to fold it. Tap a window to raise it."
+        } else {
+            "Drag a window by its title. Double click the title to fold it. Click a window to raise it."
+        };
+        hint(ui, how);
         // On a phone the three share the width of the card equally.
         let narrow = ui.available_width() < 420.0;
         let each = (ui.available_width() - 2.0 * ui.spacing) / 3.0;
@@ -58,19 +73,34 @@ pub fn show(state: &mut State, marks: &mut Marks, ui: &mut Ui) {
 
 /// Windows and the sheet. They float above the page, so they are drawn
 /// outside its scroll area.
-pub fn overlays(state: &mut State, ctx: &mut Context, area: Rect, visible: bool) {
-    // On a phone the windows start one above the other, below the card.
+pub fn overlays(state: &mut State, marks: &Marks, ctx: &mut Context, area: Rect, visible: bool, phone: bool) {
     let narrow = area.width() < 600.0;
-    let (inspector_at, palette_at, palette_w) = if narrow {
-        let x = area.min.x + 14.0;
-        (vec2(x, area.min.y + 230.0), vec2(x + 20.0, area.min.y + 480.0), (area.width() - 48.0).min(260.0))
+    let inspector_w = 300.0f32.min(area.width() - 28.0);
+    // On a phone the windows start one above the other, centered, below the
+    // card with the same gap between all three. Before the card has been laid
+    // out (it is the first pass of a frame) they wait, or they would start on
+    // top of it.
+    let placed = if !visible {
+        None
+    } else if !narrow {
+        Some((vec2(area.min.x + 40.0, 250.0), vec2(area.min.x + 380.0, 290.0), 260.0))
     } else {
-        (vec2(area.min.x + 40.0, 250.0), vec2(area.min.x + 380.0, 290.0), 260.0)
+        let card = marks.rect("windows card");
+        let palette_w = (area.width() - 48.0).min(260.0);
+        let y = card.max.y + GAP;
+        (card.height() > 1.0).then(|| {
+            let center = area.center().x;
+            (
+                vec2(center - inspector_w * 0.5, y),
+                vec2(center - palette_w * 0.5, y + INSPECTOR_HEIGHT + GAP),
+                palette_w,
+            )
+        })
     };
-    if visible {
+    if let Some((inspector_at, palette_at, palette_w)) = placed {
         Window::new("Inspector")
             .pos(inspector_at)
-            .width(300.0f32.min(area.width() - 28.0))
+            .width(inspector_w)
             .open(&mut state.inspector_open)
             .show(ctx, |ui| {
                 ui.label("Opacity");
@@ -98,7 +128,12 @@ pub fn overlays(state: &mut State, ctx: &mut Context, area: Rect, visible: bool)
     let width = 520.0_f32.min(ctx.screen.width() - 28.0);
     sheet(ctx, Id::new("sheet"), &mut state.sheet_open, width, 330.0, |ui| {
         ui.subheading("Sheet");
-        ui.secondary("Drag it down by the handle, or click outside, to close it.");
+        let how = if phone {
+            "Drag it down by the handle, or tap outside, to close it."
+        } else {
+            "Drag it down by the handle, or click outside, to close it."
+        };
+        ui.secondary(how);
         ui.add(Slider::new(&mut state.sheet_volume, 0.0..=1.0));
         ui.toggle(&mut state.sheet_notifications, "Notifications");
     });

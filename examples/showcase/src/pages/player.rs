@@ -6,7 +6,7 @@ use rust_glass::input::Key;
 use rust_glass::prelude::*;
 use rust_glass::widgets::press::PressEffect;
 
-use super::Marks;
+use super::{Marks, PHONE_MARGIN, inset_separator};
 
 const SONGS: [(&str, &str); 12] = [
     ("Slow Light", "Nadir Field"),
@@ -28,6 +28,9 @@ const TABS: [(Icon, &str); 4] =
 
 /// The song in the mini player.
 const NOW_PLAYING: usize = 2;
+
+/// Side of the cover of a row of the list.
+const COVER: f32 = 48.0;
 
 pub struct State {
     playing: bool,
@@ -60,9 +63,12 @@ pub fn show(
     phone: bool,
 ) {
     let cover = |i: usize| covers.get(i % covers.len().max(1)).copied().unwrap_or_default();
-    // Even margins on a phone; on the desktop the sidebar's gap is the left one.
+    // The tab bar ends here, above the bottom of the area.
+    let bottom = area.max.y - 30.0;
+    // Even margins on a phone, the same as the other pages; on the desktop the
+    // sidebar's gap is the left one.
     let sheet = if phone {
-        Rect { min: area.min + vec2(10.0, 8.0), max: area.max - vec2(10.0, 10.0) }
+        Rect { min: area.min + vec2(PHONE_MARGIN, 8.0), max: area.max - vec2(PHONE_MARGIN, 10.0) }
     } else {
         Rect { min: area.min + vec2(0.0, 14.0), max: area.max - vec2(14.0, 14.0) }
     };
@@ -77,12 +83,19 @@ pub fn show(
         }
         let appear = state.appear.value;
         let before = state.album;
-        ui.in_rect("content", sheet, |ui| {
+        // On a phone the rows end at the bottom of the tab bar, not of the sheet
+        // that reaches 20 points past it: they run under the glass and dissolve
+        // there, and nothing shows in the band below the bar.
+        let view = if phone { Rect { min: sheet.min, max: vec2(sheet.max.x, bottom) } } else { sheet };
+        ui.in_rect("content", view, |ui| {
             // The bottom inset keeps the last rows clear of the floating bars.
+            let inset = 170.0 - (sheet.max.y - view.max.y);
+            let fade_bottom = if phone { 34.0 } else { 0.0 };
             let (_, rect) = ui.scope(|ui| {
                 ScrollArea::new()
                     .id(if before.is_some() { "album" } else { "songs" })
-                    .insets(24.0, 170.0)
+                    .insets(24.0, inset)
+                    .fade(24.0, fade_bottom)
                     .show(ui, |ui| {
                         ui.spacing = 14.0;
                         ui.padded(vec2(if phone { 18.0 } else { 26.0 }, 0.0), |ui| match before {
@@ -111,7 +124,6 @@ pub fn show(
         state.position = (state.position + ctx.dt / 210.0).fract();
     }
     let center_x = sheet.center().x;
-    let bottom = area.max.y - 30.0;
     mini_player(
         state,
         ctx,
@@ -189,15 +201,18 @@ fn songs(
     }
     ui.heading("Made for You");
     for (i, (title, artist)) in SONGS.iter().enumerate().take(8) {
+        // Between the rows only, from the text on, as on iOS.
+        if i > 0 {
+            inset_separator(ui, COVER + ui.spacing);
+        }
         ui.horizontal(|ui| {
-            ui.image(cover(i + 5), vec2(48.0, 48.0), 9.0);
+            ui.image(cover(i + 5), vec2(COVER, COVER), 9.0);
             ui.vertical(260.0, |ui| {
                 ui.spacing = 1.0;
                 ui.strong(title);
                 ui.secondary(artist);
             });
         });
-        ui.separator();
     }
 }
 
@@ -244,11 +259,13 @@ fn album_detail(
         });
     }
     for (i, (song, _)) in SONGS.iter().cycle().skip(album).take(6).enumerate() {
+        if i > 0 {
+            inset_separator(ui, 32.0 + ui.spacing);
+        }
         ui.horizontal(|ui| {
             ui.vertical(32.0, |ui| ui.secondary(&(i + 1).to_string()));
             ui.label(song);
         });
-        ui.separator();
     }
 }
 

@@ -32,11 +32,19 @@ impl Default for State {
 
 pub fn show(state: &mut State, marks: &mut Marks, ui: &mut Ui) {
     section(ui, "Checkboxes and radio buttons", |ui| {
-        ui.horizontal(|ui| {
+        let mut boxes = |ui: &mut Ui| {
             ui.checkbox(&mut state.notify, "Notifications");
             ui.checkbox(&mut state.sounds, "Sounds");
             ui.checkbox(&mut state.badges, "Badges");
-        });
+        };
+        // Three in a row run past the card on a phone: one under another there.
+        if ui.available_width() < 420.0 {
+            let spacing = std::mem::replace(&mut ui.spacing, 8.0);
+            boxes(ui);
+            ui.spacing = spacing;
+        } else {
+            ui.horizontal(boxes);
+        }
         ui.horizontal(|ui| {
             for (i, name) in ["Automatic", "High", "Low"].iter().enumerate() {
                 ui.radio(&mut state.quality, i, name);
@@ -52,9 +60,11 @@ pub fn show(state: &mut State, marks: &mut Marks, ui: &mut Ui) {
         let mut change = false;
         ui.horizontal(|ui| {
             let done = format!("{:.0}%", state.progress * 100.0);
-            ui.add(Gauge::new(state.progress, &done).size(size));
-            ui.add(Gauge::new(state.battery, "Battery").size(size).tint(Color::ORANGE));
-            ui.add(Gauge::new(state.storage, "Disk").size(size).tint(Color::BLUE));
+            // One label size for the row, not one fitted to each ring.
+            let label = Gauge::shared_label_size(ui, size, &[&done, "Battery", "Disk"]);
+            ui.add(Gauge::new(state.progress, &done).size(size).label_size(label));
+            ui.add(Gauge::new(state.battery, "Battery").size(size).label_size(label).tint(Color::ORANGE));
+            ui.add(Gauge::new(state.storage, "Disk").size(size).label_size(label).tint(Color::BLUE));
             if !narrow {
                 ui.spinner();
                 change = ui.button("Change values").clicked();

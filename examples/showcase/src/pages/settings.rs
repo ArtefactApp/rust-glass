@@ -1,6 +1,10 @@
 use rust_glass::prelude::*;
 
-use super::section;
+use super::{inset_separator, section};
+
+/// Where the text of a row starts, after the icon: the hairlines between rows
+/// start there, as on iOS.
+const TEXT_AT: f32 = 40.0;
 
 pub struct State {
     airplane_mode: bool,
@@ -22,23 +26,23 @@ pub fn show(state: &mut State, ui: &mut Ui) {
         SettingsRow::new("Airplane Mode").icon(Icon::Plane, Color::ORANGE).show(ui, |ui| {
             ui.add(Toggle::new(&mut state.airplane_mode));
         });
-        ui.separator();
+        inset_separator(ui, TEXT_AT);
         SettingsRow::new("Wi-Fi").icon(Icon::Wifi, Color::BLUE).show(ui, |ui| {
             ui.add(Toggle::new(&mut state.wifi));
         });
-        ui.separator();
+        inset_separator(ui, TEXT_AT);
         SettingsRow::new("Bluetooth").icon(Icon::Bluetooth, Color::BLUE).show(ui, |ui| {
             ui.add(Toggle::new(&mut state.bluetooth));
         });
-        ui.separator();
+        inset_separator(ui, TEXT_AT);
         // As wide as the row leaves beside the icon and the title, up to 180
         // points: on a phone 180 runs past the margin.
         let title = ui.ctx.measure("Volume", ui.ctx.theme.body_size, Weight::Regular).x;
-        let width = (ui.available_width() - 40.0 - title - 16.0).clamp(80.0, 180.0);
+        let width = (ui.available_width() - TEXT_AT - title - 16.0).clamp(80.0, 180.0);
         SettingsRow::new("Volume").icon(Icon::Volume, Color::PINK).show(ui, |ui| {
             ui.add(Slider::new(&mut state.volume, 0.0..=1.0).width(width).tint(Color::PINK));
         });
-        ui.separator();
+        inset_separator(ui, TEXT_AT);
         SettingsRow::new("Text Size").icon(Icon::Sun, Color::INDIGO).show(ui, |ui| {
             ui.add(Stepper::new(&mut state.text_size, 0..=10));
         });
@@ -64,15 +68,15 @@ pub fn show(state: &mut State, ui: &mut Ui) {
         SettingsRow::new("Reduce Transparency").icon(Icon::Eye, Color::BLUE).show(ui, |ui| {
             ui.add(Toggle::new(&mut theme.reduce_transparency));
         });
-        ui.separator();
+        inset_separator(ui, TEXT_AT);
         SettingsRow::new("Reduce Motion").icon(Icon::Flash, Color::GREEN).show(ui, |ui| {
             ui.add(Toggle::new(&mut theme.reduce_motion));
         });
-        ui.separator();
+        inset_separator(ui, TEXT_AT);
         SettingsRow::new("Increase Contrast").icon(Icon::Moon, Color::gray(0.35)).show(ui, |ui| {
             ui.add(Toggle::new(&mut theme.increase_contrast));
         });
-        ui.separator();
+        inset_separator(ui, TEXT_AT);
         SettingsRow::new("Adapt Glass to Background").icon(Icon::Drop, Color::TEAL).show(ui, |ui| {
             ui.add(Toggle::new(&mut theme.adaptive));
         });

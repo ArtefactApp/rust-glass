@@ -2,6 +2,11 @@ use rust_glass::prelude::*;
 
 use super::{hint, section};
 
+/// The notes at the start, for a window and for a touch screen.
+const NOTES: &str =
+    "Fields of several lines wrap and scroll.\nSelect with the mouse or Shift and the arrow keys.";
+const NOTES_TOUCH: &str = "Fields of several lines wrap and scroll.\nTouch and hold a word to select it.";
+
 pub struct State {
     query: String,
     name: String,
@@ -15,20 +20,29 @@ impl Default for State {
             query: String::new(),
             name: "Liquid".into(),
             password: "glasshouse".into(),
-            notes:
-                "Fields of several lines wrap and scroll.\nSelect with the mouse or Shift and the arrow keys."
-                    .into(),
+            notes: NOTES.into(),
         }
     }
 }
 
-pub fn show(state: &mut State, ui: &mut Ui) {
+pub fn show(state: &mut State, ui: &mut Ui, phone: bool) {
+    // The start text names what the layout has: a finger or a mouse.
+    if phone && state.notes == NOTES {
+        state.notes = NOTES_TOUCH.into();
+    } else if !phone && state.notes == NOTES_TOUCH {
+        state.notes = NOTES.into();
+    }
     section(ui, "Search", |ui| {
         ui.search_field(&mut state.query, "Search");
     });
 
     section(ui, "One line", |ui| {
-        hint(ui, "Ctrl+Z undoes a word at a time. Input methods show their text at the caret.");
+        let how = if phone {
+            "Input methods show their text at the caret."
+        } else {
+            "Ctrl+Z undoes a word at a time. Input methods show their text at the caret."
+        };
+        hint(ui, how);
         ui.add(TextEdit::new(&mut state.name).hint("Name").icon(Icon::User));
         ui.add(TextEdit::new(&mut state.password).hint("Password").password().icon(Icon::Eye));
     });

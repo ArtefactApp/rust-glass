@@ -18,7 +18,8 @@ pub struct State {
 
 pub fn show(state: &mut State, marks: &mut Marks, ui: &mut Ui) {
     section(ui, "Segmented controls", |ui| {
-        hint(ui, "Click a segment, or drag the selection. It lifts into a lens on the way.");
+        let tap = if ui.ctx.input.touch { "Tap" } else { "Click" };
+        hint(ui, &format!("{tap} a segment, or drag the selection. It lifts into a lens on the way."));
         let library = ui.segmented(&mut state.library, &["For You", "Library"]);
         marks.set("segmented control", library.rect);
         ui.segmented(&mut state.period, &["Day", "Week", "Month", "Year"]);
@@ -31,14 +32,17 @@ pub fn show(state: &mut State, marks: &mut Marks, ui: &mut Ui) {
         // Centered in a narrow section, as on a phone; at the left otherwise.
         let x = (space.min.x + 230.0).min(space.center().x);
         let center = vec2(x, space.center().y);
-        if ui.clip.contains(center) {
-            TabBar::new(&mut state.tab, &TABS).max_width(space.width()).show_at(
-                ui.ctx,
+        // Part of the page: it scrolls and fades with it, and the floating
+        // bars stay above it. Out of view it is not drawn.
+        let bar = Rect::from_center_size(center, vec2(325.0, 62.0));
+        if ui.clip.intersects(&bar) {
+            TabBar::new(&mut state.tab, &TABS).max_width(space.width()).show_in(
+                ui,
                 Id::new("demo tab bar"),
                 center,
             );
-            marks.set("tab bar", Rect::from_center_size(center, vec2(325.0, 62.0)));
         }
+        marks.set("tab bar", bar);
     });
 
     section(ui, "On a glass panel", |ui| {

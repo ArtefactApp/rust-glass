@@ -35,9 +35,11 @@ impl Default for State {
     }
 }
 
-pub fn show(state: &mut State, marks: &mut Marks, ui: &mut Ui) {
+pub fn show(state: &mut State, marks: &mut Marks, ui: &mut Ui, phone: bool) {
     section(ui, "Horizontal", |ui| {
-        hint(ui, "Swipe sideways, or hold Shift while turning the wheel.");
+        let how =
+            if phone { "Swipe sideways." } else { "Swipe sideways, or hold Shift while turning the wheel." };
+        hint(ui, how);
         ScrollArea::horizontal().id("tiles").height(140.0).fade_sides(28.0, 28.0).show(ui, |ui| {
             for i in 0..24 {
                 let (name, top, bottom) = TILES[i % TILES.len()];
@@ -57,7 +59,9 @@ pub fn show(state: &mut State, marks: &mut Marks, ui: &mut Ui) {
     });
 
     section(ui, "Both directions", |ui| {
-        ScrollArea::both().id("sheet").height(200.0).content_width(1290.0).show(ui, |ui| {
+        // The cells dissolve at the edges they scroll under, instead of being cut.
+        let sheet = ScrollArea::both().id("sheet").height(200.0).content_width(1290.0);
+        sheet.fade(14.0, 14.0).fade_sides(14.0, 14.0).show(ui, |ui| {
             ui.spacing = 0.0;
             for row in 0..40 {
                 ui.horizontal(|ui| {
@@ -88,15 +92,19 @@ pub fn show(state: &mut State, marks: &mut Marks, ui: &mut Ui) {
     section(ui, "100 000 rows", |ui| {
         hint(ui, "Only the rows in view are laid out, so a long list costs as much as a short one.");
         let (_, rect) = ui.scope(|ui| {
-            ScrollArea::new().id("long").height(220.0).show_rows(ui, 32.0, 100_000, |ui, rows| {
+            let long = ScrollArea::new().id("long").height(220.0).fade(14.0, 14.0);
+            long.show_rows(ui, 32.0, 100_000, |ui, rows| {
                 for i in rows {
-                    let width = ui.available_width() - 12.0;
+                    // A touch screen's scroll bar floats over the rows; a
+                    // window's takes a gutter of its own.
+                    let width = ui.available_width() - if phone { 0.0 } else { 12.0 };
                     let rect = ui.allocate(vec2(width, 32.0));
                     let (fill, text, secondary) =
                         (ui.surface.fill_color(), ui.surface.text_color(), ui.surface.secondary_color());
                     let title = ui
                         .layout_text(&format!("Row {}", i + 1), &TextStyle::new(14.0).weight(Weight::Medium));
-                    let code = ui.layout_text(&format!("#{:05X}", i * 7919 % 0xFFFFF), &TextStyle::new(13.0));
+                    let hex = format!("#{:06X}", i * 7919 % 0x100_0000);
+                    let code = ui.layout_text(&hex, &TextStyle::new(13.0));
                     let mut painter = ui.painter();
                     if i % 2 == 0 {
                         painter.fill(rect, 9.0, fill);
@@ -111,7 +119,12 @@ pub fn show(state: &mut State, marks: &mut Marks, ui: &mut Ui) {
     });
 
     section(ui, "Reorder", |ui| {
-        hint(ui, "Drag a task to a new place. Escape puts it back.");
+        let how = if phone {
+            "Drag a task to a new place."
+        } else {
+            "Drag a task to a new place. Escape puts it back."
+        };
+        hint(ui, how);
         ui.spacing = 6.0;
         let (_, rect) = ui.scope(|ui| {
             ui.reorder("tasks", &mut state.tasks, |ui, task| {

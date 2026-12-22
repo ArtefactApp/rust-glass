@@ -32,18 +32,22 @@ impl Default for State {
     }
 }
 
+/// Width of the label before a slider.
+const LABEL: f32 = 110.0;
+
 /// A slider with a fixed width label before it.
 fn labeled_slider(ui: &mut Ui, label: &str, slider: Slider) -> Response {
     ui.horizontal(|ui| {
-        ui.vertical(110.0, |ui| ui.label(label));
+        ui.vertical(LABEL, |ui| ui.label(label));
         ui.add(slider)
     })
 }
 
-pub fn show(state: &mut State, marks: &mut Marks, ui: &mut Ui) {
+pub fn show(state: &mut State, marks: &mut Marks, ui: &mut Ui, phone: bool) {
     section(ui, "Sliders", |ui| {
         hint(ui, "While you drag, the thumb lifts into a clear lens and stretches with the motion.");
-        let width = (ui.available_width() - 200.0).clamp(160.0, 360.0);
+        // As long as the row leaves beside the label, up to 360 points.
+        let width = (ui.available_width() - LABEL - ui.spacing).clamp(80.0, 360.0);
         let volume = labeled_slider(ui, "Volume", Slider::new(&mut state.volume, 0.0..=1.0).width(width));
         marks.set("volume slider", volume.rect);
         labeled_slider(
@@ -65,7 +69,7 @@ pub fn show(state: &mut State, marks: &mut Marks, ui: &mut Ui) {
     });
 
     section(ui, "Switches", |ui| {
-        hint(ui, "Click or drag the thumb.");
+        hint(ui, if phone { "Tap or drag the thumb." } else { "Click or drag the thumb." });
         let wifi = ui.add(Toggle::new(&mut state.wifi).label("Wi-Fi"));
         marks.set("wifi switch", wifi.rect);
         ui.add(Toggle::new(&mut state.bluetooth).label("Bluetooth").tint(Color::BLUE));

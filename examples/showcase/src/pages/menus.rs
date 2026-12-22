@@ -14,14 +14,18 @@ impl Default for State {
     }
 }
 
-pub fn show(state: &mut State, marks: &mut Marks, ui: &mut Ui) {
+pub fn show(state: &mut State, marks: &mut Marks, ui: &mut Ui, phone: bool) {
     section(ui, "Menus", |ui| {
         hint(ui, "The button turns into the menu. Press, slide to an item and release to pick it.");
         ui.horizontal(|ui| {
             let mut close = false;
             let options = MenuButton::new("Options").icon(Icon::Sliders).show(ui, |ui| {
-                close |= ui.add(MenuItem::new("New Folder").icon(Icon::Folder).shortcut("Ctrl N")).clicked();
-                close |= ui.add(MenuItem::new("Duplicate").icon(Icon::Copy).shortcut("Ctrl D")).clicked();
+                // A phone has no keys to press the shortcuts with.
+                let (new_folder, duplicate) = if phone { ("", "") } else { ("Ctrl N", "Ctrl D") };
+                let item = MenuItem::new("New Folder").icon(Icon::Folder).shortcut(new_folder);
+                close |= ui.add(item).clicked();
+                let item = MenuItem::new("Duplicate").icon(Icon::Copy).shortcut(duplicate);
+                close |= ui.add(item).clicked();
                 close |= ui.add(MenuItem::new("Share").icon(Icon::Share)).clicked();
                 ui.separator();
                 for (by_date, name) in [(false, "Sort by Name"), (true, "Sort by Date")] {

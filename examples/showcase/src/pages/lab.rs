@@ -3,6 +3,8 @@
 
 use rust_glass::prelude::*;
 
+use super::{PHONE_MARGIN, value_label};
+
 /// Height of the parameter panel.
 const PANEL_HEIGHT: f32 = 374.0;
 
@@ -32,8 +34,8 @@ pub fn show(state: &mut State, ctx: &mut Context, info: &FrameInfo, area: Rect) 
     let narrow = area.width() < 600.0;
     let height = if narrow { (area.height() * 0.56).max(PANEL_HEIGHT) } else { PANEL_HEIGHT };
     let panel = Rect::from_min_size(
-        vec2(area.min.x + if narrow { 10.0 } else { 0.0 }, area.max.y - 14.0 - height),
-        vec2(area.width() - if narrow { 20.0 } else { 14.0 }, height),
+        vec2(area.min.x + if narrow { PHONE_MARGIN } else { 0.0 }, area.max.y - 14.0 - height),
+        vec2(area.width() - if narrow { 2.0 * PHONE_MARGIN } else { 14.0 }, height),
     );
     // The lens lives in the space above the panel; it starts in its middle
     // when it would be outside, as on a screen smaller than the desktop.
@@ -235,7 +237,8 @@ fn group(ui: &mut Ui, title: &str, sliders: &mut [(&str, &mut f32, f32, f32)]) {
                 ui.add(Slider::new(value, *min..=*max).width((width - 84.0 - 46.0 - 16.0).max(60.0)));
                 // Fine ranges show two decimals, wide ones a whole number.
                 let shown = if *max > 10.0 { format!("{:.0}", **value) } else { format!("{:.2}", **value) };
-                ui.vertical(46.0, |ui| ui.caption(&shown));
+                let size = ui.ctx.theme.caption_size;
+                value_label(ui, 46.0, &shown, size);
             });
         }
     });

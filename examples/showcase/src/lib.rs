@@ -51,6 +51,8 @@ pub struct Showcase {
     wallpaper_image: Option<ImageId>,
     wallpaper_aspect: f32,
     dropped_image: Option<(Vec<u8>, u32, u32)>,
+    /// The image dropped on the window is dark where the titles are.
+    dropped_dark: bool,
     appearance: usize,
     pub covers: Vec<ImageId>,
     pub pages: pages::State,
@@ -80,6 +82,7 @@ impl Showcase {
             wallpaper_image: None,
             wallpaper_aspect: 1.5,
             dropped_image: None,
+            dropped_dark: false,
             appearance: 0,
             covers: Vec::new(),
             pages: pages::State::default(),
@@ -147,6 +150,12 @@ impl Showcase {
             Appearance::Auto => wallpaper_is_dark,
             Appearance::Light => false,
             Appearance::Dark => true,
+        };
+        // Titles drawn straight on the picture follow the picture, not the
+        // theme: a light theme over a dark wallpaper still needs light text.
+        self.pages.backdrop_dark = match art::WALLPAPERS.get(self.wallpaper) {
+            Some(w) => w.dark,
+            None => self.dropped_dark,
         };
 
         let Some(image) = self.wallpaper_image else { return };
@@ -242,6 +251,16 @@ impl App for Showcase {
             Ok(image) => {
                 let image = image.resize(2400, 2400, image::imageops::FilterType::Triangle).to_rgba8();
                 let (width, height) = image.dimensions();
+                // Titles sit at the top: judge the picture by its top third.
+                let (mut sum, mut count) = (0.0f32, 0u32);
+                for y in (0..height / 3).step_by(8) {
+                    for x in (0..width).step_by(8) {
+                        let p = image.get_pixel(x, y).0;
+                        sum += 0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32;
+                        count += 1;
+                    }
+                }
+                self.dropped_dark = count > 0 && sum / count as f32 / 255.0 < 0.5;
                 self.dropped_image = Some((image.into_raw(), width, height));
             }
             Err(e) => ctx.toast(Some(Icon::Warning), format!("Cannot open image: {e}")),

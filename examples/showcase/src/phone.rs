@@ -75,11 +75,14 @@ pub fn show(app: &mut Showcase, ctx: &mut Context, info: &FrameInfo) {
     // Each screen is drawn at rest. While it moves, it is drawn once into a
     // texture and only composited after that, so a slide costs a frame of
     // compositing and not a frame of the whole screen.
-    if t < 0.999 {
+    // The screen a tap or Back is about to bring in is drawn from that very
+    // frame, still out of sight, so its first drawing, the costly one, lands
+    // before the slide and not on its first frame.
+    if t < 0.999 || app.nav.open.is_none() {
         ctx.cached_layer("home", vec2(-0.25 * width * t, 0.0), 1.0 - t, |ctx| home(app, ctx));
     }
     match app.nav.shown {
-        Some(page) if t > 0.001 => {
+        Some(page) if t > 0.001 || app.nav.open.is_some() => {
             ctx.cached_layer("page", vec2(width * (1.0 - t), 0.0), 1.0, |ctx| {
                 page_screen(app, ctx, info, page)
             });
@@ -93,8 +96,10 @@ pub fn show(app: &mut Showcase, ctx: &mut Context, info: &FrameInfo) {
         if app.nav.open.is_some() {
             app.nav.open = None;
             // The slide back starts on the next frame: ask for it now, or
-            // the screen waits for the next touch.
+            // the screen waits for the next touch. Laid out again, this frame
+            // already draws the home screen, out of sight.
             ctx.request_repaint();
+            ctx.request_relayout();
         } else if cfg!(target_os = "android") {
             ctx.host_commands.push(rust_glass::context::HostCommand::Close);
         }
@@ -116,18 +121,19 @@ fn page_screen(app: &mut Showcase, ctx: &mut Context, info: &FrameInfo, page: Pa
 
     let safe = ctx.safe_area;
     let bar = Rect { min: safe.min + vec2(12.0, 6.0), max: vec2(safe.max.x - 12.0, safe.min.y + BAR - 4.0) };
+    let dark = app.pages.backdrop_dark;
     region(ctx, "phone bar", bar, |ui| {
         ui.horizontal(|ui| {
             // The press is seen before the page leaves.
             if ui.add(Button::new("").icon(Icon::ChevronLeft).back_beat()).clicked() {
                 app.nav.open = None;
                 ui.ctx.request_repaint();
+                ui.ctx.request_relayout();
             }
             // Scrolling pages show their title large below the bar.
             if matches!(page, Page::Player | Page::Lab) {
                 let style = TextStyle::new(ui.ctx.theme.body_size + 2.0).weight(Weight::Semibold);
-                let color = ui.surface.text_color();
-                ui.styled_text(page.title(), style, color);
+                pages::on_wallpaper(ui, page.title(), style, dark, 1.0);
             }
         });
     });
@@ -137,17 +143,18 @@ fn home(app: &mut Showcase, ctx: &mut Context) {
     let safe = ctx.safe_area;
     let bottom = safe.max.y.min(ctx.screen.max.y - ctx.keyboard_height);
     let rect = Rect { min: safe.min, max: vec2(safe.max.x, bottom) };
+    let dark = app.pages.backdrop_dark;
     region(ctx, "home", rect, |ui| {
-        ScrollArea::new().id("home").fade(0.0, 28.0).show(ui, |ui| {
-            ui.padded(vec2(16.0, 0.0), |ui| {
+        ScrollArea::new().id("home").fade(28.0, 28.0).show(ui, |ui| {
+            ui.padded(vec2(pages::PHONE_MARGIN, 0.0), |ui| {
                 ui.spacing = 12.0;
                 ui.space(20.0);
+                // The title and the line under it are on the wallpaper, not on
+                // a card.
                 let title = TextStyle::new(ui.ctx.theme.title_size + 10.0).weight(Weight::Bold);
-                let color = ui.surface.text_color();
-                ui.styled_text("rust-glass", title, color);
+                pages::on_wallpaper(ui, "rust-glass", title, dark, 1.0);
                 let sub = TextStyle::new(ui.ctx.theme.body_size);
-                let secondary = ui.surface.secondary_color();
-                ui.styled_text("Liquid glass components", sub, secondary);
+                pages::on_wallpaper(ui, "Liquid glass components", sub, dark, 0.78);
                 ui.space(4.0);
 
                 let columns = ((ui.available_width() + 12.0) / 172.0).floor().clamp(2.0, 4.0) as usize;
@@ -162,6 +169,9 @@ fn home(app: &mut Showcase, ctx: &mut Context) {
                         if i < Page::ALL.len() && card(ui, i, h) {
                             app.nav.open = Some(Page::ALL[i]);
                             ui.ctx.request_repaint();
+                            // Laid out again, this frame already draws the
+                            // page, out of sight.
+                            ui.ctx.request_relayout();
                         }
                     });
                 }
@@ -197,7 +207,9 @@ fn card(ui: &mut Ui, i: usize, h: f32) -> bool {
     let sink = rust_glass::widgets::press::flat_press(ui.ctx, &r);
     let rect = r.rect.scale_from_center(sink, sink);
     let dark = ui.ctx.theme.dark;
-    let fill = ui.ctx.theme.background_color().alpha(if dark { 0.78 } else { 0.86 });
+    // Reduce Transparency keeps the tone and drops what shows through.
+    let solid = ui.ctx.theme.reduce_transparency;
+    let fill = ui.ctx.theme.background_color().alpha(if solid { 1.0 } else if dark { 0.78 } else { 0.86 });
     let accent = ui.ctx.theme.accent;
     let text = ui.surface.text_color();
     let secondary = ui.surface.secondary_color();
