@@ -105,6 +105,6 @@ pub fn show(state: &mut State, marks: &mut Marks, ui: &mut Ui) {
     });
 
     section(ui, "Links", |ui| {
-        ui.hyperlink("rust-glass on GitHub", "https://github.com/MasterKPG/rust-glass");
+        ui.hyperlink("rust-glass on GitHub", "https://github.com/ArtefactApp/rust-glass");
     });
 }

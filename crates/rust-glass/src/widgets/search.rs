@@ -1,8 +1,8 @@
 //! A round glass search button that morphs into a search bar.
 
-use crate::animation::Spring;
+use crate::animation::{Spring, Tuning};
 use crate::context::{Id, Response, Sense};
-use crate::geometry::{Rect, lerp, smoothstep, vec2};
+use crate::geometry::{Rect, Vec2, lerp, smoothstep, vec2};
 use crate::haptics::Feel;
 use crate::icon::Icon;
 use crate::input::Key;
@@ -57,6 +57,10 @@ struct State {
     p: Spring,
     /// The field takes the keyboard on the next frame.
     focus: bool,
+    /// The close button: 0 inside the bar's end, 1 parted from it. It
+    /// leaves and comes back on a spring of its own, as a split button's
+    /// drops do.
+    drop: Spring,
     /// The field's id, once it has been shown.
     field: Option<Id>,
     /// The field had the keyboard last frame.
@@ -107,10 +111,19 @@ impl<'a> SearchButton<'a> {
         let close_w = h;
 
         let m = ui.ctx.motion();
-        let tuning = if s.open { motion::glass::morph(&m) } else { motion::glass::fold(&m) };
+        // The bar unfolds unhurried, with the style's give; closing, it waits
+        // for the close button to drop back into it, then folds away.
+        let tuning = if s.open { m.spring(0.62, 250.0) } else { motion::glass::fold(&m) };
         let tuning = ui.ctx.tuning(tuning);
-        let target = s.open as u32 as f32;
+        let target = (s.open || s.drop.value > 0.35) as u32 as f32;
         if s.p.step_within(target, tuning, ui.ctx.dt, motion::glass::REST) {
+            ui.ctx.request_repaint();
+        }
+        // The close button sets off once the bar is most of the way out, on
+        // the split button's spring, and is back in before the bar folds.
+        let drop_target = (s.open && s.p.value > 0.7) as u32 as f32;
+        let drop_tuning = ui.ctx.tuning(Tuning::new(0.40, 0.72));
+        if s.drop.step_within(drop_target, drop_tuning, ui.ctx.dt, 0.002) {
             ui.ctx.request_repaint();
         }
         // Past the bar's width the swing is a third as large: a bar is wide,
@@ -119,8 +132,8 @@ impl<'a> SearchButton<'a> {
         let pc = p.clamp(0.0, 1.0);
         // The bar swings past its width with the style, never below the button.
         let bar_w = (h + (full - close_w - gap - h) * p).max(h);
-        // The close button drips off the end once the bar is most of the way.
-        let drip = smoothstep(0.35, 0.95, pc);
+        let t = s.drop.value;
+        let drip = t.clamp(0.0, 1.0);
         let width = bar_w + (close_w + gap) * drip;
         let r = ui.allocate_response(vec2(width, h), Sense::Click);
         let rest = Rect::from_min_size(r.rect.min, vec2(h, h));
@@ -147,15 +160,26 @@ impl<'a> SearchButton<'a> {
             Rect::from_min_size(vec2(r.rect.min.x, r.rect.center().y - bar_h * 0.5), vec2(bar_w, bar_h))
         };
 
-        // The close button sets off inside the bar's end and drops away from
-        // it, joined by a neck of glass until it is clear.
-        let close_c = vec2(bar.max.x - h * 0.5 + (gap + close_w) * drip, r.rect.center().y);
-        let close = Rect::from_center_size(close_c, vec2(close_w, close_w) * lerp(0.6, 1.0, drip));
+        // The close button, as a split button's drop: it sets off inside the
+        // bar's end, small, grows as it pulls away, swings a little past its
+        // place, and is joined to the bar by a neck of glass only while it is
+        // on its way.
+        let close_c = vec2(bar.max.x - h * 0.5 + (gap + close_w) * t, r.rect.center().y);
+        let close_rest = Rect::from_center_size(close_c, Vec2::splat(close_w * (0.45 + 0.55 * drip)));
+        let x = ui.interact(
+            id.with("close"),
+            if s.open && drip > 0.5 { close_rest } else { Rect::NOTHING },
+            if s.open { Sense::Click } else { Sense::Hover },
+        );
+        let close_gel = PressEffect::update(ui.ctx, &Response { rect: close_rest, ..x }, if s.open { 1.0 } else { 0.0 });
+        let close = close_gel.rect;
         let mut shapes = vec![GlassShape::new(bar, Corner::Capsule)];
         if drip > 0.001 {
             shapes.push(GlassShape::new(close, Corner::Capsule));
         }
-        let mut g = Glass::group(shapes, ui.ctx.theme.regular).fuse(14.0 * (1.0 - drip) + 0.001);
+        let fuse = 22.0 * smoothstep(0.0, 0.25, drip) * (1.0 - smoothstep(0.55, 0.96, drip));
+        let mut g = Glass::group(shapes, ui.ctx.theme.regular).fuse(fuse.max(0.001));
+        g.glow = close_gel.glow;
         let a = ui.ctx.prepare_glass(id, &mut g, true);
         if p < 0.02 {
             gel.apply(&mut g);
@@ -209,14 +233,14 @@ impl<'a> SearchButton<'a> {
 
         // The close button.
         if drip > 0.05 {
-            let x = ui.interact(id.with("close"), close, Sense::Click);
             if let Some(n) = ui.access(x.id, crate::accessibility::Role::Button, close) {
                 n.label("Close search");
             }
             if x.clicked && s.open {
                 close_search(ui, &mut s, self.text, &mut changed);
             }
-            ui.painter().icon(close.center(), 15.0 * drip, Icon::Close, surface.text_color().fade(drip));
+            let k = close_gel.scale * (0.45 + 0.55 * drip);
+            ui.painter().icon(close.center(), 15.0 * k, Icon::Close, surface.text_color().fade(drip));
         }
 
         if let Some(n) = ui.access(r.id, crate::accessibility::Role::Button, rest)
@@ -230,7 +254,7 @@ impl<'a> SearchButton<'a> {
         if let Some(o) = self.open {
             *o = s.open;
         }
-        let open = s.open || p > 0.01;
+        let open = s.open || p > 0.01 || drip > 0.01;
         ui.ctx.set(key, s);
         SearchResponse { response: r, open, changed, submitted }
     }
