@@ -712,6 +712,9 @@ struct Scratch {
     rects: Vec<[f32; 4]>,
     infos: Vec<u8>,
     copied: Vec<(u32, u32, u32, u32, u32)>,
+    /// For each pass: all its glass captures this frame, so nothing else in
+    /// its backdrop is read and the backdrop need not be loaded.
+    fresh: Vec<bool>,
 }
 
 struct Readback {
@@ -847,6 +850,9 @@ pub struct Renderer {
     clear_pipe_l: wgpu::RenderPipeline,
     /// Draws a cached layer over its wallpaper into a backdrop.
     over_pipe: wgpu::RenderPipeline,
+    /// Draws shapes straight into the window's surface, for frames drawn in
+    /// full without glass.
+    shape_pipe_out: wgpu::RenderPipeline,
     /// The cached layers, kept while not used for the next ones.
     layer_canvases: Vec<LayerCanvas>,
     /// The canvas of each cached layer of the frame.
@@ -1125,6 +1131,8 @@ impl Renderer {
             Some(premultiplied),
             &[],
         );
+        let shape_pipe_out =
+            pipe("shape out", &shape_pl, &shape_mod, ("vs", "fs"), TriangleStrip, output, Some(premultiplied), &[]);
         let over_pipe = pipe(
             "over",
             &blur_pl,
@@ -1237,6 +1245,7 @@ impl Renderer {
             wave_pipe_l,
             clear_pipe_l,
             over_pipe,
+            shape_pipe_out,
             layer_canvases: Vec::new(),
             group_slots: Vec::new(),
             stale: Vec::new(),
@@ -2075,7 +2084,8 @@ impl Renderer {
         sc.lods.clear();
         sc.probe_list.clear();
         sc.probe_ranges.clear();
-        let Scratch { captures, capture_ranges, caps, lods, probe_list, probe_ranges, rects, infos, copied } =
+        sc.fresh.clear();
+        let Scratch { captures, capture_ranges, caps, lods, probe_list, probe_ranges, rects, infos, copied, fresh } =
             &mut sc;
         let mut gi = 0;
         for p in &plan.passes {
@@ -2099,6 +2109,8 @@ impl Renderer {
             }
             let start = captures.len();
             captures.extend_from_slice(caps);
+            let n = p.glass.len();
+            fresh.push(!nothing && n > 0 && dirty.get(gi - n..gi).is_some_and(|d| d.iter().all(|&x| x)));
             capture_ranges.push(start..captures.len());
             lods.push(lod);
             probe_ranges.push(first..probe_list.len() as u32);
@@ -2128,12 +2140,19 @@ impl Renderer {
         let t = self.targets.as_ref().unwrap();
         let size = [w as f32, h as f32];
         let tex_size = [t.tex.0 as f32, t.tex.1 as f32];
+        // A frame of the window drawn in full without glass, such as one that
+        // only composites cached layers, goes straight to the surface: one
+        // pass, where the scene and the copy to the surface take two. The
+        // scene keeps an older frame, so the next frame is drawn in full.
+        let direct = target
+            .filter(|_| !layer && whole && plan.passes.len() == 1 && plan.passes[0].glass.is_empty());
         q.write_buffer(
             &self.globals,
             0,
             bytemuck::bytes_of(&Globals {
                 size,
-                tex_size,
+                // Positions map onto the surface, which is not padded.
+                tex_size: if direct.is_some() { size } else { tex_size },
                 light: data.light,
                 time: data.time,
                 ppp: data.ppp,
@@ -2181,10 +2200,12 @@ impl Renderer {
         let lc = canvas.map(|c| &self.layer_canvases[c]);
         let (shape_pipe, glass_pipe, wave_pipe) = if layer {
             (&self.shape_pipe_l, &self.glass_pipe_l, &self.wave_pipe_l)
+        } else if direct.is_some() {
+            (&self.shape_pipe_out, &self.glass_pipe, &self.wave_pipe)
         } else {
             (&self.shape_pipe, &self.glass_pipe, &self.wave_pipe)
         };
-        let scene_view = lc.map_or(&t.scene_view, |c| &c.view);
+        let scene_view = direct.unwrap_or_else(|| lc.map_or(&t.scene_view, |c| &c.view));
         // The image a shape command binds: an uploaded image, or the texture
         // of a cached layer.
         let image_group = |image: ImageId| -> Option<&wgpu::BindGroup> {
@@ -2199,6 +2220,14 @@ impl Renderer {
         for (pi, p) in passes.iter().enumerate() {
             let level = t.levels.get(pi).and_then(Option::as_ref);
             copied.clear();
+            // A backdrop whose glass all captures again is cleared, not
+            // loaded: on a tiled GPU a load reads the whole texture back in,
+            // whatever the scissor.
+            let keep = if fresh.get(pi).copied().unwrap_or(false) {
+                wgpu::LoadOp::Clear(wgpu::Color::BLACK)
+            } else {
+                wgpu::LoadOp::Load
+            };
             if let Some(lv) = level {
                 for cap in &captures[capture_ranges[pi].clone()] {
                     let c = cap.rect;
@@ -2226,7 +2255,7 @@ impl Renderer {
                             view: &lv.mip_views[0],
                             depth_slice: None,
                             resolve_target: None,
-                            ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                            ops: wgpu::Operations { load: keep, store: wgpu::StoreOp::Store },
                         })],
                         ..Default::default()
                     });
@@ -2269,10 +2298,7 @@ impl Renderer {
                                 view: &lv.mip_views[lod as usize],
                                 depth_slice: None,
                                 resolve_target: None,
-                                ops: wgpu::Operations {
-                                    load: wgpu::LoadOp::Load,
-                                    store: wgpu::StoreOp::Store,
-                                },
+                                ops: wgpu::Operations { load: keep, store: wgpu::StoreOp::Store },
                             })],
                             ..Default::default()
                         });
@@ -2322,7 +2348,11 @@ impl Renderer {
                             view: &t.half_view,
                             depth_slice: None,
                             resolve_target: None,
-                            ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                            // Only what this pass draws is read: no load.
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                store: wgpu::StoreOp::Store,
+                            },
                         })],
                         ..Default::default()
                     });
@@ -2363,14 +2393,22 @@ impl Renderer {
                     resolve_target: None,
                     ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
                 })],
-                timestamp_writes: begin.map(|tm| wgpu::RenderPassTimestampWrites {
-                    query_set: &tm.set,
-                    beginning_of_pass_write_index: Some(0),
-                    end_of_pass_write_index: None,
-                }),
+                timestamp_writes: match (begin, direct.and(time_this)) {
+                    (None, None) => None,
+                    (b, d) => b.or(d).map(|tm| wgpu::RenderPassTimestampWrites {
+                        query_set: &tm.set,
+                        beginning_of_pass_write_index: b.map(|_| 0),
+                        end_of_pass_write_index: d.map(|_| 1),
+                    }),
+                },
                 ..Default::default()
             });
-            rp.set_scissor_rect(scissor.0, scissor.1, scissor.2, scissor.3);
+            if direct.is_some() {
+                // The surface is the window's size; the scene is padded.
+                rp.set_scissor_rect(0, 0, w, h);
+            } else {
+                rp.set_scissor_rect(scissor.0, scissor.1, scissor.2, scissor.3);
+            }
             let mut mode = 0;
             if let (0, Some(c)) = (pi, clear)
                 && let Some(g) = image_group(ImageId(0))
@@ -2438,7 +2476,7 @@ impl Renderer {
             }
         }
 
-        if let Some(target) = target {
+        if let Some(target) = target.filter(|_| direct.is_none()) {
             // Without scene passes the frame starts here.
             let begin = time_this.filter(|_| run.first);
             run.first = false;
@@ -2506,6 +2544,9 @@ impl Renderer {
             }
         }
         damage.dirty = dirty;
+        if direct.is_some() {
+            damage.valid = false;
+        }
         match canvas {
             Some(c) => self.layer_canvases[c].damage = damage,
             None => self.damage = damage,
