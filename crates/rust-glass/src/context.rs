@@ -1322,14 +1322,32 @@ impl Context {
                 if !a.known {
                     changed = true;
                     a.known = true;
-                    // First measurement: adopt without a visible transition.
-                    if self.theme.adaptive && a.frame_young(self.frame) {
-                        a.dark = Spring::default();
+                    // First measurement: adopt without a visible transition,
+                    // the tint and the shadow over busy content alike. The
+                    // shadow fading in a moment after a screen appears read
+                    // as edges darkening late.
+                    if a.frame_young(self.frame) {
+                        if self.theme.adaptive {
+                            a.dark = Spring::default();
+                        }
+                        a.boost = Spring::default();
                     }
+                    a.mean = mean;
+                    a.dev = dev;
+                    continue;
                 }
-                changed |= (a.mean - mean).abs() > 0.012 || (a.dev - dev).abs() > 0.02;
-                a.mean = mean;
-                a.dev = dev;
+                // A change too small to see is kept out. Glass next to glass
+                // reads its neighbour's shadow: following every hair of
+                // change, each moved the other's shadow in turn and the pair
+                // was drawn and measured again frame after frame.
+                if (a.mean - mean).abs() > 0.012 {
+                    a.mean = mean;
+                    changed = true;
+                }
+                if (a.dev - dev).abs() > 0.02 {
+                    a.dev = dev;
+                    changed = true;
+                }
             }
         }
         changed
