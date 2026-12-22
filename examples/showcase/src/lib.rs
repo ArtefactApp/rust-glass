@@ -375,6 +375,19 @@ pub fn main_with_args(args: Vec<String>) {
         }
         return;
     }
+    if let Some(dir) = folder("--audit") {
+        let appearance = match folder("--appearance").as_deref() {
+            Some("light") => 1,
+            Some("dark") => 2,
+            _ => 0,
+        };
+        let _ = capture::MODES.set((appearance, folder("--a11y").unwrap_or_default()));
+        if let Err(e) = capture::audit(&dir) {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if let Some(dir) = folder("--phone") {
         if let Err(e) = capture::phone(&dir) {
             eprintln!("{e}");

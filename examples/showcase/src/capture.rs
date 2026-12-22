@@ -41,6 +41,11 @@ pub(crate) static QUALITY: std::sync::OnceLock<Quality> = std::sync::OnceLock::n
 /// The glass style of headless renders, from `--glass`.
 pub(crate) static GLASS: std::sync::OnceLock<GlassStyle> = std::sync::OnceLock::new();
 
+/// The appearance and accessibility settings of `--audit`, from
+/// `--appearance light|dark` and `--a11y` (a list of reduce-transparency,
+/// increase-contrast, reduce-motion and no-adapt, separated by commas).
+pub(crate) static MODES: std::sync::OnceLock<(usize, String)> = std::sync::OnceLock::new();
+
 /// Pixel size and pixels per point of `--capture` and `--bench`, from
 /// `--size WxH@PPP`, for example the safe area of a phone.
 pub(crate) static SIZE: std::sync::OnceLock<(u32, u32, f32)> = std::sync::OnceLock::new();
@@ -606,6 +611,61 @@ pub fn phone(dir: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Renders the phone layout for a review of every screen: the home screen and
+/// each page from top to bottom, a screen at a time, in the appearance and
+/// accessibility settings of [`MODES`] and the glass style of `--glass`.
+pub fn audit(dir: &str) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let (w, h, ppp) = SIZE.get().copied().unwrap_or((1240, 2772, 3.5));
+    let mut rig = Rig::new(w, h, ppp)?;
+    rig.host.ctx.set_insets([0.0, 139.0 / ppp, 0.0, 56.0 / ppp, 0.0]);
+    if let Some((appearance, a11y)) = MODES.get() {
+        rig.app.appearance = *appearance;
+        let t = &mut rig.host.ctx.theme;
+        for word in a11y.split(',').map(str::trim) {
+            match word {
+                "reduce-transparency" => t.reduce_transparency = true,
+                "increase-contrast" => t.increase_contrast = true,
+                "reduce-motion" => t.reduce_motion = true,
+                "no-adapt" => t.adaptive = false,
+                "" => {}
+                other => return Err(format!("--a11y does not know {other}")),
+            }
+        }
+    }
+    rig.app.wallpaper = DUNES;
+    rig.step(&[Event::Touch(true), Event::PointerMoved(vec2(-50.0, -50.0))]);
+    rig.settle(1.5);
+    let screen = rig.host.ctx.screen;
+    let over = vec2(screen.width() * 0.5, screen.height() * 0.55);
+    let step = screen.height() * 0.7;
+    // A screen at a time until it no longer moves, at most twelve.
+    let shoot = |rig: &mut Rig, name: &str| -> Result<(), String> {
+        let mut last = Vec::new();
+        for k in 0..12 {
+            let px = rig.host.pixels();
+            if px == last {
+                break;
+            }
+            rig.save(&format!("{dir}/{name}_{k:02}.png"))?;
+            last = px;
+            rig.scroll(over, step);
+        }
+        Ok(())
+    };
+    shoot(&mut rig, "home")?;
+    for (i, page) in Page::ALL.iter().enumerate() {
+        rig.app.wallpaper = wallpaper_for(*page);
+        rig.app.nav.open = Some(*page);
+        rig.settle(1.5);
+        let name = format!("page_{i:02}_{}", page.title().to_lowercase().replace([' ', '&'], "_").replace("__", "_"));
+        shoot(&mut rig, &name)?;
+        rig.app.nav.open = None;
+        rig.settle(1.0);
+    }
+    Ok(())
+}
+
 /// Renders the morph menu frame by frame at Bouncy and Jelly: opening,
 /// dismissed, and closing on a chosen row. Frames are 1/60 s apart.
 pub fn morph(dir: &str) -> Result<(), String> {
@@ -628,7 +688,8 @@ pub fn morph(dir: &str) -> Result<(), String> {
         rig.move_to(away);
         shoot(&mut rig, "open", 48)?;
         rig.click(away);
-        shoot(&mut rig, "dismiss", 36)?;
+        // Two seconds: glass still settling after the menu folded shows.
+        shoot(&mut rig, "dismiss", 120)?;
         rig.settle(1.0);
         rig.click(button.center());
         rig.move_to(away);
