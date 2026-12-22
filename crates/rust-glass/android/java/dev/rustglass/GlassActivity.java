@@ -7,6 +7,8 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.PerformanceHintManager;
 import android.os.Process;
 import android.text.Editable;
@@ -15,6 +17,7 @@ import android.util.Log;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.view.ActionMode;
+import android.view.Choreographer;
 import android.view.Display;
 import android.view.HapticFeedbackConstants;
 import android.view.Menu;
@@ -87,6 +90,66 @@ public class GlassActivity extends GameActivity {
 
     private static native void nativeTextCommand(int command);
 
+    private static native void nativeVsync(long frameNanos, long presentNanos);
+
+    // ----- frames on the display's refresh -----
+
+    /** The library wants a frame on every refresh. */
+    private volatile boolean vsyncWanted;
+    /** A callback is waiting for the next refresh. Main thread only. */
+    private boolean vsyncPosted;
+    /** Time between refreshes, in nanoseconds, for Androids before 13. */
+    private volatile long refreshNanos = 8_333_333L;
+    private final Choreographer.FrameCallback frameCallback =
+            frameNanos -> onVsync(frameNanos, frameNanos + refreshNanos);
+
+    /**
+     * Frames on the display's refresh, as Android's own UI draws: while the
+     * library animates, every refresh hands it the time the frame it draws
+     * now will show. {@code "1"} starts them, {@code "0"} stops them. Called
+     * by the library when that changes.
+     */
+    public String glassWantVsync(String on) {
+        boolean want = "1".equals(on);
+        vsyncWanted = want;
+        if (want) {
+            runOnUiThread(this::postVsync);
+        }
+        return "1";
+    }
+
+    private void postVsync() {
+        if (!vsyncWanted || vsyncPosted) {
+            return;
+        }
+        vsyncPosted = true;
+        if (Build.VERSION.SDK_INT >= 33) {
+            Vsync.post(this);
+        } else {
+            Display display = Build.VERSION.SDK_INT >= 30 ? getDisplay() : getWindowManager().getDefaultDisplay();
+            if (display != null && display.getRefreshRate() > 1.0f) {
+                refreshNanos = Math.round(1_000_000_000.0 / display.getRefreshRate());
+            }
+            Choreographer.getInstance().postFrameCallback(frameCallback);
+        }
+    }
+
+    private void onVsync(long frameNanos, long presentNanos) {
+        vsyncPosted = false;
+        nativeVsync(frameNanos, presentNanos);
+        postVsync();
+    }
+
+    /** Android 13 and later: the time the frame will show, from the system. */
+    private static final class Vsync {
+        static void post(GlassActivity activity) {
+            Choreographer.getInstance().postVsyncCallback(data -> {
+                Choreographer.FrameTimeline t = data.getPreferredFrameTimeline();
+                activity.onVsync(data.getFrameTimeNanos(), t.getExpectedPresentationTimeNanos());
+            });
+        }
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         passEnvironment();
@@ -149,8 +212,15 @@ public class GlassActivity extends GameActivity {
             return "0";
         }
         try {
+            // The rate the window asked for (the highest), not the one the
+            // display happens to run at as the app starts, often 60 Hz.
             Display display = getDisplay();
             float refreshRate = display == null ? 60.0f : display.getRefreshRate();
+            if (display != null) {
+                for (Display.Mode m : display.getSupportedModes()) {
+                    refreshRate = Math.max(refreshRate, m.getRefreshRate());
+                }
+            }
             long targetNanos = Math.round(1_000_000_000.0 / Math.max(60.0, refreshRate));
             performanceHintSession = PerformanceHints.start(this, targetNanos);
             if (performanceHintSession == null) {
@@ -457,6 +527,31 @@ public class GlassActivity extends GameActivity {
      * throttles them.
      */
     public void glassFeel(int feel) {
+        haptics().post(() -> playFeel(feel));
+    }
+
+    /** {@code count} rising ticks, {@code gap} ms apart. Called by the library. */
+    public void glassCascade(int count, int gap) {
+        haptics().post(() -> playCascade(count, gap));
+    }
+
+    /**
+     * Haptics play on a thread of their own: a call to the vibrator service
+     * takes a millisecond or more, which the render thread, calling us, would
+     * otherwise lose from its frame.
+     */
+    private Handler hapticsHandler;
+
+    private synchronized Handler haptics() {
+        if (hapticsHandler == null) {
+            HandlerThread thread = new HandlerThread("glass haptics");
+            thread.start();
+            hapticsHandler = new Handler(thread.getLooper());
+        }
+        return hapticsHandler;
+    }
+
+    private void playFeel(int feel) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && RichHaptics.play(this, feel)) {
             return;
         }
@@ -480,8 +575,7 @@ public class GlassActivity extends GameActivity {
         playConstant(constant, feel == 5 || feel == 6);
     }
 
-    /** {@code count} rising ticks, {@code gap} ms apart. Called by the library. */
-    public void glassCascade(int count, int gap) {
+    private void playCascade(int count, int gap) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && RichHaptics.cascade(this, count, gap)) {
             return;
         }

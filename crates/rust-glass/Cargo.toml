@@ -35,3 +35,4 @@ android-activity = { version = "0.6.1", features = ["game-activity"] }
 accesskit_winit = { version = "0.34.2", features = ["accesskit_android"] }
 jni = "0.22"
 android_logger = "0.15"
+libc = "0.2"

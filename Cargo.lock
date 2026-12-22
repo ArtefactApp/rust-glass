@@ -2222,6 +2222,7 @@ dependencies = [
  "bytemuck",
  "cosmic-text",
  "jni 0.22.4",
+ "libc",
  "log",
  "pollster",
  "unicode-segmentation",

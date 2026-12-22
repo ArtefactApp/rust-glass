@@ -256,6 +256,8 @@ struct Host<A: App> {
     #[cfg(target_os = "android")]
     performance_hint: bool,
     #[cfg(target_os = "android")]
+    pacing: crate::android::Pacing,
+    #[cfg(target_os = "android")]
     keyboard: crate::android::Keyboard,
     #[cfg(target_os = "android")]
     text_toolbar: crate::android::TextToolbarHost,
@@ -334,6 +336,8 @@ fn run_on(
         android,
         #[cfg(target_os = "android")]
         performance_hint,
+        #[cfg(target_os = "android")]
+        pacing: crate::android::Pacing::new(),
         #[cfg(target_os = "android")]
         keyboard: Default::default(),
         #[cfg(target_os = "android")]
@@ -448,6 +452,8 @@ impl<A: App> Host<A> {
             surface.configure(&live.gpu.device, config);
         }
         let now = Instant::now();
+        #[cfg(target_os = "android")]
+        self.pacing.begin_work();
         let mut interval = 0.0;
         if self.was_animating {
             interval = (now - self.last).as_secs_f32() * 1000.0;
@@ -482,6 +488,9 @@ impl<A: App> Host<A> {
         let size = vec2(width as f32, height as f32) / ppp;
         let events = std::mem::take(&mut self.events);
         let time = (now - self.start).as_secs_f64();
+        // Animated for the time the frame will show.
+        #[cfg(target_os = "android")]
+        let time = self.pacing.time(time);
         run_ui(&mut self.ctx, &mut self.app, &self.info, size, ppp, time, &events);
         if self.ctx.accessibility() {
             let (ctx, title) = (&self.ctx, &self.options.title);
@@ -564,9 +573,10 @@ impl<A: App> Host<A> {
         self.info.encode_ms = smooth(self.info.encode_ms, encode_ms);
         #[cfg(target_os = "android")]
         if self.performance_hint {
-            // The GPU's time comes a frame or two late; close enough for the
-            // system to raise its clock while an animation runs.
-            let cpu = ((ui_ms + encode_ms).max(0.0) * 1_000_000.0) as i64;
+            // The thread's own work, without the time it waited for the GPU
+            // or the display; the GPU's time comes a frame or two late, close
+            // enough for the system to raise its clock while an animation runs.
+            let cpu = self.pacing.work_nanos();
             let gpu =
                 live.renderer.frame_stats.gpu_ms_last.map_or(0, |ms| (ms.max(0.0) * 1_000_000.0) as i64);
             crate::android::report_frame_work(&self.android, cpu, gpu);
@@ -974,10 +984,19 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
             self.redraw = true;
         }
         if self.redraw {
+            // While it animates, one frame per refresh: the activity wakes
+            // the loop on the next one.
+            #[cfg(target_os = "android")]
+            if !self.pacing.ready(&self.android, self.was_animating) {
+                el.set_control_flow(ControlFlow::Wait);
+                return;
+            }
             live.window.request_redraw();
             el.set_control_flow(ControlFlow::Wait);
             return;
         }
+        #[cfg(target_os = "android")]
+        self.pacing.idle(&self.android);
         // Nothing to draw, but measurements may still be on their way.
         let mut until = self.wake_at;
         if live.renderer.stats_pending() {

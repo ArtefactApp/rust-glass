@@ -8,7 +8,7 @@
 
 use std::ffi::c_void;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU64, Ordering};
 
 use android_activity::AndroidApp;
 use android_activity::input::{ImeOptions, InputType, TextInputAction, TextInputState, TextSpan};
@@ -47,6 +47,148 @@ pub extern "system" fn Java_dev_rustglass_GlassActivity_nativeInsets(
     INSETS_CHANGED.store(true, Ordering::Release);
     if let Some(w) = WAKER.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         w.wake();
+    }
+}
+
+/// Refreshes of the display seen since the start, and when the frame drawn
+/// for the last one will show, in nanoseconds of the monotonic clock.
+static VSYNC_COUNT: AtomicU64 = AtomicU64::new(0);
+static VSYNC_PRESENT: AtomicI64 = AtomicI64::new(0);
+
+/// Called by `GlassActivity` on its main thread on every refresh of the
+/// display while frames are wanted (see [`want_vsync`]).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_rustglass_GlassActivity_nativeVsync(
+    _env: *mut c_void,
+    _this: *mut c_void,
+    _frame_nanos: i64,
+    present_nanos: i64,
+) {
+    VSYNC_PRESENT.store(present_nanos, Ordering::Relaxed);
+    VSYNC_COUNT.fetch_add(1, Ordering::Release);
+    if let Some(w) = WAKER.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        w.wake();
+    }
+}
+
+/// The number of refreshes seen so far, and when the frame drawn for the
+/// last one will show, in nanoseconds of the monotonic clock.
+pub(crate) fn vsync() -> (u64, i64) {
+    (VSYNC_COUNT.load(Ordering::Acquire), VSYNC_PRESENT.load(Ordering::Relaxed))
+}
+
+/// Starts or stops the refresh callbacks of the activity.
+pub(crate) fn want_vsync(app: &AndroidApp, on: bool) -> bool {
+    call_activity(app, "glassWantVsync", Some(if on { "1" } else { "0" })).as_deref() == Some("1")
+}
+
+/// Nanoseconds of the monotonic clock, the clock of the refresh times.
+pub(crate) fn monotonic_nanos() -> i64 {
+    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: a valid pointer to a timespec.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
+    t.tv_sec * 1_000_000_000 + t.tv_nsec
+}
+
+/// CPU time used by the calling thread, in nanoseconds: the work of a frame,
+/// without the time it waited.
+pub(crate) fn thread_cpu_nanos() -> i64 {
+    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: a valid pointer to a timespec.
+    unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) };
+    t.tv_sec * 1_000_000_000 + t.tv_nsec
+}
+
+/// Gives the calling thread, the one that draws, the priority Android gives
+/// the threads that draw its own UI (urgent display), so a busy core does not
+/// delay a frame.
+pub(crate) fn raise_render_priority() {
+    // SAFETY: plain system calls on the calling thread.
+    let ok = unsafe { libc::setpriority(libc::PRIO_PROCESS, libc::gettid() as libc::id_t, -8) } == 0;
+    if !ok {
+        log::debug!("could not raise the render thread's priority");
+    }
+}
+
+/// Frames on the display's refresh, as Android's own UI draws them. While
+/// the app animates, a frame is drawn once per refresh, for the time it will
+/// show; drawn as fast as the GPU allowed, frames came 3 to 14 ms apart and
+/// motion stepped unevenly even when none was missed. A frame after the app
+/// was idle, such as the first of a touch, is drawn at once.
+pub(crate) struct Pacing {
+    /// The activity sends refreshes.
+    on: bool,
+    /// The last refresh a frame was drawn for.
+    seen: u64,
+    /// This frame is drawn for a refresh, not at once.
+    fresh: bool,
+    /// The monotonic clock when the app started, in nanoseconds.
+    start: i64,
+    /// The time of the last frame, in seconds since the start.
+    last: f64,
+    /// The thread's CPU time when the frame began.
+    cpu: i64,
+}
+
+impl Pacing {
+    /// Call it on the thread that draws, as the app starts.
+    pub(crate) fn new() -> Self {
+        raise_render_priority();
+        Self { on: false, seen: 0, fresh: false, start: monotonic_nanos(), last: 0.0, cpu: 0 }
+    }
+
+    /// Returns `true` when a frame that is wanted may be drawn now. While
+    /// the app `animating`, that is once per refresh of the display.
+    pub(crate) fn ready(&mut self, app: &AndroidApp, animating: bool) -> bool {
+        if !animating {
+            return true;
+        }
+        if !self.on {
+            self.on = want_vsync(app, true);
+            if !self.on {
+                return true;
+            }
+        }
+        let (count, _) = vsync();
+        if count == self.seen {
+            return false;
+        }
+        self.seen = count;
+        self.fresh = true;
+        true
+    }
+
+    /// Nothing more to draw: no refreshes until the app animates again.
+    pub(crate) fn idle(&mut self, app: &AndroidApp) {
+        if self.on {
+            want_vsync(app, false);
+            self.on = false;
+        }
+    }
+
+    /// The time of a frame drawn `now` seconds after the start: when it will
+    /// show, if a refresh drives it. Never earlier than the last frame's.
+    pub(crate) fn time(&mut self, now: f64) -> f64 {
+        let mut t = now;
+        if std::mem::take(&mut self.fresh) {
+            let (_, present) = vsync();
+            if present > self.start {
+                t = (present - self.start) as f64 / 1e9;
+            }
+        }
+        t = t.max(self.last);
+        self.last = t;
+        t
+    }
+
+    /// Marks the start of a frame's work.
+    pub(crate) fn begin_work(&mut self) {
+        self.cpu = thread_cpu_nanos();
+    }
+
+    /// The CPU time the frame has used so far, without the time it waited.
+    pub(crate) fn work_nanos(&self) -> i64 {
+        (thread_cpu_nanos() - self.cpu).max(1)
     }
 }
 
