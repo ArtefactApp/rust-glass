@@ -550,6 +550,12 @@ impl<A: App> Host<A> {
                 self.redraw = true;
                 return;
             }
+            // Nothing can be shown until `WindowEvent::Occluded(false)` asks
+            // for a frame. Trying again before then would keep a core busy.
+            C::Occluded => {
+                self.was_animating = false;
+                return;
+            }
             _ => {
                 self.redraw = !live.window.is_minimized().unwrap_or(false);
                 return;

@@ -4,6 +4,9 @@ All notable changes are listed here. Format: Keep a Changelog.
 
 ## [Unreleased]
 
+### Fixed
+- A window covered by another one on macOS no longer keeps a CPU core busy. It waits until it can be seen again.
+
 ## [0.5.0] - 2026-12-18
 
 ### Changed
