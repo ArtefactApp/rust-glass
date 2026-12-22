@@ -69,12 +69,26 @@ pub struct TextStyle {
     pub wrap: Option<f32>,
     /// Alignment of wrapped lines.
     pub align: TextAlign,
+    /// Keeps one line and cuts it with an ellipsis at this width in points.
+    /// `None` keeps all of it. See [`TextStyle::truncate`].
+    pub truncate: Option<f32>,
+    /// Cuts wrapped text with an ellipsis after this many lines. It needs
+    /// [`TextStyle::wrap`]. See [`TextStyle::max_lines`].
+    pub max_lines: Option<u16>,
 }
 
 impl TextStyle {
     /// Creates a regular, unwrapped style of `size` points.
     pub fn new(size: f32) -> Self {
-        Self { size, weight: Weight::Regular, mono: false, wrap: None, align: TextAlign::Left }
+        Self {
+            size,
+            weight: Weight::Regular,
+            mono: false,
+            wrap: None,
+            align: TextAlign::Left,
+            truncate: None,
+            max_lines: None,
+        }
     }
     /// Sets the weight.
     pub fn weight(mut self, weight: Weight) -> Self {
@@ -94,6 +108,19 @@ impl TextStyle {
     /// Sets the alignment of wrapped lines.
     pub fn align(mut self, align: TextAlign) -> Self {
         self.align = align;
+        self
+    }
+    /// Keeps the text on one line and cuts it with "…" where it would pass
+    /// `max_width` points. Text that fits is left as it is. The layout is
+    /// cached like any other, so pass the same width every frame.
+    pub fn truncate(mut self, max_width: f32) -> Self {
+        self.truncate = Some(max_width);
+        self
+    }
+    /// Cuts wrapped text with "…" after `lines` lines. Set the width with
+    /// [`TextStyle::wrap`].
+    pub fn max_lines(mut self, lines: u16) -> Self {
+        self.max_lines = Some(lines);
         self
     }
 }
@@ -386,6 +413,8 @@ impl TextEngine {
         st.mono.hash(&mut h);
         st.wrap.map(f32::to_bits).hash(&mut h);
         st.align.hash(&mut h);
+        st.truncate.map(f32::to_bits).hash(&mut h);
+        st.max_lines.hash(&mut h);
         let key = h.finish();
         if let Some((l, used, at)) = self.layouts.get_mut(&key) {
             (*used, *at) = (self.frame, self.time);
@@ -397,6 +426,51 @@ impl TextEngine {
     }
 
     fn shape(&mut self, text: &str, st: &TextStyle) -> TextLayout {
+        if let Some(max) = st.truncate {
+            return self.shape_truncated(text, st, max);
+        }
+        let l = self.shape_text(text, st);
+        match (st.wrap, st.max_lines) {
+            (Some(_), Some(n)) if l.lines.len() > n.max(1) as usize => {
+                self.shape_clamped(text, st, l, n.max(1) as usize)
+            }
+            _ => l,
+        }
+    }
+
+    /// One line of `text`, cut with an ellipsis where it passes `max` points.
+    fn shape_truncated(&mut self, text: &str, st: &TextStyle, max: f32) -> TextLayout {
+        let flat = TextStyle { wrap: None, truncate: None, max_lines: None, ..*st };
+        let full = self.shape_text(text, &flat);
+        if full.size.x <= max && full.lines.len() <= 1 {
+            return full;
+        }
+        let room = (max - self.shape_text("…", &flat).size.x).max(0.0);
+        // The last place to cut that leaves room for the ellipsis.
+        let cut = full.lines[0].stops.iter().rev().find(|s| s.1 <= room).map_or(0, |s| s.0);
+        let head = text[..cut.min(text.len())].trim_end();
+        self.shape_text(&format!("{head}…"), &flat)
+    }
+
+    /// `full`, wrapped text of more than `lines` lines, cut after `lines`
+    /// with an ellipsis.
+    fn shape_clamped(&mut self, text: &str, st: &TextStyle, full: TextLayout, lines: usize) -> TextLayout {
+        let mut end = full.lines[lines - 1].end.min(text.len());
+        let mut out = full;
+        // The ellipsis may push the last word onto another line: take
+        // characters back until it fits.
+        for _ in 0..48 {
+            let head = text[..end].trim_end();
+            out = self.shape_text(&format!("{head}…"), st);
+            if out.lines.len() <= lines || head.is_empty() {
+                break;
+            }
+            end = head.char_indices().next_back().map_or(0, |(i, _)| i);
+        }
+        out
+    }
+
+    fn shape_text(&mut self, text: &str, st: &TextStyle) -> TextLayout {
         let ppp = self.ppp;
         let px = st.size * ppp;
         let line_h = (px * 1.28).round();
@@ -588,6 +662,38 @@ mod tests {
         let typed = t.layout("ab\nc", &TextStyle::new(16.0));
         assert_eq!(l.caret(3).1, typed.caret(3).1);
         assert_eq!(l.size.y, typed.size.y);
+    }
+
+    #[test]
+    fn truncate_cuts_with_an_ellipsis_and_leaves_short_text_alone() {
+        let mut t = TextEngine::new();
+        let long = "A very long title that cannot possibly fit";
+        let plain = t.layout(long, &TextStyle::new(14.0));
+        let cut = t.layout(long, &TextStyle::new(14.0).truncate(90.0));
+        assert!(plain.size.x > 150.0, "{}", plain.size.x);
+        assert!(cut.size.x <= 90.5 && cut.size.x > 60.0, "cut to {}", cut.size.x);
+        assert_eq!(cut.lines.len(), 1);
+        assert!(cut.glyphs.len() < plain.glyphs.len());
+        // The same request is the same layout.
+        let again = t.layout(long, &TextStyle::new(14.0).truncate(90.0));
+        assert!(Rc::ptr_eq(&cut, &again));
+        // Text that fits keeps all its glyphs.
+        let fits = t.layout("Short", &TextStyle::new(14.0).truncate(90.0));
+        assert_eq!(fits.glyphs.len(), t.layout("Short", &TextStyle::new(14.0)).glyphs.len());
+        // A box too small for anything shows the ellipsis alone.
+        let none = t.layout(long, &TextStyle::new(14.0).truncate(2.0));
+        assert_eq!(none.glyphs.len(), 1);
+    }
+
+    #[test]
+    fn max_lines_keeps_wrapped_text_to_its_lines() {
+        let mut t = TextEngine::new();
+        let long = "Saved to the library, together with every photo that was taken on the trip to the coast";
+        let wrapped = t.layout(long, &TextStyle::new(14.0).wrap(140.0));
+        assert!(wrapped.lines.len() > 2, "{}", wrapped.lines.len());
+        let cut = t.layout(long, &TextStyle::new(14.0).wrap(140.0).max_lines(2));
+        assert_eq!(cut.lines.len(), 2);
+        assert!(cut.size.x <= 140.5);
     }
 
     #[test]

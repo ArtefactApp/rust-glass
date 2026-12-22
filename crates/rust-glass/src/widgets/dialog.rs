@@ -6,7 +6,7 @@ use crate::context::{Context, Id, Order, Sense};
 use crate::geometry::{Rect, Vec2, lerp, smoothstep, vec2};
 use crate::input::Key;
 use crate::material::{Corner, Glass};
-use crate::text::TextStyle;
+use crate::text::{TextStyle, Weight};
 use crate::ui::Ui;
 use crate::widgets::button::{Button, ButtonKind};
 use crate::widgets::popup::{BLUR_WHILE_FORMING, forming_blur};
@@ -26,7 +26,10 @@ pub fn alert(
     let w = 300.0;
     modal(ctx, id, open, w, |ui| {
         ui.align = crate::ui::Align::Center;
-        ui.subheading(title);
+        // A title that wraps is centered, like the message.
+        let title_style = TextStyle::new(17.0).weight(Weight::Semibold).align(crate::text::TextAlign::Center);
+        let tc = ui.surface.text_color();
+        ui.styled_text(title, title_style, tc);
         let c = ui.surface.secondary_color();
         let st = TextStyle::new(ui.ctx.theme.body_size).align(crate::text::TextAlign::Center);
         ui.styled_text(message, st, c);
@@ -34,15 +37,29 @@ pub fn alert(
         let n = buttons.len().max(1);
         let gap = 10.0;
         let bw = (ui.available_width() - gap * (n as f32 - 1.0)) / n as f32;
+        // Side by side while every label fits its button (a label and its
+        // padding, as a button sets them); else full width one above the
+        // other, the main action first and the first button last, as on iOS.
+        let fits = buttons.iter().all(|b| ui.ctx.measure(b, 14.0, Weight::Semibold).x + 30.0 <= bw);
         ui.spacing = gap;
-        ui.horizontal(|ui| {
-            for (i, b) in buttons.iter().enumerate() {
+        if fits {
+            ui.horizontal(|ui| {
+                for (i, b) in buttons.iter().enumerate() {
+                    let kind = if i + 1 == n { ButtonKind::Prominent } else { ButtonKind::Glass };
+                    if ui.add(Button::new(b).kind(kind).width(bw)).clicked {
+                        out = Some(i);
+                    }
+                }
+            });
+        } else {
+            let full = ui.available_width();
+            for (i, b) in buttons.iter().enumerate().rev() {
                 let kind = if i + 1 == n { ButtonKind::Prominent } else { ButtonKind::Glass };
-                if ui.add(Button::new(b).kind(kind).width(bw)).clicked {
+                if ui.add(Button::new(b).kind(kind).width(full)).clicked {
                     out = Some(i);
                 }
             }
-        });
+        }
     });
     if out.is_some() {
         *open = false;
@@ -75,17 +92,19 @@ pub fn modal(ctx: &mut Context, id: Id, open: &mut bool, width: f32, f: impl FnO
     let k = t.clamp(0.0, 1.0);
     let layer = ctx.layer(id, Order::Modal);
     let screen = ctx.screen;
+    // Centered above the keyboard and between the system bars.
+    let middle = ctx.usable_area().center();
     ctx.interact(id.with("dim"), screen, Rect::EVERYTHING, layer, Sense::Click);
     let h = s.h.max(80.0);
     let scale = lerp(1.16, 1.0, t);
-    let r = Rect::from_center_size(screen.center(), vec2(width, h) * scale);
+    let r = Rect::from_center_size(middle, vec2(width, h) * scale);
     let mut g = Glass::new(r, Corner::Radius(30.0), ctx.theme.thick).presence(k);
     g.material.blur *= 1.4;
     let a = ctx.prepare_glass(id, &mut g, false);
     let mut p = ctx.painter(layer, screen.expand(64.0));
     p.fill(screen.expand(64.0), 0.0, Color::black(0.28 * k));
     p.glass(&g);
-    let inner = Rect::from_center_size(screen.center(), vec2(width, h)).shrink(20.0);
+    let inner = Rect::from_center_size(middle, vec2(width, h)).shrink(20.0);
     let mut ui = Ui::new(ctx, layer, id, inner);
     ui.max_rect.max.y = 1.0e5;
     ui.opacity = smoothstep(0.35, 1.0, k);
@@ -121,6 +140,10 @@ pub fn sheet(ctx: &mut Context, id: Id, open: &mut bool, width: f32, height: f32
         s.init = true;
     }
     let screen = ctx.screen;
+    // It rests above the keyboard and the gesture bar, and is never taller
+    // than the room there is.
+    let area = ctx.usable_area();
+    let height = height.min((area.height() - 14.0).max(80.0));
     let travel = height + 40.0;
     let layer = ctx.layer(id, Order::Modal);
     let target = if *open { s.drag / travel } else { 1.0 };
@@ -134,8 +157,8 @@ pub fn sheet(ctx: &mut Context, id: Id, open: &mut bool, width: f32, height: f32
         return;
     }
     let k = (1.0 - s.y.value).clamp(0.0, 1.0);
-    let top = screen.max.y - height - 14.0 + s.y.value * travel;
-    let r = Rect::from_min_size(vec2(screen.center().x - width * 0.5, top), vec2(width, height));
+    let top = area.max.y - height - 14.0 + s.y.value * travel;
+    let r = Rect::from_min_size(vec2(area.center().x - width * 0.5, top), vec2(width, height));
     let dim = ctx.interact(id.with("dim"), screen, Rect::EVERYTHING, layer, Sense::Click);
     ctx.interact(id.with("block"), r, Rect::EVERYTHING, layer, Sense::Hover);
     let grip = Rect::from_min_size(r.min, vec2(width, 34.0));
@@ -178,5 +201,38 @@ pub fn sheet(ctx: &mut Context, id: Id, open: &mut bool, width: f32, height: f32
     ctx.set(id, s);
     if *open && ctx.input.take_key(Key::Escape) {
         *open = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Centers of the buttons of an alert at rest, in points.
+    fn button_centers(title: &str, buttons: &[&str]) -> Vec<Vec2> {
+        let mut ctx = Context::new();
+        ctx.set_accessibility(true);
+        let mut open = true;
+        for i in 0..90 {
+            ctx.begin_frame(vec2(360.0, 640.0), 1.0, i as f64 / 60.0, &[]);
+            alert(&mut ctx, Id::new("alert"), &mut open, title, "Message.", buttons);
+            ctx.end_frame();
+        }
+        let nodes = ctx.access_nodes();
+        nodes.iter().filter(|n| n.role == crate::accessibility::Role::Button).map(|n| n.rect.center()).collect()
+    }
+
+    #[test]
+    fn buttons_share_a_row_while_their_labels_fit() {
+        let c = button_centers("Delete Album?", &["Cancel", "Delete"]);
+        assert_eq!(c.len(), 2, "{c:?}");
+        assert!((c[0].y - c[1].y).abs() < 0.5 && c[0].x < c[1].x, "{c:?}");
+    }
+
+    #[test]
+    fn buttons_stack_full_width_when_a_label_does_not_fit() {
+        let c = button_centers("Delete this album?", &["Keep it for now, thank you", "Delete everything now"]);
+        assert_eq!(c.len(), 2, "{c:?}");
+        assert!((c[0].x - c[1].x).abs() < 0.5 && (c[0].y - c[1].y).abs() > 30.0, "{c:?}");
     }
 }

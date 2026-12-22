@@ -91,7 +91,9 @@ impl<'a> Window<'a> {
         if drag.double_clicked {
             s.folded = !s.folded;
         }
-        s.pos = Rect::from_min_size(s.pos, vec2(self.width, bar_h)).clamp_inside(ctx.screen).min;
+        // The bar stays within reach: clear of the system bars and of the
+        // keyboard.
+        s.pos = Rect::from_min_size(s.pos, vec2(self.width, bar_h)).clamp_inside(ctx.usable_area()).min;
         // The window is rigid, everything in it moves as one. Lifting it only
         // deepens its shadow.
         let held = ctx.animate_bool(id.with("held"), drag.held, Tuning::SMOOTH).max(0.0);
@@ -106,21 +108,30 @@ impl<'a> Window<'a> {
         g.material.shadow_y *= 1.0 + 0.3 * held;
         let a = ctx.prepare_glass(id, &mut g, false);
         let op = smoothstep(0.3, 0.9, k);
-        let title = ctx.text.layout(self.title, &TextStyle::new(14.0).weight(Weight::Semibold));
+        // The title keeps clear of the buttons: centered in the bar while it
+        // fits between them, else in the room they leave, and cut to it.
+        let (zone_l, zone_r) = (if self.open.is_some() { 48.0 } else { 16.0 }, 48.0);
+        let room = (self.width - zone_l - zone_r).max(40.0);
+        let style = TextStyle::new(14.0).weight(Weight::Semibold);
+        let mut title = ctx.text.layout(self.title, &style);
+        if title.size.x > room {
+            title = ctx.text.layout(self.title, &style.truncate(room));
+        }
+        let centered = title.size.x <= self.width - 2.0 * zone_l.max(zone_r);
+        let cx = if centered { r.center().x } else { r.min.x + zone_l + room * 0.5 };
         let surf = a.surface();
         let mut p = ctx.painter(layer, Rect::EVERYTHING);
         p.glass(&g);
         p.opacity = op;
-        p.text_centered(Rect::from_min_size(r.min, vec2(self.width, bar_h)), &title, surf.text_color(), 1.0);
+        let at = Rect::from_center_size(vec2(cx, r.min.y + bar_h * 0.5), title.size);
+        p.text_centered(at, &title, surf.text_color(), 1.0);
 
         // Close and collapse buttons.
         let mk = |x: f32| Rect::from_center_size(vec2(x, r.min.y + bar_h * 0.5), Vec2::splat(24.0));
         let mut close = false;
-        let mut spots = vec![(mk(r.max.x - 24.0), 1u8)];
-        if self.open.is_some() {
-            spots.push((mk(r.min.x + 24.0), 0u8));
-        }
-        for (cr, what) in spots {
+        let spots = [(mk(r.max.x - 24.0), 1u8), (mk(r.min.x + 24.0), 0u8)];
+        let shown = if self.open.is_some() { 2 } else { 1 };
+        for &(cr, what) in &spots[..shown] {
             let res = ctx.interact(id.with(("btn", what)), cr, Rect::EVERYTHING, layer, Sense::Click);
             let gel = PressEffect::update(ctx, &res, 1.0);
             let mut p = ctx.painter(layer, Rect::EVERYTHING);

@@ -81,38 +81,150 @@ pub fn section(ui: &mut Ui, title: &str, f: impl FnOnce(&mut Ui)) {
     });
 }
 
-/// A table with a header row. Columns share the width equally.
+/// Space between the columns of a [`table`], in points.
+const TABLE_GAP: f32 = 12.0;
+
+/// A table with a header row. A column is as wide as its widest cell, and
+/// the room left over is shared between the columns. Where they do not fit,
+/// the widest give way and cut their text with an ellipsis. Columns of
+/// numbers are right aligned, and the last row has no rule under it.
 pub fn table(ui: &mut Ui, header: &[&str], rows: &[Vec<String>]) {
-    let n = header.len().max(1);
-    let w = ui.available_width() / n as f32;
+    let n = header.len().max(rows.iter().map(Vec::len).max().unwrap_or(0)).max(1);
+    let total = ui.available_width();
     let (tc, sc, sep) = (ui.surface.text_color(), ui.surface.secondary_color(), ui.surface.separator_color());
     let hs = TextStyle::new(12.0).weight(Weight::Semibold);
     let bs = TextStyle::new(ui.ctx.theme.body_size);
-    let total = ui.available_width();
+    // The widest cell of every column, kept on the stack for tables of up
+    // to eight columns.
+    let mut stack = [0.0f32; 8];
+    let mut heap = Vec::new();
+    let widths: &mut [f32] = if n <= 8 {
+        &mut stack[..n]
+    } else {
+        heap.resize(n, 0.0);
+        &mut heap[..]
+    };
+    let mut words = 0u64;
+    let mut numbers = 0u64;
+    for (k, h) in header.iter().enumerate() {
+        widths[k] = ui.layout_text(h, &hs).size.x;
+    }
+    for row in rows {
+        for (k, cell) in row.iter().enumerate() {
+            widths[k] = widths[k].max(ui.layout_text(cell, &bs).size.x);
+            if k < 64 && !cell.trim().is_empty() {
+                if is_number(cell) {
+                    numbers |= 1 << k;
+                } else {
+                    words |= 1 << k;
+                }
+            }
+        }
+    }
+    fit_columns(widths, total, TABLE_GAP);
+    // A column of numbers: at least one, and nothing else in it.
+    let right = numbers & !words;
     let old = ui.spacing;
     ui.spacing = 0.0;
-    let line = |ui: &mut Ui, cells: &[&str], st: &TextStyle, c: Color, h: f32, i: usize| {
-        let r = ui.allocate_response(vec2(total, h), Sense::Hover);
-        let hov = ui.ctx.animate_bool(r.id, r.hovered && i > 0, Tuning::SNAP);
-        let ls: Vec<_> = cells.iter().map(|t| ui.layout_text(t, st)).collect();
-        let f = ui.surface.fill_color();
-        let mut p = ui.painter();
-        p.fill(r.rect.expand2(vec2(8.0, 0.0)), 8.0, f.fade(hov * 0.8));
-        for (k, l) in ls.iter().enumerate() {
-            p.text(vec2(r.rect.min.x + w * k as f32, r.rect.center().y - l.size.y * 0.5), l, c);
+    let cols = Columns { widths, right };
+    table_line(ui, &cols, header.iter().copied(), &hs, sc, 28.0, 0, Some(sep));
+    for (i, r) in rows.iter().enumerate() {
+        // No rule under the last row.
+        let rule = (i + 1 < rows.len()).then_some(sep);
+        table_line(ui, &cols, r.iter().map(String::as_str), &bs, tc, 34.0, i + 1, rule);
+    }
+    ui.spacing = old;
+}
+
+/// The widths of the columns of a table, and which of them are right aligned
+/// (bit `k` for column `k`).
+struct Columns<'a> {
+    widths: &'a [f32],
+    right: u64,
+}
+
+/// One row of a table: the cells, the hover fill under a body row, and the
+/// rule below if there is one.
+#[allow(clippy::too_many_arguments)]
+fn table_line<'a>(
+    ui: &mut Ui,
+    cols: &Columns,
+    cells: impl Iterator<Item = &'a str>,
+    style: &TextStyle,
+    color: Color,
+    h: f32,
+    i: usize,
+    rule: Option<Color>,
+) {
+    let total = ui.available_width();
+    let r = ui.allocate_response(vec2(total, h), Sense::Hover);
+    let hov = ui.ctx.animate_bool(r.id, r.hovered && i > 0, Tuning::SNAP);
+    let fill = ui.surface.fill_color();
+    let mut p = ui.painter();
+    p.fill(r.rect.expand2(vec2(8.0, 0.0)), 8.0, fill.fade(hov * 0.8));
+    let mut x = r.rect.min.x;
+    for (k, cell) in cells.enumerate().take(cols.widths.len()) {
+        let w = cols.widths[k];
+        let mut l = p.text.layout(cell, style);
+        if l.size.x > w + 0.5 {
+            l = p.text.layout(cell, &style.truncate(w));
         }
+        let at = if k < 64 && cols.right & (1 << k) != 0 { x + w - l.size.x } else { x };
+        p.text(vec2(at, r.rect.center().y - l.size.y * 0.5), &l, color);
+        x += w + TABLE_GAP;
+    }
+    if let Some(c) = rule {
         p.fill(
             Rect { min: vec2(r.rect.min.x, r.rect.max.y - 0.5), max: vec2(r.rect.max.x, r.rect.max.y + 0.5) },
             0.0,
-            sep,
+            c,
         );
-    };
-    line(ui, header, &hs, sc, 28.0, 0);
-    for (i, r) in rows.iter().enumerate() {
-        let cells: Vec<&str> = r.iter().map(String::as_str).collect();
-        line(ui, &cells, &bs, tc, 34.0, i + 1);
     }
-    ui.spacing = old;
+}
+
+/// Column widths for a table `total` points wide with `gap` between the
+/// columns. `widths` holds the width of the widest cell of every column and
+/// is replaced by the widths to use: those widths with the spare room shared
+/// in proportion, or, when they do not fit, the widest columns cut back
+/// equally until they do, so narrow columns keep their size.
+pub(crate) fn fit_columns(widths: &mut [f32], total: f32, gap: f32) {
+    let n = widths.len();
+    if n == 0 {
+        return;
+    }
+    let room = (total - gap * (n as f32 - 1.0)).max(0.0);
+    let sum: f32 = widths.iter().sum();
+    if sum <= room {
+        for w in widths.iter_mut() {
+            *w = if sum > 0.0 { *w * room / sum } else { room / n as f32 };
+        }
+        return;
+    }
+    // The widest width a column may keep, found by halving: the columns
+    // narrower than it keep theirs, the others share what is left.
+    let (mut lo, mut hi) = (0.0f32, widths.iter().fold(0.0f32, |a, w| a.max(*w)));
+    for _ in 0..24 {
+        let mid = (lo + hi) * 0.5;
+        let used: f32 = widths.iter().map(|w| w.min(mid)).sum();
+        if used > room {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    for w in widths.iter_mut() {
+        *w = w.min(lo);
+    }
+}
+
+/// Whether a cell is a number, with a sign, a currency sign or a short unit
+/// such as "%", "ms" or "to 16" about it.
+fn is_number(cell: &str) -> bool {
+    let t = cell.trim();
+    let body = t.trim_start_matches(['+', '-', '\u{2212}', '~', '$', '\u{20ac}', '\u{a3}']);
+    body.starts_with(|c: char| c.is_ascii_digit() || c == '.')
+        && t.chars().any(|c| c.is_ascii_digit())
+        && t.chars().filter(|c| c.is_alphabetic()).count() <= 5
 }
 
 /// A row of a settings list: an optional colored icon, a title, and controls
@@ -178,5 +290,59 @@ impl<'a> SettingsRow<'a> {
         let (_, used) = ui.row_sized(id, tr, trailing);
         ui.ctx.access_label_since(from, self.title);
         ui.ctx.set(id, W(used.x));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn columns_share_spare_room_in_proportion() {
+        let mut w = [40.0, 80.0, 40.0];
+        fit_columns(&mut w, 400.0, 10.0);
+        // 380 to share out between columns of 1 : 2 : 1.
+        for (got, want) in w.iter().zip([95.0, 190.0, 95.0]) {
+            assert!((got - want).abs() < 0.01, "{w:?}");
+        }
+        let used: f32 = w.iter().sum::<f32>() + 20.0;
+        assert!((used - 400.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn the_widest_columns_give_way_first() {
+        // Needs 34 + 85 + 98 + 24 = 241 but has 200: the narrow column is
+        // spared and the two wide ones are cut back equally.
+        let mut w = [34.0, 85.0, 98.0];
+        fit_columns(&mut w, 200.0, 12.0);
+        assert_eq!(w[0], 34.0);
+        assert!((w[1] - w[2]).abs() < 0.01, "{w:?}");
+        let used: f32 = w.iter().sum::<f32>() + 24.0;
+        assert!(used <= 200.001 && used > 199.9, "{used}");
+        assert!(w[1] < 85.0 && w[2] < 98.0);
+    }
+
+    #[test]
+    fn no_column_is_wider_than_the_room_and_none_is_negative() {
+        let mut w = [300.0, 10.0];
+        fit_columns(&mut w, 100.0, 12.0);
+        assert!(w.iter().all(|w| *w >= 0.0));
+        assert!(w.iter().sum::<f32>() + 12.0 <= 100.001, "{w:?}");
+        assert_eq!(w[1], 10.0);
+        let mut none: [f32; 0] = [];
+        fit_columns(&mut none, 100.0, 12.0);
+        let mut tiny = [50.0, 50.0];
+        fit_columns(&mut tiny, 4.0, 12.0);
+        assert!(tiny.iter().all(|w| *w == 0.0), "{tiny:?}");
+    }
+
+    #[test]
+    fn numbers_are_found_by_their_first_digit() {
+        for yes in ["8", "0", "62%", "1 to 16", "-3.5", "+12 ms", "$4.99", "\u{2212}7", ".5"] {
+            assert!(is_number(yes), "{yes}");
+        }
+        for no in ["Lens", "Backdrop", "Mip chain", "2 Apple Street", "", "...", "v2"] {
+            assert!(!is_number(no), "{no}");
+        }
     }
 }

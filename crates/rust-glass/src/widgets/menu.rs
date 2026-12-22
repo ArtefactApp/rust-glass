@@ -3,7 +3,7 @@
 use crate::accessibility::Role;
 use crate::animation::Tuning;
 use crate::color::Color;
-use crate::context::{Context, Cursor, Response, Sense};
+use crate::context::{Context, Cursor, MIN_TOUCH_TARGET, Response, Sense};
 use crate::geometry::{Rect, Vec2, vec2};
 use crate::icon::Icon;
 use crate::material::{Corner, Glass};
@@ -51,7 +51,9 @@ impl<'a> MenuItem<'a> {
 impl Widget for MenuItem<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
         let w = ui.available_width();
-        let mut r = ui.allocate_response(vec2(w, 36.0), Sense::Click);
+        // A finger needs a taller row than a pointer.
+        let h = if ui.ctx.input.touch { MIN_TOUCH_TARGET } else { 36.0 };
+        let mut r = ui.allocate_response(vec2(w, h), Sense::Click);
         ui.ctx.focusable(r.id);
         if let Some(n) = ui.access(r.id, Role::MenuItem, r.rect) {
             n.label(self.label);
@@ -59,12 +61,14 @@ impl Widget for MenuItem<'_> {
                 n.selected(true);
             }
         }
-        // Press on the menu button, slide, release on an item.
+        // Press on the menu button, slide, release on an item. A finger that
+        // scrolled the rows of a long menu picks none.
         if r.rect.contains(ui.ctx.pointer_or(vec2(-1.0, -1.0)))
             && ui.ctx.input.released
             && ui.ctx.input.press_origin != ui.ctx.pointer_or(Vec2::ZERO)
             && ui.opacity > 0.6
             && (ui.ctx.input.press_origin - ui.ctx.pointer_or(Vec2::ZERO)).length() > 12.0
+            && !ui.ctx.finger_scrolling()
         {
             r.clicked = true;
         }
@@ -86,17 +90,24 @@ impl Widget for MenuItem<'_> {
         }
         let h = ui.ctx.animate_bool(r.id, r.hovered, Tuning::SNAP);
         let st = TextStyle::new(ui.ctx.theme.body_size).weight(Weight::Medium);
-        let l = ui.layout_text(self.label, &st);
+        let full = ui.layout_text(self.label, &st);
         let s = ui.layout_text(self.shortcut, &TextStyle::new(ui.ctx.theme.caption_size));
-        // What the row needs: its label clear of the icon, the shortcut and
-        // the check, with room between them. The menu grows to the widest.
-        let need = 12.0
+        // What the row needs besides its label: room for the icon, the
+        // shortcut and the check, with room between them.
+        let chrome = 12.0
             + if self.icon.is_some() { 30.0 } else { 0.0 }
-            + l.size.x
             + if s.size.x > 0.0 { 16.0 + s.size.x } else { 0.0 }
             + if self.checked { 16.0 + 24.0 } else { 0.0 }
             + 12.0;
-        ui.ctx.menu_fit = ui.ctx.menu_fit.max(need);
+        // The menu grows to the widest row, within the screen.
+        ui.ctx.menu_fit = ui.ctx.menu_fit.max(chrome + full.size.x);
+        // A label wider than the row is cut, not drawn over what follows.
+        let room = w - chrome;
+        let l = if full.size.x > room + 0.5 {
+            ui.layout_text(self.label, &st.truncate(room.max(24.0)))
+        } else {
+            full
+        };
         let c = if self.destructive { Color::RED } else { ui.surface.text_color() };
         let (fill, sec) = (ui.surface.fill_color(), ui.surface.secondary_color());
         if r.hovered {
@@ -130,13 +141,14 @@ pub struct MenuButton<'a> {
     chevron: bool,
     width: f32,
     min_width: f32,
+    max_label: Option<f32>,
     tint: Option<Color>,
 }
 
 impl<'a> MenuButton<'a> {
     /// Creates a menu button. Leave `label` empty for an icon only button.
     pub fn new(label: &'a str) -> Self {
-        Self { label, icon: None, chevron: false, width: 230.0, min_width: 0.0, tint: None }
+        Self { label, icon: None, chevron: false, width: 230.0, min_width: 0.0, max_label: None, tint: None }
     }
     /// Shows `icon` before the label.
     pub fn icon(mut self, icon: Icon) -> Self {
@@ -165,12 +177,21 @@ impl<'a> MenuButton<'a> {
         self.min_width = width;
         self
     }
+    /// Cuts a label wider than `width` points with an ellipsis, so a long
+    /// label does not stretch the button.
+    pub fn max_label_width(mut self, width: f32) -> Self {
+        self.max_label = Some(width);
+        self
+    }
 
     /// Shows the button, and the menu items drawn by `f` while it is open.
     /// Close the menu with [`Context::set_popup`](crate::Context::set_popup)
     /// on the returned id when an item is clicked.
     pub fn show(self, ui: &mut Ui, f: impl FnOnce(&mut Ui)) -> Response {
-        let st = TextStyle::new(ui.ctx.theme.body_size).weight(Weight::Semibold);
+        let mut st = TextStyle::new(ui.ctx.theme.body_size).weight(Weight::Semibold);
+        if let Some(m) = self.max_label {
+            st = st.truncate(m);
+        }
         let l = ui.layout_text(self.label, &st);
         let h = ui.ctx.theme.control_height;
         let has_text = !self.label.is_empty();
@@ -281,8 +302,14 @@ impl<'a> ComboBox<'a> {
         let now = (*self.selected).min(self.options.len().saturating_sub(1));
         let label = self.options.get(now).copied().unwrap_or("");
         let mut pick = None;
-        let r =
-            MenuButton::new(label).chevron().min_width(self.width).menu_width(self.width).show(ui, |ui| {
+        // The label keeps clear of the chevron: the button stays as wide as
+        // asked, whatever the option.
+        let r = MenuButton::new(label)
+            .chevron()
+            .min_width(self.width)
+            .menu_width(self.width)
+            .max_label_width(self.width - 48.0)
+            .show(ui, |ui| {
                 for (i, o) in self.options.iter().enumerate() {
                     if ui.add(MenuItem::new(o).checked(i == now)).clicked {
                         pick = Some(i);

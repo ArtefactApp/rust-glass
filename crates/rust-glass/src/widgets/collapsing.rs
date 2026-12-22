@@ -67,12 +67,20 @@ impl<'a> Collapsing<'a> {
             let body =
                 Rect::from_min_size(vec2(rect.min.x + 22.0, rect.max.y + 4.0), vec2(w - 22.0, 10_000.0));
             let (old_clip, old_op) = (ui.clip, ui.opacity);
-            ui.clip = ui.clip.intersect(Rect {
-                min: vec2(-1e6, rect.max.y),
-                max: vec2(1e6, rect.max.y + 4.0 + shown + if t > 0.98 { 40.0 } else { 0.0 }),
-            });
+            // The body is cut at the edge that reveals it while it moves.
+            // Open all the way it is not cut at all; on the last tenth the
+            // cut leaves more room below, so the change does not show.
+            if t < 0.999 {
+                let room = 40.0 * ((t - 0.9) / 0.1).clamp(0.0, 1.0);
+                ui.clip = ui.clip.intersect(Rect {
+                    min: vec2(-1e6, rect.max.y),
+                    max: vec2(1e6, rect.max.y + 4.0 + shown + room),
+                });
+            }
             ui.opacity *= ((t - 0.15) / 0.85).clamp(0.0, 1.0);
-            let (_, size) = ui.in_rect_sized("body", body, f);
+            // Its own id: sections in one `Ui` do not share the state of
+            // their bodies.
+            let (_, size) = ui.in_rect_sized(id.with("body"), body, f);
             ui.clip = old_clip;
             ui.opacity = old_op;
             if s.h == 0.0 {

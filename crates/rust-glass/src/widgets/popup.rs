@@ -10,6 +10,7 @@ use crate::motion;
 use crate::paint::Painter;
 use crate::text::{TextStyle, Weight};
 use crate::ui::Ui;
+use crate::widgets::scroll::ScrollArea;
 
 /// How a popup is closing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -63,8 +64,11 @@ const MORPH_REST: f32 = 0.002;
 /// glass the label would be blurred by it.
 pub fn over_morph<'a>(ui: &'a mut Ui<'_>, id: Id) -> Painter<'a> {
     let layer = ui.ctx.layer(id.with("over morph"), Order::Toast);
-    let (clip, opacity) = (ui.clip, ui.opacity);
+    // The mask too, or a label in the fading edge of a scroll area would
+    // come to full strength once its menu opens.
+    let (clip, mask, opacity) = (ui.clip, ui.mask, ui.opacity);
     let mut p = ui.ctx.painter(layer, clip);
+    p.mask = mask;
     p.opacity = opacity;
     p
 }
@@ -303,8 +307,14 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
 
     let p = s.p.value;
     let size = if s.size == Vec2::ZERO { vec2(width, 60.0) } else { s.size };
-    // Below the button if it fits, otherwise above, clear of system bars.
-    let full = place(anchor, size, ctx.safe_area);
+    // Below the button if it fits, otherwise above, clear of system bars and
+    // of the keyboard. A menu taller than that shows as much as fits, and
+    // its rows scroll.
+    let area = ctx.usable_area();
+    let most = (area.height() - 16.0).max(60.0);
+    let scrolls = size.y > most;
+    let full = place(anchor, vec2(size.x, size.y.min(most)), area);
+    let young = ctx.frame <= s.born + 1;
     let jelly = if s.close == Close::No && !ctx.theme.reduce_motion { s.jelly } else { 0.0 };
     // The drop sets off from the button's shape now, swollen by a long press
     // as it may be, while the menu's place stays that of the button at rest,
@@ -314,6 +324,14 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
     let shape = morph(button, full, p, s.reached, s.size != Vec2::ZERO, jelly);
     let pv = if s.reached { 1.0 } else { p.clamp(0.0, 1.0) };
     let layer = ctx.layer(key, Order::Popup);
+    // A press outside an open menu only dismisses it, as on iOS: a catch
+    // over the whole window takes the press, so what is under the menu does
+    // not act on it, and the page behind does not scroll. It comes before the
+    // menu's own areas, which win where they overlap it. The opening press is
+    // over by the second frame.
+    if open && !young && s.close == Close::No {
+        ctx.interact(key.with("catch"), Rect::EVERYTHING, Rect::EVERYTHING, layer, Sense::Hover);
+    }
     ctx.interact(key.with("block"), shape.body.union(anchor), Rect::EVERYTHING, layer, Sense::Hover);
 
     // The glass is the button's at p = 0, and turns into the menu's: the
@@ -411,13 +429,24 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
         ui.spacing = 2.0;
         ui.ctx.popup_stack.push(key);
         let outer_fit = std::mem::replace(&mut ui.ctx.menu_fit, 0.0);
-        f(&mut ui);
+        // The height the rows want, which a scroll area inside the menu
+        // hides when the menu is capped.
+        let mut rows = 0.0;
+        if scrolls {
+            ScrollArea::new().id("rows").height(full.height() - 16.0).fade(14.0, 14.0).show(&mut ui, |ui| {
+                f(ui);
+                rows = ui.used().height();
+            });
+        } else {
+            f(&mut ui);
+            rows = ui.used().height();
+        }
         let fit = std::mem::replace(&mut ui.ctx.menu_fit, outer_fit);
         ui.ctx.popup_stack.pop();
         // As wide as asked, and never narrower than its rows need, within
         // the screen. It settles while the rows are still hidden.
-        let most = (ui.ctx.safe_area.width() - 16.0).max(width);
-        used = vec2(width.max(fit + 16.0).min(most), ui.used().height() + 16.0);
+        let widest = (ui.ctx.safe_area.width() - 16.0).max(width);
+        used = vec2(width.max(fit + 16.0).min(widest), rows + 16.0);
     }
     // A row was chosen: fold back quicker, and report it once landed.
     if let Some(item) = ctx.chosen_row.take() {
@@ -445,7 +474,6 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
         s.size = used;
         ctx.request_repaint();
     }
-    let young = ctx.frame <= s.born + 1;
     if finished {
         s.live = false;
         if s.close == Close::Chosen {
@@ -536,13 +564,20 @@ pub fn tooltip(ctx: &mut Context, id: Id, anchor: Rect, text: &str) {
     if t <= 0.0 {
         return;
     }
-    let l = ctx.text.layout(text, &TextStyle::new(12.0).weight(Weight::Medium));
+    // Above the keyboard and clear of the system bars, and never wider than
+    // that: a long text is cut.
+    let area = ctx.usable_area().shrink(6.0);
+    let style = TextStyle::new(12.0).weight(Weight::Medium);
+    let mut l = ctx.text.layout(text, &style);
+    if l.size.x + 22.0 > area.width() {
+        l = ctx.text.layout(text, &style.truncate((area.width() - 22.0).max(20.0)));
+    }
     let size = l.size + vec2(22.0, 13.0);
     let mut c = vec2(anchor.center().x, anchor.min.y - 8.0 - size.y * 0.5);
-    if c.y - size.y * 0.5 < 6.0 {
+    if c.y - size.y * 0.5 < area.min.y {
         c.y = anchor.max.y + 8.0 + size.y * 0.5;
     }
-    let r = Rect::from_center_size(c, size).clamp_inside(ctx.screen.shrink(6.0));
+    let r = Rect::from_center_size(c, size).clamp_inside(area);
     let e = smoothstep(0.0, 1.0, t);
     let r = r.scale_from_center(0.9 + 0.1 * e, 0.9 + 0.1 * e);
     let layer = ctx.layer(Id::new("tooltip"), Order::Tooltip);
@@ -562,5 +597,129 @@ impl Response {
             tooltip(ui.ctx, self.id, self.rect, text);
         }
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geometry::rect;
+    use crate::input::Event;
+    use crate::widgets::button::Button;
+    use crate::widgets::menu::{MenuButton, MenuItem};
+    use crate::widgets::panel::region;
+
+    struct Rig {
+        ctx: Context,
+        t: f64,
+        rows: usize,
+        menu: Rect,
+        below: Rect,
+        below_clicked: bool,
+        picked: bool,
+    }
+
+    impl Rig {
+        fn new(rows: usize) -> Self {
+            let mut ctx = Context::new();
+            ctx.set_insets([0.0, 40.0, 0.0, 16.0, 0.0]);
+            Rig { ctx, t: 0.0, rows, menu: Rect::NOTHING, below: Rect::NOTHING, below_clicked: false, picked: false }
+        }
+
+        fn frame(&mut self, events: &[Event]) {
+            self.t += 1.0 / 60.0;
+            self.ctx.begin_frame(vec2(360.0, 420.0), 1.0, self.t, events);
+            let rows = self.rows;
+            let (mut menu, mut below, mut clicked, mut picked) = (self.menu, self.below, false, false);
+            region(&mut self.ctx, "page", rect(0.0, 40.0, 360.0, 380.0), |ui| {
+                menu = MenuButton::new("Menu")
+                    .show(ui, |ui| {
+                        for i in 0..rows {
+                            picked |= ui.add(MenuItem::new(&format!("Row {i}"))).clicked;
+                        }
+                    })
+                    .rect;
+                ui.space(250.0);
+                let b = ui.add(Button::new("Below"));
+                (below, clicked) = (b.rect, b.clicked);
+            });
+            (self.menu, self.below) = (menu, below);
+            self.below_clicked |= clicked;
+            self.picked |= picked;
+            self.ctx.end_frame();
+        }
+
+        fn wait(&mut self, frames: usize) {
+            for _ in 0..frames {
+                self.frame(&[]);
+            }
+        }
+
+        fn tap(&mut self, at: Vec2) {
+            self.frame(&[Event::PointerMoved(at)]);
+            self.frame(&[Event::PointerDown]);
+            self.frame(&[Event::PointerUp]);
+        }
+
+        /// The glass shapes drawn in the last frame, in points.
+        fn shapes(&self) -> Vec<Rect> {
+            let d = &self.ctx.paint.data;
+            d.gshapes
+                .iter()
+                .map(|g| Rect::from_center_size(vec2(g.center[0], g.center[1]), vec2(g.half[0], g.half[1]) * 2.0))
+                .collect()
+        }
+    }
+
+    #[test]
+    fn a_press_outside_an_open_menu_only_dismisses_it() {
+        let mut r = Rig::new(3);
+        r.wait(3);
+        // Without a menu the button below takes a tap.
+        r.tap(r.below.center());
+        r.wait(3);
+        assert!(r.below_clicked, "the button works");
+        r.below_clicked = false;
+        r.tap(r.menu.center());
+        r.wait(90);
+        let shown = r.shapes();
+        assert!(shown.iter().any(|s| s.height() > 80.0), "the menu is out: {shown:?}");
+        // A tap on the button below dismisses the menu and does nothing else.
+        r.tap(r.below.center());
+        r.wait(3);
+        assert!(!r.below_clicked, "the press went through the menu's catch");
+        r.wait(90);
+        assert!(r.shapes().iter().all(|s| s.height() < 80.0), "the menu is gone");
+        // And the button works again.
+        r.tap(r.below.center());
+        r.wait(3);
+        assert!(r.below_clicked, "the button works again");
+        assert!(!r.picked);
+    }
+
+    #[test]
+    fn a_menu_taller_than_the_screen_stays_inside_it() {
+        let mut r = Rig::new(40);
+        r.wait(3);
+        r.tap(r.menu.center());
+        r.wait(180);
+        let usable = r.ctx.usable_area();
+        let menus: Vec<Rect> = r.shapes().into_iter().filter(|s| s.height() > 80.0).collect();
+        assert_eq!(menus.len(), 1, "{menus:?}");
+        let m = menus[0];
+        assert!(m.min.y >= usable.min.y + 7.0 && m.max.y <= usable.max.y - 7.0, "{m:?} in {usable:?}");
+    }
+
+    #[test]
+    fn the_keyboard_takes_room_from_where_a_menu_may_go() {
+        let mut r = Rig::new(40);
+        r.ctx.set_insets([0.0, 40.0, 0.0, 16.0, 200.0]);
+        r.wait(3);
+        r.tap(r.menu.center());
+        r.wait(180);
+        let usable = r.ctx.usable_area();
+        assert!(usable.max.y <= 420.0 - 200.0 + 0.5, "{usable:?}");
+        let m = r.shapes().into_iter().find(|s| s.height() > 80.0).expect("the menu is out");
+        assert!(m.max.y <= usable.max.y - 7.0, "{m:?} in {usable:?}");
     }
 }

@@ -103,28 +103,35 @@ impl<'a> SearchButton<'a> {
         }
 
         // The room the bar may take: the rest of the row it is in, within
-        // what is visible.
+        // what is visible. In a row that scrolls sideways the clip also
+        // covers the room around the area, which is faded: the bar stops
+        // short of the edge of the area itself.
         let start = ui.next_pos();
-        let end = ui.max_rect.max.x.min(ui.clip.max.x).min(ui.ctx.screen.max.x);
-        let room = (end - start.x).max(h * 3.0);
-        let full = self.width.unwrap_or(room.min(420.0)).max(h * 3.0);
+        let mut end = ui.max_rect.max.x.min(ui.clip.max.x).min(ui.ctx.screen.max.x);
+        if let Some(view) = ui.ctx.scroll_view_x(ui.layer, start.y + h * 0.5) {
+            end = end.min(view.max.x - 8.0);
+        }
         let close_w = h;
+        // The least a bar can be: the button and the close button beside it.
+        let least = h + gap + close_w;
+        let room = (end - start.x).max(least);
+        let full = self.width.unwrap_or(room.min(420.0)).max(least);
 
         let m = ui.ctx.motion();
-        // The bar moves on the split button's spring (a period of 0.40 s,
-        // damping 0.72) both ways, as its drops do: unfolding with the
-        // style's give, and folding, once the close button has dropped back
-        // into it, at the drops' pace. It cannot fold past the button, so
-        // the fold lands without a bounce.
+        // The bar unfolds on the split button's spring (a period of 0.40 s)
+        // with the style's give. It folds exactly as the split button's
+        // drops fold: at once, on their spring, together with the close
+        // button, so the fold is one motion with no pause in it. It cannot
+        // fold past the button, so it lands without a bounce.
         let pace = (std::f32::consts::TAU / 0.40).powi(2);
-        let tuning = if s.open { m.spring(0.72, pace) } else { m.spring_fixed(0.72, pace) };
+        let tuning = if s.open { m.spring(0.72, pace) } else { Tuning::new(0.40, 0.72) };
         let tuning = ui.ctx.tuning(tuning);
-        let target = (s.open || s.drop.value > 0.35) as u32 as f32;
+        let target = s.open as u32 as f32;
         if s.p.step_within(target, tuning, ui.ctx.dt, motion::glass::REST) {
             ui.ctx.request_repaint();
         }
         // The close button sets off once the bar is most of the way out, on
-        // the split button's spring, and is back in before the bar folds.
+        // the split button's spring, and folds back with the bar.
         let drop_target = (s.open && s.p.value > 0.7) as u32 as f32;
         let drop_tuning = ui.ctx.tuning(Tuning::new(0.40, 0.72));
         if s.drop.step_within(drop_target, drop_tuning, ui.ctx.dt, 0.002) {
@@ -155,10 +162,16 @@ impl<'a> SearchButton<'a> {
         // A gentle squash while it stretches: taller as it slows, flatter as
         // it races, never enough to read as anything but liquid.
         let speed = s.p.velocity.abs().min(6.0) / 6.0;
-        let squash = if ui.ctx.theme.reduce_motion { 0.0 } else { 0.06 * speed * m.stretch() };
+        // It fades out as the bar reaches the button, so the bar becomes the
+        // button without a step.
+        let squash = if ui.ctx.theme.reduce_motion { 0.0 } else { 0.06 * speed * m.stretch() }
+            * smoothstep(0.0, 0.15, pc);
+        // Opening, the button's swell flows into the bar from the start;
+        // folding, the bar is the button only once it is all the way in.
+        let as_button = if s.open { p < 0.02 } else { p <= 0.0 };
         let bar_h = h * (1.0 - squash);
         let closed = 1.0 - smoothstep(0.0, 0.25, pc);
-        let bar = if p < 0.02 {
+        let bar = if as_button {
             gel.rect
         } else {
             Rect::from_min_size(vec2(r.rect.min.x, r.rect.center().y - bar_h * 0.5), vec2(bar_w, bar_h))
@@ -186,7 +199,7 @@ impl<'a> SearchButton<'a> {
         let mut g = Glass::group(shapes, ui.ctx.theme.regular).fuse(fuse.max(0.001));
         g.glow = close_gel.glow;
         let a = ui.ctx.prepare_glass(id, &mut g, true);
-        if p < 0.02 {
+        if as_button {
             gel.apply(&mut g);
         }
         ui.painter().glass(&g);

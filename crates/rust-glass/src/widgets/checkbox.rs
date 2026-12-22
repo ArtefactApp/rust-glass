@@ -73,6 +73,17 @@ impl Widget for Checkbox<'_> {
     }
 }
 
+/// Width of the ring of a box that is off, in points.
+const RING: f32 = 1.5;
+
+/// The ring of a box that is off, which fades out as it checks. Without it
+/// the plain well of an unchecked box is lost on a light card.
+fn ring(ui: &mut Ui, c: Rect, corner: Corner, t: f32) {
+    let tone = Color::black(0.25).lerp(Color::white(0.30), ui.surface.darkness());
+    // The stroke is centered on the edge: keep it inside the box.
+    ui.painter().stroke(c.shrink(RING * 0.5), corner, RING, tone.fade(1.0 - t));
+}
+
 /// Glass well that fills with the accent color.
 fn check_face(ui: &mut Ui, r: &Response, gel: &PressEffect, c: Rect, corner: Corner, t: f32) {
     let accent = ui.ctx.theme.accent;
@@ -81,6 +92,7 @@ fn check_face(ui: &mut Ui, r: &Response, gel: &PressEffect, c: Rect, corner: Cor
         let f = ui.surface.strong_fill_color();
         let mut p = ui.painter();
         p.fill(c, corner, f.lerp(accent, t));
+        ring(ui, c, corner, t);
         return;
     }
     let mut m = ui.ctx.theme.regular;
@@ -96,6 +108,7 @@ fn check_face(ui: &mut Ui, r: &Response, gel: &PressEffect, c: Rect, corner: Cor
     g.brightness = 0.02 * gel.amount.max(0.0);
     g.glow = gel.glow;
     ui.painter().glass(&g);
+    ring(ui, c, corner, t);
 }
 
 /// One choice of a group. Usually added with [`Ui::radio`], which handles

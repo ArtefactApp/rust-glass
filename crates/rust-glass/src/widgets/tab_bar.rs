@@ -10,6 +10,7 @@ use crate::input::Key;
 use crate::material::{Corner, Glass};
 use crate::paint::Feather;
 use crate::text::{TextStyle, Weight};
+use crate::ui::Ui;
 use crate::widgets::drag::SquashStretch;
 use crate::widgets::thumb::{
     TAP_BOUNCE, TAP_JELLY, TAP_TRIP, ThumbFlex, drag_target, load_thumb, slid, store_thumb, thumb_rect,
@@ -39,6 +40,24 @@ impl<'a> TabBar<'a> {
     /// Shows the bar centered on `center`, above the content. Returns `true`
     /// when the selection changed.
     pub fn show_at(self, ctx: &mut Context, id: Id, center: Vec2) -> bool {
+        let layer = ctx.layer(id, Order::Bar);
+        let place = Place { layer, clip: Rect::EVERYTHING, mask: 0, opacity: 1.0, enabled: true };
+        self.show_placed(ctx, id, center, place)
+    }
+
+    /// Shows the bar centered on `center` inside the content of `ui`, as
+    /// part of the page: it is drawn on the layer of `ui`, cut by its clip,
+    /// masked and faded with it, and takes input like any widget of `ui`, so
+    /// it scrolls with the page and floating bars stay above it. Returns
+    /// `true` when the selection changed.
+    pub fn show_in(self, ui: &mut Ui, id: Id, center: Vec2) -> bool {
+        let (layer, clip, mask, opacity, enabled) = (ui.layer, ui.clip, ui.mask, ui.opacity, ui.enabled);
+        let place = Place { layer, clip, mask, opacity, enabled };
+        self.show_placed(ui.ctx, id, center, place)
+    }
+
+    fn show_placed(self, ctx: &mut Context, id: Id, center: Vec2, place: Place) -> bool {
+        let Place { layer, clip, mask, opacity, enabled } = place;
         let n = self.tabs.len().max(1);
         // Neighbouring selections overlap a little, as the pill is wider than
         // the distance between tabs.
@@ -62,8 +81,10 @@ impl<'a> TabBar<'a> {
         let size = vec2(pitch * (n - 1) as f32, 0.0) + pill + Vec2::splat(pad * 2.0);
         let bar = Rect::from_center_size(center, size).snap(ctx.pixels_per_point);
         let center = bar.center();
-        let layer = ctx.layer(id, Order::Bar);
-        let r = ctx.interact(id, bar, Rect::EVERYTHING, layer, Sense::Drag);
+        let mut r = ctx.interact(id, bar, clip, layer, if enabled { Sense::Drag } else { Sense::Hover });
+        if !enabled {
+            r.hovered = false;
+        }
         ctx.drags_sideways(id);
         ctx.focusable(id);
         if r.hovered {
@@ -196,7 +217,9 @@ impl<'a> TabBar<'a> {
         let small = TextStyle::new(10.5).weight(Weight::Semibold);
         let labels: Vec<_> = self.tabs.iter().map(|t| ctx.text.layout(t.1, &small)).collect();
 
-        let mut p = ctx.painter(layer, Rect::EVERYTHING);
+        let mut p = ctx.painter(layer, clip);
+        p.mask = mask;
+        p.opacity = if enabled { opacity } else { opacity * 0.4 };
         p.glass(&g);
         // The selection at rest is a flat shade of the bar, as on iOS 27:
         // slightly darker on light glass, much darker on dark glass.
@@ -224,9 +247,22 @@ impl<'a> TabBar<'a> {
         );
         p.with_mask(over, |p| p.glass(&warp));
         if ctx.shows_focus(id) {
-            let mut p = ctx.painter(layer, Rect::EVERYTHING);
+            let mut p = ctx.painter(layer, clip);
+            p.mask = mask;
+            p.opacity = opacity;
             p.stroke(body.expand(3.5), Corner::Capsule, 2.5, accent);
         }
         changed
     }
+}
+
+/// Where a tab bar is drawn: a layer of its own above the content, or the
+/// layer of the content it is part of.
+#[derive(Clone, Copy)]
+struct Place {
+    layer: usize,
+    clip: Rect,
+    mask: u32,
+    opacity: f32,
+    enabled: bool,
 }

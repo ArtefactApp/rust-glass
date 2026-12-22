@@ -5,7 +5,7 @@ use crate::context::{Context, Id, Order};
 use crate::geometry::{Rect, Vec2, lerp, smoothstep, vec2};
 use crate::icon::Icon;
 use crate::material::{Corner, Glass, GlassShape};
-use crate::text::{TextStyle, Weight};
+use crate::text::{TextAlign, TextStyle, Weight};
 
 #[derive(Clone, Debug)]
 pub(crate) struct ToastState {
@@ -30,7 +30,11 @@ pub(crate) fn show_toasts(ctx: &mut Context) {
     }
     let layer = ctx.layer(Id::new("toasts"), Order::Toast);
     let now = ctx.time;
-    let mut y = 24.0;
+    // Below the status bar or the display cutout, and at the least where
+    // toasts have always been on a desktop window.
+    let mut y = (ctx.safe_area.min.y + 8.0).max(24.0);
+    // Text as wide as the screen allows: past it, two lines.
+    let side = (ctx.safe_area.width() - 32.0).max(120.0);
     let n = list.len();
     let mut shapes = Vec::new();
     let mut faces = Vec::new();
@@ -49,17 +53,26 @@ pub(crate) fn show_toasts(ctx: &mut Context) {
         if show {
             next_hide = next_hide.min(2.6 - age);
         }
-        let l = ctx.text.layout(&t.text, &TextStyle::new(14.0).weight(Weight::Semibold));
+        let style = TextStyle::new(14.0).weight(Weight::Semibold);
         let iw = if t.icon.is_some() { 28.0 } else { 0.0 };
-        let full = vec2(l.size.x + iw + 40.0, 46.0);
+        let mut l = ctx.text.layout(&t.text, &style);
+        if l.size.x + iw + 40.0 > side {
+            // Two lines, centered, and cut with an ellipsis after them. The
+            // second pass wraps at the widest line the first one made.
+            let cap = (side - iw - 40.0).max(60.0);
+            let wrapped = ctx.text.layout(&t.text, &style.wrap(cap).max_lines(2));
+            let fit = style.wrap(wrapped.size.x.ceil() + 1.0).max_lines(2).align(TextAlign::Center);
+            l = ctx.text.layout(&t.text, &fit);
+        }
+        let full = vec2(l.size.x + iw + 40.0, (l.size.y + 24.0).max(46.0));
         // Starts as a small drop at the top edge.
         let size = vec2(lerp(46.0, full.x, t.t.value), lerp(34.0, full.y, t.t.value.min(1.1)));
-        let cy = lerp(-30.0, t.y.value + 23.0, t.t.value);
-        let r = Rect::from_center_size(vec2(ctx.screen.center().x, cy), size.max(Vec2::splat(8.0)));
+        let cy = lerp(-30.0, t.y.value + full.y * 0.5, t.t.value);
+        let r = Rect::from_center_size(vec2(ctx.safe_area.center().x, cy), size.max(Vec2::splat(8.0)));
         shapes.push(GlassShape::new(r, Corner::Capsule));
         faces.push((r, l, t.icon, t.t.value, iw));
         if show {
-            y += 54.0;
+            y += full.y + 8.0;
         }
     }
     list.retain(|t| t.born.is_some_and(|b| now - b < 2.6) || t.t.value > 0.01);
@@ -85,4 +98,45 @@ pub(crate) fn show_toasts(ctx: &mut Context) {
         p.text(vec2(x + iw, r.center().y - l.size.y * 0.5), &l, c.fade(k));
     }
     ctx.put_toasts(list);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runs frames of a window `size` points wide with a toast shown in the
+    /// first, and returns the toast's glass as it rests.
+    fn shown(insets: [f32; 5], text: &str) -> Rect {
+        let mut ctx = Context::new();
+        ctx.set_insets(insets);
+        for i in 0..100 {
+            ctx.begin_frame(vec2(360.0, 640.0), 1.0, i as f64 / 60.0, &[]);
+            if i == 0 {
+                ctx.toast(Some(Icon::Check), text);
+            }
+            ctx.end_frame();
+        }
+        let d = &ctx.paint.data;
+        let g = d.gshapes.last().expect("the toast is drawn");
+        Rect::from_center_size(vec2(g.center[0], g.center[1]), vec2(g.half[0], g.half[1]) * 2.0)
+    }
+
+    #[test]
+    fn a_toast_starts_below_the_status_bar() {
+        let r = shown([0.0, 40.0, 0.0, 16.0, 0.0], "Saved to Library");
+        assert!(r.min.y >= 47.5 && r.min.y < 49.5, "{r:?}");
+        assert!((r.height() - 46.0).abs() < 0.5, "one line: {r:?}");
+        // On a desktop window it is where it always was.
+        let r = shown([0.0; 5], "Saved to Library");
+        assert!((r.min.y - 24.0).abs() < 0.5, "{r:?}");
+    }
+
+    #[test]
+    fn a_long_toast_wraps_to_two_lines_inside_the_screen() {
+        let long = "The album was saved to your library and every photo in it can now be found on all your devices";
+        let r = shown([0.0, 40.0, 0.0, 16.0, 0.0], long);
+        assert!(r.min.x >= 15.5 && r.max.x <= 360.0 - 15.5, "inside the sides: {r:?}");
+        assert!(r.height() > 55.0 && r.height() < 70.0, "two lines: {r:?}");
+        assert!(r.min.y >= 47.5, "{r:?}");
+    }
 }

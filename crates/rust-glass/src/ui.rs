@@ -216,6 +216,17 @@ impl<'a> Ui<'a> {
         self.ctx.interact(id, rect, self.clip, self.layer, sense)
     }
 
+    /// Like [`Self::interact`], and a dragged widget grows to the size of a
+    /// finger on a touch screen too. See [`Context::interact_touch`].
+    pub fn interact_touch(&mut self, id: Id, rect: Rect, sense: Sense) -> Response {
+        if !self.enabled {
+            let mut res = self.ctx.interact(id, rect, self.clip, self.layer, Sense::Hover);
+            res.hovered = false;
+            return res;
+        }
+        self.ctx.interact_touch(id, rect, self.clip, self.layer, sense)
+    }
+
     /// Registers `rect` as a scroll area for the wheel on the axes `x` and `y`
     /// and returns the movement it receives. The part outside [`Self::clip`]
     /// does not take the wheel.
@@ -519,8 +530,13 @@ impl<'a> Ui<'a> {
         let start = self.cursor + vec2(0.0, gap);
         let h = self.size_of(id.with("card")).y;
         let r = Rect::from_min_size(start, vec2(w, h));
-        let fill =
-            if self.surface.darkness() > 0.5 { Color::gray(0.13).alpha(0.88) } else { Color::white(0.86) };
+        // Reduce Transparency keeps the tone and drops what shows through.
+        let solid = self.ctx.theme.reduce_transparency;
+        let fill = if self.surface.darkness() > 0.5 {
+            Color::gray(0.13).alpha(if solid { 1.0 } else { 0.88 })
+        } else {
+            Color::white(if solid { 1.0 } else { 0.86 })
+        };
         self.painter().fill(r, 20.0, fill);
         let max = Rect { min: start + vec2(18.0, 16.0), max: vec2(start.x + w - 18.0, self.max_rect.max.y) };
         let mut ui = self.sub(id, max, Dir::Vertical);
