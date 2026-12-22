@@ -1028,7 +1028,11 @@ impl Live {
         config.format = self.format;
         config.present_mode =
             if vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
-        config.desired_maximum_frame_latency = 1;
+        // A phone keeps two frames in flight, as Android's own UI does with
+        // its three buffers: a frame that runs over its refresh now and then,
+        // while the GPU's clock ramps up, no longer costs one. A desktop keeps
+        // one, for the shortest way from input to screen.
+        config.desired_maximum_frame_latency = if cfg!(target_os = "android") { 2 } else { 1 };
         surface.configure(&self.gpu.device, &config);
         self.surface = Some((surface, config));
         Ok(())
