@@ -12,6 +12,9 @@
 //! a small meter moves redraws the meter. Set `RUST_GLASS_FULL_REDRAW=1` to
 //! draw every frame in full.
 
+#[cfg(target_vendor = "apple")]
+mod metal;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -904,6 +907,9 @@ pub struct Renderer {
     infos: wgpu::Buffer,
     readbacks: Vec<Readback>,
     timing: Option<Timing>,
+    /// Times frames where `timing` cannot.
+    #[cfg(target_vendor = "apple")]
+    metal_timer: metal::FrameTimer,
     grid: Grid,
     damage: Damage,
     full_redraw: bool,
@@ -1310,6 +1316,8 @@ impl Renderer {
             infos,
             readbacks,
             timing,
+            #[cfg(target_vendor = "apple")]
+            metal_timer: Default::default(),
             grid: Grid::default(),
             damage: Damage::default(),
             full_redraw: std::env::var_os("RUST_GLASS_FULL_REDRAW").is_some_and(|v| v != "0"),
@@ -1852,26 +1860,33 @@ impl Renderer {
                 _ => {}
             }
         }
+        let mut timed = None;
         if let Some(t) = &self.timing
             && t.state.load(Ordering::Acquire) == 2
         {
             if let Ok(view) = t.read.slice(..).get_mapped_range() {
                 let v: &[u64] = bytemuck::cast_slice(&view);
-                let ms = v[1].saturating_sub(v[0]) as f32 * t.period / 1e6;
-                let s = &mut self.frame_stats.gpu_ms;
-                *s = Some(s.map_or(ms, |old| old * 0.9 + ms * 0.1));
-                self.frame_stats.gpu_ms_last = Some(ms);
-                // A frame that redrew a small part says little about the rest.
-                if self.quality == Quality::Auto && t.large && self.auto.feed(ms) {
-                    for c in &mut self.layer_canvases {
-                        c.damage.valid = false;
-                    }
-                    self.damage.valid = false;
-                    log::debug!("quality step {} after a frame of {ms:.1} ms", self.auto.step);
-                }
+                timed = Some((v[1].saturating_sub(v[0]) as f32 * t.period / 1e6, t.large));
             }
             t.read.unmap();
             t.state.store(0, Ordering::Release);
+        }
+        #[cfg(target_vendor = "apple")]
+        if self.timing.is_none() {
+            timed = self.metal_timer.take();
+        }
+        if let Some((ms, large)) = timed {
+            let s = &mut self.frame_stats.gpu_ms;
+            *s = Some(s.map_or(ms, |old| old * 0.9 + ms * 0.1));
+            self.frame_stats.gpu_ms_last = Some(ms);
+            // A frame that redrew a small part says little about the rest.
+            if self.quality == Quality::Auto && large && self.auto.feed(ms) {
+                for c in &mut self.layer_canvases {
+                    c.damage.valid = false;
+                }
+                self.damage.valid = false;
+                log::debug!("quality step {} after a frame of {ms:.1} ms", self.auto.step);
+            }
         }
         self.stats_out = out;
         &self.stats_out
@@ -2656,7 +2671,16 @@ impl Renderer {
         if let Some(i) = slot {
             enc.copy_buffer_to_buffer(&self.stats, 0, &self.readbacks[i].buffer, 0, n_probes as u64 * 8);
         }
-        q.submit([enc.finish()]);
+        let frame = enc.finish();
+        #[cfg(target_vendor = "apple")]
+        if self.timing.is_none() {
+            self.metal_timer.before_submit(&q, target.is_some());
+        }
+        q.submit([frame]);
+        #[cfg(target_vendor = "apple")]
+        if self.timing.is_none() && target.is_some() {
+            self.metal_timer.after_submit(&q, run.large);
+        }
 
         let arm = |buffer: &wgpu::Buffer, state: &Arc<AtomicU8>| {
             state.store(1, Ordering::Release);

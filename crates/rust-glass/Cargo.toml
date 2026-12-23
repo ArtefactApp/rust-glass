@@ -26,6 +26,11 @@ log = "0.4"
 [target.'cfg(not(target_os = "android"))'.dependencies]
 arboard = { version = "3", default-features = false }
 
+# GPU timing on Macs without timestamp queries. wgpu uses the same crates.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+objc2 = "0.6"
+objc2-metal = { version = "0.3.2", default-features = false, features = ["std", "MTLCommandBuffer", "MTLCommandQueue", "MTLDevice", "MTLEvent", "objc2-core-foundation"] }
+
 # Android: GameActivity for proper soft keyboard input, Vulkan with a GLES
 # fallback, and AccessKit's Android adapter.
 [target.'cfg(target_os = "android")'.dependencies]
