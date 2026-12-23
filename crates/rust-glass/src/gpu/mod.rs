@@ -318,7 +318,15 @@ fn glass_reach(g: &GlassInst, b: &Px, probe: bool, ppp: f32) -> (u32, f32) {
         return (MIPS - 1, 0.0);
     }
     let half = (b.x1 - b.x0).min(b.y1 - b.y0) * 0.5;
+    // How far the lens moves a sample away from the pixel: the outward bend,
+    // the inner bend where its side flips, and the pinch, all spread by the
+    // rainbow of dispersion.
+    let bend = (g.outer_amount + g.inner_amount + 1.6 * g.pinch) * (1.0 + g.dispersion.abs());
     let mut r = g.blur;
+    // Where the lens squeezes the backdrop the shader blurs by up to 6 pixels.
+    if bend > 0.0 {
+        r = r.max(6.0);
+    }
     if g.light_spill > 0.0 {
         r = r.max(14.0 * ppp);
     }
@@ -333,10 +341,6 @@ fn glass_reach(g: &GlassInst, b: &Px, probe: bool, ppp: f32) -> (u32, f32) {
         lod = lod.max(((b.x1 - b.x0).max(b.y1 - b.y0) / 8.0).log2().ceil().min(4.0));
     }
     let lod = lod.clamp(0.0, (MIPS - 1) as f32) as u32;
-    // How far the lens moves a sample away from the pixel: the outward bend,
-    // the inner bend where its side flips, and the pinch, all spread by the
-    // rainbow of dispersion.
-    let bend = (g.outer_amount + g.inner_amount + 1.6 * g.pinch) * (1.0 + g.dispersion.abs());
     // Four texels of the blur level: the blur chain reads a little past the
     // edge of a capture, and glass must not see what lies beyond it.
     let reach = 4.0 * (1u32 << lod) as f32 + g.inner_height * 0.8 + bend + 6.0 * ppp;
