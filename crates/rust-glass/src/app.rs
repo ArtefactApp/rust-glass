@@ -1030,9 +1030,12 @@ impl Live {
             if vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
         // A phone keeps two frames in flight, as Android's own UI does with
         // its three buffers: a frame that runs over its refresh now and then,
-        // while the GPU's clock ramps up, no longer costs one. A desktop keeps
-        // one, for the shortest way from input to screen.
-        config.desired_maximum_frame_latency = if cfg!(target_os = "android") { 2 } else { 1 };
+        // while the GPU's clock ramps up, no longer costs one. An Intel Mac does
+        // too: its GPU often runs over a refresh, and with one frame in flight
+        // that halves the frame rate. Any other desktop keeps one, for the
+        // shortest way from input to screen.
+        let two = cfg!(any(target_os = "android", all(target_os = "macos", target_arch = "x86_64")));
+        config.desired_maximum_frame_latency = if two { 2 } else { 1 };
         surface.configure(&self.gpu.device, &config);
         self.surface = Some((surface, config));
         Ok(())
