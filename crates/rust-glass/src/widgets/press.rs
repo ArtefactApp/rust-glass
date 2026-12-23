@@ -215,6 +215,10 @@ impl PressEffect {
             scale + limit(max_drag * (angle.cos() * o.x / long_side).abs() * (w / h).min(1.0)) + wobble_x;
         let scale_y =
             scale + limit(max_drag * (angle.sin() * o.y / long_side).abs() * (h / w).min(1.0)) - wobble_y;
+        // Released, a control never draws smaller than at rest: the press
+        // springing back past it and the jelly dip are cut at rest size,
+        // their swell above it stays.
+        let (scale_x, scale_y) = if held { (scale_x, scale_y) } else { (scale_x.max(1.0), scale_y.max(1.0)) };
         let rect = Rect::from_center_size(rest.center() + lean, vec2(w * scale_x, h * scale_y));
         let active = moving || held || s.press.value.abs() > 1e-4;
 
