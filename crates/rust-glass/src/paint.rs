@@ -189,6 +189,9 @@ pub(crate) struct CacheGroup {
     pub id: u64,
     pub offset: [f32; 2],
     pub opacity: f32,
+    /// A picture and where it goes, in pixels, that the layer's glass reads
+    /// under it in place of the window's background.
+    pub under: Option<(ImageId, [f32; 4])>,
 }
 
 #[derive(Default)]
@@ -308,9 +311,28 @@ impl Paint {
             }
         }
         any_image_to_white(&mut self.data);
-        for g in &mut groups {
+        for (g, c) in groups.iter_mut().zip(&self.groups) {
             any_image_to_white(&mut g.data);
-            g.data.under.extend_from_slice(&wallpaper);
+            match c.under {
+                Some((image, rect)) => g.data.under.push((
+                    ShapeInst {
+                        rect,
+                        uv: [0.0, 0.0, 1.0, 1.0],
+                        color: [1.0; 4],
+                        color2: [1.0; 4],
+                        radius: [0.0; 2],
+                        stroke: 0.0,
+                        soft: 0.0,
+                        clip: rect,
+                        kind: IMAGE,
+                        mask: 0,
+                        power: 2.0,
+                        pad: 0.0,
+                    },
+                    image,
+                )),
+                None => g.data.under.extend_from_slice(&wallpaper),
+            }
             own_indices(&mut g.data, &gshapes, &self.data.masks, &mut self.remap);
             g.data.wave = self.data.wave;
         }

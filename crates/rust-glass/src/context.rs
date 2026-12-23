@@ -1017,6 +1017,35 @@ impl Context {
         opacity: f32,
         f: impl FnOnce(&mut Context) -> R,
     ) -> R {
+        self.cached_layer_inner(id, offset, opacity, None, f)
+    }
+
+    /// [`Self::cached_layer`] whose glass reads `image` stretched over
+    /// `rect` (in points) under it, in place of the window's background,
+    /// while it moves. Use it for a screen that has a wallpaper of its own:
+    /// while the window's wallpaper fades from one screen's to the next,
+    /// each screen's glass reads its own, so neither is drawn again on every
+    /// frame of the fade, only composited. Give the picture the screen shows
+    /// at rest, so nothing changes when the move ends.
+    pub fn cached_layer_over<R>(
+        &mut self,
+        id: impl Hash,
+        offset: Vec2,
+        opacity: f32,
+        backdrop: (ImageId, Rect),
+        f: impl FnOnce(&mut Context) -> R,
+    ) -> R {
+        self.cached_layer_inner(id, offset, opacity, Some(backdrop), f)
+    }
+
+    fn cached_layer_inner<R>(
+        &mut self,
+        id: impl Hash,
+        offset: Vec2,
+        opacity: f32,
+        backdrop: Option<(ImageId, Rect)>,
+        f: impl FnOnce(&mut Context) -> R,
+    ) -> R {
         let (outer_offset, outer_opacity) =
             self.cache_stack.last().map_or((Vec2::ZERO, 1.0), |&(_, o, a)| (o, a));
         let moving = offset.x.abs() > 1e-3 || offset.y.abs() > 1e-3 || opacity < 0.999;
@@ -1031,6 +1060,8 @@ impl Context {
             id: Id::new(("cached layer", Id::new(id).0)).0,
             offset: [total.x * ppp, total.y * ppp],
             opacity: alpha,
+            under: backdrop
+                .map(|(image, r)| (image, [r.min.x * ppp, r.min.y * ppp, r.max.x * ppp, r.max.y * ppp])),
         });
         self.cache_stack.push((index, total, alpha));
         // The screen is laid out at rest: the pointer moves the other way.
