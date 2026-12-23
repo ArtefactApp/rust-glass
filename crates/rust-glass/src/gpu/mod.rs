@@ -271,23 +271,23 @@ impl Px {
     }
 }
 
-/// A rectangle of the scene captured for glass to read, and the first level
-/// of the blur chain its glass reads. A capture that starts at level 1 skips
-/// the full size copy: its first level is filtered from the scene directly.
-#[derive(Clone, Copy, Debug)]
-struct Capture {
-    rect: Px,
-    first: u32,
-}
-
 /// Adds `c` to a list of captures, merged with the ones it touches. Glass far
 /// apart gets separate captures, so two small controls in opposite corners do
 /// not copy the whole window between them.
-fn add_capture(list: &mut Vec<Capture>, c: Capture) {
+fn add_capture(list: &mut Vec<Px>, c: Px) {
     let mut c = c;
-    while let Some(i) = list.iter().position(|o| o.rect.grow(PAD as f32).intersects(&c.rect)) {
-        let o = list.swap_remove(i);
-        c = Capture { rect: c.rect.union(&o.rect), first: c.first.min(o.first) };
+    while let Some(i) = list.iter().position(|o| o.grow(PAD as f32).intersects(&c)) {
+        c = c.union(&list.swap_remove(i));
+    }
+    list.push(c);
+}
+
+/// Adds `c` to a list of full size copies. These cost four times as much as
+/// the blur, so they are merged only where that copies no more pixels.
+fn add_sharp(list: &mut Vec<Px>, c: Px) {
+    let mut c = c;
+    while let Some(i) = list.iter().position(|o| o.union(&c).area() <= o.area() + c.area()) {
+        c = c.union(&list.swap_remove(i));
     }
     list.push(c);
 }
@@ -710,15 +710,20 @@ pub struct FrameStats {
 #[derive(Default)]
 struct Scratch {
     /// The captures of every pass, and where each pass's start and end.
-    captures: Vec<Capture>,
+    captures: Vec<Px>,
     capture_ranges: Vec<std::ops::Range<usize>>,
-    caps: Vec<Capture>,
+    caps: Vec<Px>,
+    /// The same for the full size copies, below glass that reads them.
+    sharps: Vec<Px>,
+    sharp_ranges: Vec<std::ops::Range<usize>>,
+    sharp: Vec<Px>,
     lods: Vec<u32>,
     probe_list: Vec<u32>,
     probe_ranges: Vec<std::ops::Range<u32>>,
     rects: Vec<[f32; 4]>,
     infos: Vec<u8>,
-    copied: Vec<(u32, u32, u32, u32, u32)>,
+    copied: Vec<(u32, u32, u32, u32)>,
+    copied_sharp: Vec<(u32, u32, u32, u32)>,
     /// For each pass: all its glass captures this frame, so nothing else in
     /// its backdrop is read and the backdrop need not be loaded.
     fresh: Vec<bool>,
@@ -1158,8 +1163,16 @@ impl Renderer {
             Some(premultiplied),
             &[],
         );
-        let shape_pipe_out =
-            pipe("shape out", &shape_pl, &shape_mod, ("vs", "fs"), TriangleStrip, output, Some(premultiplied), &[]);
+        let shape_pipe_out = pipe(
+            "shape out",
+            &shape_pl,
+            &shape_mod,
+            ("vs", "fs"),
+            TriangleStrip,
+            output,
+            Some(premultiplied),
+            &[],
+        );
         let over_pipe = pipe(
             "over",
             &blur_pl,
@@ -2222,11 +2235,28 @@ impl Renderer {
         sc.probe_list.clear();
         sc.probe_ranges.clear();
         sc.fresh.clear();
-        let Scratch { captures, capture_ranges, caps, lods, probe_list, probe_ranges, rects, infos, copied, fresh } =
-            &mut sc;
+        sc.sharps.clear();
+        sc.sharp_ranges.clear();
+        let Scratch {
+            captures,
+            capture_ranges,
+            caps,
+            sharps,
+            sharp_ranges,
+            sharp,
+            lods,
+            probe_list,
+            probe_ranges,
+            rects,
+            infos,
+            copied,
+            copied_sharp,
+            fresh,
+        } = &mut sc;
         let mut gi = 0;
         for p in &plan.passes {
             caps.clear();
+            sharp.clear();
             let mut lod = 0;
             let first = probe_list.len() as u32;
             for u in &p.glass {
@@ -2235,10 +2265,16 @@ impl Renderer {
                 if !again || nothing {
                     continue;
                 }
-                // A cached layer's capture is put together with its
-                // wallpaper, so its glass reads from the full size level.
-                let first = if layer { 0 } else { u.first.min(u.lod) };
-                add_capture(caps, Capture { rect: u.reads.intersect(&area), first });
+                let reads = u.reads.intersect(&area);
+                if !reads.empty() {
+                    // Only glass that reads the full size level gets a copy of
+                    // it. A cached layer's capture is put together with its
+                    // wallpaper, so its glass reads from the full size level.
+                    if layer || u.first.min(u.lod) == 0 {
+                        add_sharp(sharp, reads);
+                    }
+                    add_capture(caps, reads);
+                }
                 lod = lod.max(u.lod);
                 if u.probe != u32::MAX && probe_list.len() < MAX_PROBES as usize {
                     probe_list.push(u.probe);
@@ -2246,6 +2282,10 @@ impl Renderer {
             }
             let start = captures.len();
             captures.extend_from_slice(caps);
+            let sharp_start = sharps.len();
+            // The blur of a layer is filtered from its full size level.
+            sharps.extend_from_slice(if layer { caps } else { sharp });
+            sharp_ranges.push(sharp_start..sharps.len());
             let n = p.glass.len();
             fresh.push(!nothing && n > 0 && dirty.get(gi - n..gi).is_some_and(|d| d.iter().all(|&x| x)));
             capture_ranges.push(start..captures.len());
@@ -2390,26 +2430,26 @@ impl Renderer {
                 wgpu::LoadOp::Load
             };
             if let Some(lv) = level {
-                for cap in &captures[capture_ranges[pi].clone()] {
-                    let c = cap.rect;
+                let whole_px = |c: &Px| {
                     let align = |v: f32| (v.max(0.0) as u32) / PAD * PAD;
                     let x0 = align(c.x0).min(t.tex.0);
                     let y0 = align(c.y0).min(t.tex.1);
                     let x1 = (c.x1.max(0.0).ceil() as u32).next_multiple_of(PAD).min(t.tex.0);
                     let y1 = (c.y1.max(0.0).ceil() as u32).next_multiple_of(PAD).min(t.tex.1);
-                    if x1 > x0 && y1 > y0 && cap.first > 0 {
-                        // Filtered from the scene in the first blur step.
-                        fs.captured_px += ((x1 - x0) as u64 * (y1 - y0) as u64) >> (2 * cap.first);
-                        copied.push((x0, y0, x1, y1, cap.first));
-                    } else if x1 > x0 && y1 > y0 {
-                        fs.captured_px += (x1 - x0) as u64 * (y1 - y0) as u64;
-                        copied.push((x0, y0, x1, y1, 0));
-                    }
-                }
+                    (x1 > x0 && y1 > y0).then_some((x0, y0, x1, y1))
+                };
+                copied_sharp.clear();
+                copied_sharp.extend(sharps[sharp_ranges[pi].clone()].iter().filter_map(whole_px));
+                copied.extend(captures[capture_ranges[pi].clone()].iter().filter_map(whole_px));
+                let px = |l: &[(u32, u32, u32, u32)]| {
+                    l.iter().map(|&(x0, y0, x1, y1)| (x1 - x0) as u64 * (y1 - y0) as u64).sum::<u64>()
+                };
+                // The blur starts at half the size.
+                fs.captured_px += px(copied_sharp) + px(copied) / 4;
                 // The sharp captures, drawn from the scene in one pass. A
                 // texture copy per capture costs far more on tiled mobile
                 // GPUs, where it breaks the work into separate passes.
-                if copied.iter().any(|c| c.4 == 0) {
+                if !copied_sharp.is_empty() {
                     let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("capture"),
                         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -2424,14 +2464,14 @@ impl Renderer {
                         None => {
                             rp.set_pipeline(&self.copy_pipe);
                             rp.set_bind_group(0, &t.present_group, &[]);
-                            for &(x0, y0, x1, y1, _) in copied.iter().filter(|c| c.4 == 0) {
+                            for &(x0, y0, x1, y1) in copied_sharp.iter() {
                                 rp.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
                                 rp.draw(0..3, 0..1);
                             }
                         }
                         Some(c) => {
                             // The wallpaper, then the layer over it.
-                            for &(x0, y0, x1, y1, _) in copied.iter().filter(|c| c.4 == 0) {
+                            for &(x0, y0, x1, y1) in copied_sharp.iter() {
                                 rp.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
                                 rp.set_pipeline(&self.shape_pipe);
                                 rp.set_bind_group(0, &self.shape_group, &[]);
@@ -2464,17 +2504,14 @@ impl Renderer {
                             ..Default::default()
                         });
                         rp.set_pipeline(&self.blur_pipe);
-                        let mut from_scene = None;
-                        for &(x0, y0, x1, y1, first) in copied.iter() {
-                            // A capture without the full size copy reads the
-                            // scene for its first level.
-                            let scene = lod == 1 && first == 1;
-                            if from_scene != Some(scene) {
-                                from_scene = Some(scene);
-                                let src =
-                                    if scene { &t.present_group } else { &lv.mip_groups[lod as usize - 1] };
-                                rp.set_bind_group(0, src, &[]);
-                            }
+                        // The first level is filtered from the scene itself.
+                        let src = if lod == 1 && !layer {
+                            &t.present_group
+                        } else {
+                            &lv.mip_groups[lod as usize - 1]
+                        };
+                        rp.set_bind_group(0, src, &[]);
+                        for &(x0, y0, x1, y1) in copied.iter() {
                             rp.set_scissor_rect(
                                 x0 >> lod,
                                 y0 >> lod,
@@ -2913,7 +2950,7 @@ mod tests {
         let p = plan(&d);
         let mut caps = Vec::new();
         for u in &p.passes[1].glass {
-            add_capture(&mut caps, Capture { rect: u.reads, first: u.first });
+            add_capture(&mut caps, u.reads);
         }
         assert_eq!(caps.len(), 2);
     }
@@ -2992,12 +3029,21 @@ mod tests {
         assert_eq!(first_level(&g, Some([0.0, 0.0, 40.0, 40.0])), 1);
         // A small measured rectangle reads the sharp level.
         assert_eq!(first_level(&g, Some([0.0, 0.0, 10.0, 10.0])), 0);
-        // A capture shared with clear glass keeps the copy.
-        let mut caps = Vec::new();
-        add_capture(&mut caps, Capture { rect: Px::new([0.0, 0.0, 100.0, 100.0]), first: 1 });
-        add_capture(&mut caps, Capture { rect: Px::new([90.0, 0.0, 200.0, 100.0]), first: 0 });
-        assert_eq!(caps.len(), 1);
-        assert_eq!(caps[0].first, 0);
+    }
+
+    #[test]
+    fn sharp_copies_do_not_grow_over_the_space_between() {
+        let knob = |y: f32| Px::new([0.0, y, 100.0, y + 50.0]);
+        let (mut sharp, mut blur) = (Vec::new(), Vec::new());
+        for y in [0.0, 60.0, 120.0] {
+            add_sharp(&mut sharp, knob(y));
+            add_capture(&mut blur, knob(y));
+        }
+        // Close together: one blur, but three copies.
+        assert_eq!((sharp.len(), blur.len()), (3, 1));
+        // One that fills the gap between two of them joins them: no pixel more.
+        add_sharp(&mut sharp, knob(10.0));
+        assert_eq!(sharp.len(), 2);
     }
 
     #[test]
