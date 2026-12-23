@@ -160,7 +160,7 @@ pub fn show_page(app: &mut Showcase, ctx: &mut Context, info: &FrameInfo, area: 
         Page::Player => player::show(&mut state.player, &mut state.marks, &app.covers, ctx, area, phone),
         Page::Lab => lab::show(&mut state.lab, ctx, info, area),
         Page::Waves => waves::show(&mut state.waves, ctx, area),
-        page => scrolling_page(state, ctx, area, page),
+        page => scrolling_page(state, ctx, area, page, info.gpu.quality != Quality::Full),
     }
     windows::overlays(&mut state.windows, &state.marks, ctx, area, page == Page::Windows, phone);
     // A menu row of the Motion page asked for another page.
@@ -173,8 +173,9 @@ pub fn show_page(app: &mut Showcase, ctx: &mut Context, info: &FrameInfo, area: 
     }
 }
 
-/// A page that is a title and a column of sections.
-fn scrolling_page(state: &mut State, ctx: &mut Context, area: Rect, page: Page) {
+/// A page that is a title and a column of sections. `slow` when the GPU does
+/// not keep up at full quality.
+fn scrolling_page(state: &mut State, ctx: &mut Context, area: Rect, page: Page, slow: bool) {
     // A new page forms out of nothing: it slides up a little and fades in.
     if state.shown != Some(page) {
         state.shown = Some(page);
@@ -191,34 +192,44 @@ fn scrolling_page(state: &mut State, ctx: &mut Context, area: Rect, page: Page) 
     // A phone has the same margin on both sides. A window keeps the gap the
     // sidebar leaves on the left, and a gutter on the right for the scroll bar.
     let (left, right) = if phone { (PHONE_MARGIN, PHONE_MARGIN) } else { (14.0, 10.0) };
-    let rect = Rect { min: area.min + vec2(left, 0.0), max: area.max - vec2(right, 0.0) }
-        .translate(vec2(0.0, 12.0 * (1.0 - appear)));
+    let rect = Rect { min: area.min + vec2(left, 0.0), max: area.max - vec2(right, 0.0) };
+    let offset = vec2(0.0, 12.0 * (1.0 - appear));
     let dark = state.backdrop_dark;
     let marks = &mut state.marks;
-    region(ctx, ("page", page as usize), rect, |ui| {
-        ui.opacity = appear;
-        ScrollArea::new().fade(36.0, 36.0).insets(34.0, 40.0).show(ui, |ui| {
-            // A touch screen's scroll bar floats over the margin.
-            if !phone {
-                ui.max_rect.max.x -= 18.0;
-            }
-            ui.spacing = 14.0;
-            page_title(ui, page.title(), dark);
-            match page {
-                Page::Buttons => buttons::show(&mut state.buttons, marks, ui, phone),
-                Page::Controls => controls::show(&mut state.controls, marks, ui, phone),
-                Page::Selection => selection::show(&mut state.selection, marks, ui),
-                Page::Text => text::show(&mut state.text, ui, phone),
-                Page::Menus => menus::show(&mut state.menus, marks, ui, phone),
-                Page::Feedback => feedback::show(&mut state.feedback, marks, ui),
-                Page::Windows => windows::show(&mut state.windows, marks, ui, phone),
-                Page::Lists => lists::show(&mut state.lists, marks, ui, phone),
-                Page::Settings => settings::show(&mut state.settings, ui),
-                Page::Motion => motion::show(&mut state.motion, marks, ui, phone),
-                Page::Player | Page::Lab | Page::Waves => {}
-            }
+    let mut draw = |ctx: &mut Context, rect: Rect, opacity: f32| {
+        region(ctx, ("page", page as usize), rect, |ui| {
+            ui.opacity = opacity;
+            ScrollArea::new().fade(36.0, 36.0).insets(34.0, 40.0).show(ui, |ui| {
+                // A touch screen's scroll bar floats over the margin.
+                if !phone {
+                    ui.max_rect.max.x -= 18.0;
+                }
+                ui.spacing = 14.0;
+                page_title(ui, page.title(), dark);
+                match page {
+                    Page::Buttons => buttons::show(&mut state.buttons, marks, ui, phone),
+                    Page::Controls => controls::show(&mut state.controls, marks, ui, phone),
+                    Page::Selection => selection::show(&mut state.selection, marks, ui),
+                    Page::Text => text::show(&mut state.text, ui, phone),
+                    Page::Menus => menus::show(&mut state.menus, marks, ui, phone),
+                    Page::Feedback => feedback::show(&mut state.feedback, marks, ui),
+                    Page::Windows => windows::show(&mut state.windows, marks, ui, phone),
+                    Page::Lists => lists::show(&mut state.lists, marks, ui, phone),
+                    Page::Settings => settings::show(&mut state.settings, ui),
+                    Page::Motion => motion::show(&mut state.motion, marks, ui, phone),
+                    Page::Player | Page::Lab | Page::Waves => {}
+                }
+            });
         });
-    });
+    };
+    if slow {
+        // Drawn once and then only moved and faded, without the blur it
+        // forms out of. All its glass on every frame is too much here, most
+        // of all after a page so light that the GPU has slowed down.
+        ctx.cached_layer("scrolling page", offset, appear, |ctx| draw(ctx, rect, 1.0));
+    } else {
+        draw(ctx, rect.translate(offset), appear);
+    }
 }
 
 /// Margin at both sides of a page on a phone, in points.
