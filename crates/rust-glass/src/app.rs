@@ -231,6 +231,8 @@ struct Live {
     /// The surface and its configuration. `None` while the app is in the
     /// background: Android takes the surface of the window away then.
     surface: Option<(wgpu::Surface<'static>, wgpu::SurfaceConfiguration)>,
+    /// The surface's texture for the next frame, when it was asked for early.
+    next: Option<wgpu::SurfaceTexture>,
     format: wgpu::TextureFormat,
     renderer: Renderer,
     cursor: Cursor,
@@ -408,6 +410,7 @@ impl<A: App> Host<A> {
             window,
             gpu,
             surface: None,
+            next: None,
             format,
             renderer,
             cursor: Cursor::Default,
@@ -448,19 +451,56 @@ impl<A: App> Host<A> {
         ppp
     }
 
-    fn frame(&mut self) {
-        let Some(live) = &self.live else { return };
-        let ppp = self.ppp(&live.window) as f32;
-        let Some(live) = &mut self.live else { return };
-        let Some((surface, config)) = &mut live.surface else { return };
+    /// The surface's texture to draw the next frame to. Waits until the display
+    /// has one free.
+    fn acquire(&mut self) -> Option<wgpu::SurfaceTexture> {
+        let live = self.live.as_mut()?;
+        use wgpu::CurrentSurfaceTexture as C;
+        let Some((surface, config)) = &mut live.surface else { return None };
         let PhysicalSize { width, height } = live.window.inner_size();
         if width == 0 || height == 0 {
-            return;
+            return None;
         }
         if (width, height) != (config.width, config.height) {
             config.width = width;
             config.height = height;
             surface.configure(&live.gpu.device, config);
+        }
+        match surface.get_current_texture() {
+            C::Success(t) => Some(t),
+            C::Suboptimal(t) => {
+                // Use it now, reconfigure on the next frame.
+                config.width = 0;
+                Some(t)
+            }
+            C::Outdated | C::Lost => {
+                surface.configure(&live.gpu.device, config);
+                self.redraw = true;
+                None
+            }
+            // Nothing can be shown until `WindowEvent::Occluded(false)` asks
+            // for a frame. Trying again before then would keep a core busy.
+            C::Occluded => {
+                self.was_animating = false;
+                None
+            }
+            _ => {
+                self.redraw = !live.window.is_minimized().unwrap_or(false);
+                None
+            }
+        }
+    }
+
+    fn frame(&mut self) {
+        let Some(live) = &self.live else { return };
+        let ppp = self.ppp(&live.window) as f32;
+        let Some(live) = &mut self.live else { return };
+        if live.surface.is_none() {
+            return;
+        }
+        let PhysicalSize { width, height } = live.window.inner_size();
+        if width == 0 || height == 0 {
+            return;
         }
         let now = Instant::now();
         #[cfg(target_os = "android")]
@@ -556,31 +596,9 @@ impl<A: App> Host<A> {
         }
         live.renderer.upload_atlas(&mut self.ctx.text);
 
-        use wgpu::CurrentSurfaceTexture as C;
-        let Some((surface, config)) = &mut live.surface else { return };
-        let frame = match surface.get_current_texture() {
-            C::Success(t) => t,
-            C::Suboptimal(t) => {
-                // Use it now, reconfigure on the next frame.
-                config.width = 0;
-                t
-            }
-            C::Outdated | C::Lost => {
-                surface.configure(&live.gpu.device, config);
-                self.redraw = true;
-                return;
-            }
-            // Nothing can be shown until `WindowEvent::Occluded(false)` asks
-            // for a frame. Trying again before then would keep a core busy.
-            C::Occluded => {
-                self.was_animating = false;
-                return;
-            }
-            _ => {
-                self.redraw = !live.window.is_minimized().unwrap_or(false);
-                return;
-            }
-        };
+        let frame = live.next.take().filter(|t| (t.texture.width(), t.texture.height()) == (width, height));
+        let Some(frame) = frame.or_else(|| self.acquire()) else { return };
+        let Some(live) = &mut self.live else { return };
         let enc = Instant::now();
         let view = frame.texture.create_view(&Default::default());
         live.renderer.render(&mut self.ctx.paint.data, &view, width, height);
@@ -890,8 +908,20 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
             }
             WindowEvent::RedrawRequested => {
                 self.redraw = false;
-                self.frame();
                 dirty = false;
+                // Input that arrives during the wait for the display is only
+                // delivered back in the event loop. So wait first, and draw
+                // with the input that came in meanwhile. A window being resized
+                // draws at once.
+                let wait = cfg!(target_os = "macos") && self.live.as_ref().is_some_and(Live::can_wait);
+                if !wait {
+                    self.frame();
+                } else if let Some(next) = self.acquire()
+                    && let Some(live) = &mut self.live
+                {
+                    live.next = Some(next);
+                    live.window.request_redraw();
+                }
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.touch_mode(false);
@@ -1043,6 +1073,13 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
 }
 
 impl Live {
+    /// The next frame has no texture yet, and the surface fits the window.
+    fn can_wait(&self) -> bool {
+        let PhysicalSize { width, height } = self.window.inner_size();
+        self.next.is_none()
+            && self.surface.as_ref().is_some_and(|(_, c)| (c.width, c.height) == (width, height))
+    }
+
     /// Configures `surface` for the window and keeps it.
     fn attach(&mut self, surface: wgpu::Surface<'static>, vsync: bool) -> Result<(), String> {
         let caps = surface.get_capabilities(&self.gpu.adapter);
