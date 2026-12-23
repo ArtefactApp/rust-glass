@@ -237,8 +237,10 @@ struct Live {
     access: accesskit_winit::Adapter,
     /// Caret rectangle given to the input method, `None` while no field has focus.
     ime: Option<Rect>,
-    /// Frames in a row that took longer than [`SLOW_FRAME_MS`].
-    slow_frames: u32,
+    /// How often the current motion misses a refresh, see [`lateness`].
+    lateness: u32,
+    /// Time between two refreshes of the window's screen.
+    refresh_ms: f32,
 }
 
 struct Host<A: App> {
@@ -413,7 +415,8 @@ impl<A: App> Host<A> {
             cursor: Cursor::Default,
             access,
             ime: None,
-            slow_frames: 0,
+            lateness: 0,
+            refresh_ms: 1000.0 / 60.0,
         };
         live.attach(surface, o.vsync)?;
         #[cfg(target_os = "android")]
@@ -631,13 +634,20 @@ impl<A: App> Host<A> {
                 Cursor::NotAllowed => CursorIcon::NotAllowed,
             });
         }
+        let motion_ends = self.was_animating && !self.ctx.wants_repaint();
         self.was_animating = self.ctx.wants_repaint();
         if cfg!(target_os = "macos")
             && let Some((surface, config)) = &mut live.surface
         {
-            live.slow_frames = if interval > SLOW_FRAME_MS { live.slow_frames + 1 } else { 0 };
+            live.lateness = lateness(live.lateness, interval > live.refresh_ms * 1.5);
+            if motion_ends {
+                // Asking takes time, so not while something moves. The window
+                // may be on another screen by the next motion.
+                live.refresh_ms = refresh_ms(&live.window);
+                live.lateness = 0;
+            }
             let now = config.desired_maximum_frame_latency;
-            let next = frames_in_flight(now, live.slow_frames, self.was_animating);
+            let next = frames_in_flight(now, live.lateness, self.was_animating);
             if next != now {
                 config.desired_maximum_frame_latency = next;
                 surface.configure(&live.gpu.device, config);
@@ -1068,16 +1078,29 @@ impl Live {
     }
 }
 
-/// A frame this long has missed a refresh at 60 Hz.
-const SLOW_FRAME_MS: f32 = 20.0;
+/// Time between two refreshes of the screen `window` is on.
+fn refresh_ms(window: &Window) -> f32 {
+    let rate = window.current_monitor().and_then(|m| m.refresh_rate_millihertz());
+    1.0e6 / rate.unwrap_or(60_000) as f32
+}
+
+/// The lateness at which a Mac takes a second frame in flight.
+const LATE: u32 = 9;
+
+/// Counts late frames against those on time. One late frame weighs as much as
+/// three on time, so a motion is late after three in a row, and also when it
+/// keeps missing more than one refresh in four.
+fn lateness(before: u32, late: bool) -> u32 {
+    if late { (before + 3).min(LATE) } else { before.saturating_sub(1) }
+}
 
 /// How many frames a Mac keeps in flight. With one, a frame that runs over its
 /// refresh waits for the next, which halves the frame rate. So a motion whose
 /// frames stay slow gets a second one until it ends.
-fn frames_in_flight(now: u32, slow_frames: u32, animating: bool) -> u32 {
+fn frames_in_flight(now: u32, lateness: u32, animating: bool) -> u32 {
     if !animating {
         1
-    } else if slow_frames >= 3 {
+    } else if lateness >= LATE {
         2
     } else {
         now
@@ -1148,10 +1171,21 @@ mod tests {
 
     #[test]
     fn a_slow_motion_gets_a_second_frame_until_it_ends() {
-        assert_eq!(frames_in_flight(1, 2, true), 1);
-        assert_eq!(frames_in_flight(1, 3, true), 2);
+        assert_eq!(frames_in_flight(1, LATE - 1, true), 1);
+        assert_eq!(frames_in_flight(1, LATE, true), 2);
         // Fast again, but still the same motion.
         assert_eq!(frames_in_flight(2, 0, true), 2);
-        assert_eq!(frames_in_flight(2, 9, false), 1);
+        assert_eq!(frames_in_flight(2, LATE, false), 1);
+    }
+
+    #[test]
+    fn a_motion_is_late_when_it_keeps_missing_refreshes() {
+        let after = |every: usize, frames: usize| (1..=frames).fold(0, |l, i| lateness(l, i % every == 0));
+        assert!(after(1, 2) < LATE);
+        assert_eq!(after(1, 3), LATE);
+        // At 120 Hz a frame that is a little too long misses every other one.
+        assert_eq!(after(2, 10), LATE);
+        // A miss now and then does not count.
+        assert!((1..500).all(|n| after(6, n) < LATE));
     }
 }
