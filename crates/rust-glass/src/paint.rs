@@ -742,7 +742,13 @@ impl Painter<'_> {
 
     /// Draws the outline of `path` moved, scaled or turned by `transform`.
     /// The width scales with it unless [`Stroke::non_scaling`] is set.
-    pub fn stroke_path_transformed(&mut self, path: &Path, transform: Transform, stroke: &Stroke, color: Color) {
+    pub fn stroke_path_transformed(
+        &mut self,
+        path: &Path,
+        transform: Transform,
+        stroke: &Stroke,
+        color: Color,
+    ) {
         self.draw_path(path, PathStyle::Stroke(stroke), transform, color);
     }
 

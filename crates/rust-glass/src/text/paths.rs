@@ -130,6 +130,10 @@ pub(crate) struct PathCache {
     /// The paths did not all fit this frame.
     pub(crate) full: bool,
     resets: u64,
+    /// A texel of full coverage in the atlas, for solid tiles: drawn as
+    /// coverage, they meet the tiles around them exactly, where a filled
+    /// rectangle's soft edge would leave a faint line.
+    white: Option<[f32; 4]>,
 }
 
 impl PathCache {
@@ -152,6 +156,7 @@ impl PathCache {
         }
         self.tiles.clear();
         self.boxes.clear();
+        self.white = None;
     }
 
     /// Returns `true` when path `g` is drawn at a transform it was not
@@ -223,6 +228,17 @@ impl TextEngine {
             size: crate::geometry::vec2(w as f32, h as f32),
             color: false,
         })
+    }
+
+    /// The middle of a block of full coverage in the atlas, as a texture
+    /// rectangle of no size.
+    fn white_uv(&mut self) -> Option<[f32; 4]> {
+        if self.paths.white.is_none() {
+            let e = self.insert_path(4, 4, vec![255; 16])?;
+            let (x, y) = ((e.uv[0] + e.uv[2]) * 0.5, (e.uv[1] + e.uv[3]) * 0.5);
+            self.paths.white = Some([x, y, x, y]);
+        }
+        self.paths.white
     }
 
     /// Rasterizes what is missing of `path` drawn with `style` through
@@ -304,18 +320,19 @@ impl TextEngine {
         if vis[0] >= vis[2] || vis[1] >= vis[3] {
             return;
         }
+        // Tiles start at the top left of the path, so a small one is one tile.
         let cells = [
-            vis[0].div_euclid(TILE),
-            vis[1].div_euclid(TILE),
-            (vis[2] - 1).div_euclid(TILE),
-            (vis[3] - 1).div_euclid(TILE),
+            (vis[0] - bbox[0]).div_euclid(TILE),
+            (vis[1] - bbox[1]).div_euclid(TILE),
+            (vis[2] - 1 - bbox[0]).div_euclid(TILE),
+            (vis[3] - 1 - bbox[1]).div_euclid(TILE),
         ];
         let cell = |tx: i32, ty: i32| {
             [
-                (tx * TILE).max(bbox[0]),
-                (ty * TILE).max(bbox[1]),
-                ((tx + 1) * TILE).min(bbox[2]),
-                ((ty + 1) * TILE).min(bbox[3]),
+                bbox[0] + tx * TILE,
+                bbox[1] + ty * TILE,
+                (bbox[0] + (tx + 1) * TILE).min(bbox[2]),
+                (bbox[1] + (ty + 1) * TILE).min(bbox[3]),
             ]
         };
 
@@ -382,6 +399,11 @@ impl TextEngine {
             self.paths.uploads = uploads;
         }
 
+        let solid = (cells[1]..=cells[3]).any(|ty| {
+            (cells[0]..=cells[2]).any(|tx| matches!(self.paths.tiles.get(&(k, tx, ty)), Some(Tile::Solid)))
+        });
+        let white = if solid { self.white_uv() } else { None };
+
         // The tiles, on whole pixels: at rest where they were rasterized,
         // while scaling where their edges fall, so neighbours meet exactly.
         let p = &mut self.paths;
@@ -403,7 +425,10 @@ impl TextEngine {
                 }
                 match tile {
                     Tile::Empty => {}
-                    Tile::Solid => p.out.push(TileDraw::Solid(rect)),
+                    Tile::Solid => p.out.push(match white {
+                        Some(uv) => TileDraw::Mask(rect, uv),
+                        None => TileDraw::Solid(rect),
+                    }),
                     Tile::Mask(e) => {
                         // The pixel around the tile is only for blending.
                         let du = (e.uv[2] - e.uv[0]) / e.size.x;
@@ -431,10 +456,12 @@ mod tests {
         for d in &t.paths.out {
             match d {
                 TileDraw::Solid(r) => sum += (r[2] - r[0]) * (r[3] - r[1]),
+                TileDraw::Mask(r, uv) if uv[0] == uv[2] => sum += (r[2] - r[0]) * (r[3] - r[1]),
                 TileDraw::Mask(..) => {}
             }
         }
-        for u in &t.uploads {
+        // Without the block solid tiles read.
+        for u in t.uploads.iter().filter(|u| u.w != 4 || u.h != 4) {
             // Without the pixel around each tile.
             for y in 1..u.h - 1 {
                 for x in 1..u.w - 1 {
@@ -449,20 +476,21 @@ mod tests {
     fn a_circle_covers_its_area_and_a_square_is_solid() {
         let mut t = TextEngine::new();
         t.paths.begin_frame(1);
-        let circle = Path::new().with_arc(vec2(300.0, 300.0), 100.0, 0.0, std::f32::consts::TAU).closed();
+        let circle = Path::new().with_arc(vec2(400.0, 400.0), 300.0, 0.0, std::f32::consts::TAU).closed();
         let area = drawn(&mut t, &circle, PathStyle::Fill(FillRule::NonZero), Transform::IDENTITY);
-        let want = std::f32::consts::PI * 100.0 * 100.0;
+        let want = std::f32::consts::PI * 300.0 * 300.0;
         assert!((area - want).abs() / want < 0.005, "{area} for {want}");
         // Inside the circle is solid: few tiles are uploaded.
-        assert!(t.paths.out.iter().any(|d| matches!(d, TileDraw::Solid(_))) || t.uploads.len() <= 4);
+        let solid = |d: &TileDraw| matches!(d, TileDraw::Mask(_, uv) if uv[0] == uv[2]);
+        assert!(t.paths.out.iter().any(solid));
 
         let mut square = Path::new();
         square.rect(crate::geometry::rect(10.0, 10.0, 200.0, 200.0));
         let area = drawn(&mut t, &square, PathStyle::Fill(FillRule::NonZero), Transform::IDENTITY);
         assert_eq!(area, 200.0 * 200.0);
-        assert!(t.uploads.is_empty(), "a square on whole pixels is all solid");
+        assert!(t.paths.out.iter().all(solid), "a square on whole pixels is all solid");
         let at: Vec<_> =
-            t.paths.out.iter().map(|d| if let TileDraw::Solid(r) = d { *r } else { [0.0; 4] }).collect();
+            t.paths.out.iter().map(|d| if let TileDraw::Mask(r, _) = d { *r } else { [0.0; 4] }).collect();
         let min = at.iter().fold([f32::MAX; 2], |m, r| [m[0].min(r[0]), m[1].min(r[1])]);
         assert_eq!(min, [10.0, 10.0]);
     }
