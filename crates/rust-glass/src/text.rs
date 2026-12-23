@@ -280,6 +280,8 @@ impl Shelf {
 enum Key {
     Glyph(CacheKey),
     Icon(Icon, u32),
+    /// A glyph blurred by a radius in pixels, for a soft shadow.
+    Blurred(CacheKey, u16),
 }
 
 /// Lays out text and keeps the fonts. Reach it through
@@ -634,6 +636,41 @@ impl TextEngine {
         entry.map(|e| (e, origin))
     }
 
+    /// A glyph at `px`, blurred by `blur` pixels (a Gaussian of that
+    /// standard deviation), for a soft text shadow. Taken at whole pixels:
+    /// a blur hides where in a pixel it started. Cached like a glyph.
+    pub(crate) fn blurred_glyph(
+        &mut self,
+        g: &Glyph,
+        px: f32,
+        pos: Vec2,
+        blur: f32,
+    ) -> Option<(AtlasEntry, Vec2)> {
+        let pos = vec2(pos.x.round(), pos.y.round());
+        let (key, x, y) = CacheKey::new(g.font, g.glyph, px, (pos.x, pos.y), g.weight, g.flags);
+        let sigma = (blur * 4.0).round().clamp(1.0, 4000.0) as u16;
+        let k = Key::Blurred(key, sigma);
+        let origin = vec2(x as f32, y as f32);
+        if let Some(e) = self.atlas.get(&k) {
+            return e.map(|e| (e, origin));
+        }
+        let entry = self.swash.get_image_uncached(&mut self.fonts, key).and_then(|img| {
+            let p = img.placement;
+            if p.width == 0 || p.height == 0 || matches!(img.content, SwashContent::Color) {
+                return None;
+            }
+            let mask: Vec<u8> = match img.content {
+                SwashContent::SubpixelMask => img.data.as_chunks::<4>().0.iter().map(|c| c[1]).collect(),
+                _ => img.data,
+            };
+            let (data, w, h, pad) = blur_mask(&mask, p.width, p.height, sigma as f32 / 4.0);
+            let offset = vec2(p.left as f32 - pad as f32, -p.top as f32 - pad as f32);
+            self.insert(false, w, h, data, offset)
+        });
+        self.atlas.insert(k, entry);
+        entry.map(|e| (e, origin))
+    }
+
     /// Icon rasterized at `px` by `px` pixels.
     pub(crate) fn icon(&mut self, icon: Icon, px: u32) -> Option<AtlasEntry> {
         let k = Key::Icon(icon, px);
@@ -700,9 +737,90 @@ impl TextEngine {
     }
 }
 
+/// Blurs a coverage mask `w` by `h` with a Gaussian of deviation `sigma`
+/// pixels, made of three box blurs, on a border wide enough for the blur.
+/// Returns the pixels, their size and the border added on each side.
+fn blur_mask(mask: &[u8], w: u32, h: u32, sigma: f32) -> (Vec<u8>, u32, u32, u32) {
+    // Three boxes of this width have the deviation asked for.
+    let r = (((12.0 * sigma * sigma / 3.0 + 1.0).sqrt() - 1.0) * 0.5).round().max(1.0) as usize;
+    let pad = (3 * r + 1) as u32;
+    let (bw, bh) = (w + 2 * pad, h + 2 * pad);
+    let (bw_, bh_) = (bw as usize, bh as usize);
+    let mut a = vec![0.0f32; bw_ * bh_];
+    for y in 0..h as usize {
+        for x in 0..w as usize {
+            a[(y + pad as usize) * bw_ + x + pad as usize] = mask[y * w as usize + x] as f32;
+        }
+    }
+    let mut b = vec![0.0f32; a.len()];
+    let norm = 1.0 / (2 * r + 1) as f32;
+    // One running box along a line of `n` values `step` apart.
+    let run = |src: &[f32], dst: &mut [f32], start: usize, step: usize, n: usize| {
+        let mut sum = 0.0;
+        for i in 0..=r.min(n - 1) {
+            sum += src[start + i * step];
+        }
+        for i in 0..n {
+            dst[start + i * step] = sum * norm;
+            if i + r + 1 < n {
+                sum += src[start + (i + r + 1) * step];
+            }
+            if i >= r {
+                sum -= src[start + (i - r) * step];
+            }
+        }
+    };
+    for _ in 0..3 {
+        for y in 0..bh_ {
+            run(&a, &mut b, y * bw_, 1, bw_);
+        }
+        for x in 0..bw_ {
+            run(&b, &mut a, x, bw_, bh_);
+        }
+    }
+    let data = a.iter().map(|v| v.round().clamp(0.0, 255.0) as u8).collect();
+    (data, bw, bh, pad)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_blurred_mask_keeps_its_ink_and_spreads_it() {
+        let mut mask = vec![0u8; 9 * 9];
+        for y in 3..6 {
+            for x in 3..6 {
+                mask[y * 9 + x] = 255;
+            }
+        }
+        let (out, w, h, pad) = blur_mask(&mask, 9, 9, 3.0);
+        assert_eq!((w, h), (9 + 2 * pad, 9 + 2 * pad));
+        let sum = |v: &[u8]| v.iter().map(|&a| a as f32).sum::<f32>();
+        // The ink is spread, not lost: rounding keeps it within a few percent.
+        assert!((sum(&out) - sum(&mask)).abs() < sum(&mask) * 0.05);
+        // The middle is no longer solid, and the border has room for the tail.
+        let c = (h / 2 * w + w / 2) as usize;
+        assert!(out[c] < 255 && out[c] > 0);
+        assert_eq!(out[0], 0);
+    }
+
+    #[test]
+    fn a_text_shadow_is_one_quad_a_glyph() {
+        let mut engine = TextEngine::new();
+        let layout = engine.layout("Files", &TextStyle::new(34.0));
+        let blurred = layout
+            .glyphs
+            .iter()
+            .filter_map(|g| engine.blurred_glyph(g, 34.0 * 3.5 / 2.0, vec2(10.0, 40.0), 6.0))
+            .count();
+        assert_eq!(blurred, layout.glyphs.len());
+        let before = engine.atlas.len();
+        for g in &layout.glyphs {
+            engine.blurred_glyph(g, 34.0 * 3.5 / 2.0, vec2(10.0, 40.0), 6.0);
+        }
+        assert_eq!(engine.atlas.len(), before, "blurred glyphs are cached");
+    }
 
     #[test]
     fn caret_and_hit_agree() {

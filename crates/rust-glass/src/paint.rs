@@ -669,6 +669,57 @@ impl Painter<'_> {
         }
     }
 
+    /// Draws the soft shadow of laid out text placed at `position`: its
+    /// glyphs blurred by `blur` points (as a CSS or Android text shadow's
+    /// blur radius) in `color`. One quad a glyph, blurred once on the CPU
+    /// and cached, so a shadow under a title costs as little as the title.
+    /// Draw the text itself over it.
+    ///
+    /// ```
+    /// # use rust_glass::prelude::*;
+    /// # fn f(ui: &mut Ui) {
+    /// let title = ui.layout_text("Files", &TextStyle::new(34.0));
+    /// let at = ui.allocate(title.size).min;
+    /// let mut p = ui.painter();
+    /// p.text_shadow(at + vec2(0.0, 0.6), &title, Color::black(0.25), 6.0);
+    /// p.text(at, &title, Color::WHITE);
+    /// # }
+    /// ```
+    pub fn text_shadow(&mut self, position: Vec2, layout: &Rc<TextLayout>, color: Color, blur: f32) {
+        let (pos, l, c) = (position, layout, color);
+        if self.hidden || c.a * self.opacity <= 0.002 {
+            return;
+        }
+        let ppp = self.paint.ppp;
+        // A blur radius as Android and CSS take it, to a Gaussian's
+        // deviation, in pixels.
+        let sigma = (blur * ppp * 0.57735 + 0.5).max(0.5);
+        // Large glyphs are blurred at a smaller size and drawn larger: the
+        // blur hides the lost detail, and the atlas keeps its room.
+        let down = (sigma / 3.0).floor().clamp(1.0, 4.0);
+        let px = l.font_size * ppp / down;
+        let margin = l.font_size + blur * 3.0;
+        let bounds = Rect { min: pos, max: pos + l.size };
+        if !bounds.expand(margin).intersects(&self.clip) {
+            return;
+        }
+        let near = self.clip.expand(margin);
+        for g in &l.glyphs {
+            if !near.contains(pos + g.pos) {
+                continue;
+            }
+            let at = (pos + g.pos) * ppp / down;
+            let Some((e, o)) = self.text.blurred_glyph(g, px, at, sigma / down) else { continue };
+            let min = (o + e.offset) * down;
+            let max = min + e.size * down;
+            let mut s = self.base(Rect::default(), c);
+            s.rect = [min.x, min.y, max.x, max.y];
+            s.uv = e.uv;
+            s.kind = GLYPH;
+            self.push(s, ANY_IMAGE);
+        }
+    }
+
     /// Draws text centered in `rect`, scaled around the center.
     pub fn text_centered(&mut self, rect: Rect, layout: &Rc<TextLayout>, color: Color, scale: f32) {
         let pos = rect.center() - layout.size * 0.5;
