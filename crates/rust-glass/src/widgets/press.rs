@@ -51,6 +51,9 @@ struct PressState {
     cancelled: bool,
     /// Coming to rest quickly and without a swing, under an overlay.
     settling: bool,
+    /// The finger lifted on the control: a press that a scroll took away
+    /// lets go at once instead of playing the minimum press.
+    lifted: bool,
 }
 
 /// The press of a control in this frame. Use it for your own controls.
@@ -113,14 +116,16 @@ impl PressEffect {
             s.bloomed = false;
             s.cancelled = false;
             s.settling = false;
+            s.lifted = false;
             s.pos.set(Vec2::ZERO);
             s.wobble.velocity += KICK_DOWN;
             if let Some(p) = r.pointer {
                 s.glow_at = p - rest.center();
             }
         }
+        s.lifted |= r.released;
         // A tap shorter than the minimum press still plays all of it.
-        let short = s.held && !r.held && now - s.down_at < glass::MIN_PRESS;
+        let short = s.held && !r.held && s.lifted && now - s.down_at < glass::MIN_PRESS;
         if short {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(
                 glass::MIN_PRESS - (now - s.down_at) + 0.001,

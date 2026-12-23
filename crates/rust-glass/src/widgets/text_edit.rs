@@ -158,7 +158,16 @@ fn next_word(s: &str, i: usize) -> usize {
 impl<'a> TextEdit<'a> {
     /// Creates a one line field that edits `text`.
     pub fn new(text: &'a mut String) -> Self {
-        Self { text, hint: "", icon: None, password: false, rows: 1, width: None, clear_button: false, frameless: false }
+        Self {
+            text,
+            hint: "",
+            icon: None,
+            password: false,
+            rows: 1,
+            width: None,
+            clear_button: false,
+            frameless: false,
+        }
     }
     /// Shows `hint` while the field is empty.
     pub fn hint(mut self, hint: &'a str) -> Self {
@@ -245,15 +254,20 @@ impl Widget for TextEdit<'_> {
         let before = self.text.clone();
         e.clamp(self.text);
         if r.pressed {
-            ui.ctx.set_focus(Some(id));
-            r.focused = true;
-            e.blink = now;
             e.press_at = now;
             e.long = false;
             if touch {
                 e.toolbar = false;
                 e.touch_select = false;
             }
+        }
+        // A pointer focuses the field as it goes down. A finger focuses it
+        // as it lifts without having scrolled, or when held still: going down
+        // on a field to scroll the page past it must not raise the keyboard.
+        if if touch { r.clicked } else { r.pressed } {
+            ui.ctx.set_focus(Some(id));
+            r.focused = true;
+            e.blink = now;
         }
         if let Some(v) = ui.ctx.take_access_text(id) {
             hist.record(Kind::Other, self.text, &e, now);
@@ -410,6 +424,8 @@ impl Widget for TextEdit<'_> {
                 e.long = true;
                 e.toolbar = true;
                 e.touch_select = true;
+                ui.ctx.set_focus(Some(id));
+                r.focused = true;
                 ui.ctx.haptic(crate::haptics::Feel::Bloom);
             } else {
                 ui.ctx.request_repaint_after(std::time::Duration::from_secs_f64(LONG_PRESS - held + 0.002));
