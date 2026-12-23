@@ -237,6 +237,8 @@ struct Live {
     access: accesskit_winit::Adapter,
     /// Caret rectangle given to the input method, `None` while no field has focus.
     ime: Option<Rect>,
+    /// Frames in a row that took longer than [`SLOW_FRAME_MS`].
+    slow_frames: u32,
 }
 
 struct Host<A: App> {
@@ -402,8 +404,17 @@ impl<A: App> Host<A> {
             .ok_or("the surface is not supported by the adapter")?;
         let renderer = Renderer::new(&gpu, format);
         log::info!("rendering on {}", gpu.describe());
-        let mut live =
-            Live { window, gpu, surface: None, format, renderer, cursor: Cursor::Default, access, ime: None };
+        let mut live = Live {
+            window,
+            gpu,
+            surface: None,
+            format,
+            renderer,
+            cursor: Cursor::Default,
+            access,
+            ime: None,
+            slow_frames: 0,
+        };
         live.attach(surface, o.vsync)?;
         #[cfg(target_os = "android")]
         {
@@ -621,6 +632,17 @@ impl<A: App> Host<A> {
             });
         }
         self.was_animating = self.ctx.wants_repaint();
+        if cfg!(target_os = "macos")
+            && let Some((surface, config)) = &mut live.surface
+        {
+            live.slow_frames = if interval > SLOW_FRAME_MS { live.slow_frames + 1 } else { 0 };
+            let now = config.desired_maximum_frame_latency;
+            let next = frames_in_flight(now, live.slow_frames, self.was_animating);
+            if next != now {
+                config.desired_maximum_frame_latency = next;
+                surface.configure(&live.gpu.device, config);
+            }
+        }
         self.redraw |= self.was_animating;
         // Motion has ended on a frame drawn straight to the surface: one more,
         // through the scene, while the GPU is still warm, so the next tap
@@ -1037,11 +1059,28 @@ impl Live {
         // A phone keeps two frames in flight, as Android's own UI does with
         // its three buffers: a frame that runs over its refresh now and then,
         // while the GPU's clock ramps up, no longer costs one. A desktop keeps
-        // one, for the shortest way from input to screen.
+        // one, for the shortest way from input to screen; a Mac takes a second
+        // while its frames are slow, see `frames_in_flight`.
         config.desired_maximum_frame_latency = if cfg!(target_os = "android") { 2 } else { 1 };
         surface.configure(&self.gpu.device, &config);
         self.surface = Some((surface, config));
         Ok(())
+    }
+}
+
+/// A frame this long has missed a refresh at 60 Hz.
+const SLOW_FRAME_MS: f32 = 20.0;
+
+/// How many frames a Mac keeps in flight. With one, a frame that runs over its
+/// refresh waits for the next, which halves the frame rate. So a motion whose
+/// frames stay slow gets a second one until it ends.
+fn frames_in_flight(now: u32, slow_frames: u32, animating: bool) -> u32 {
+    if !animating {
+        1
+    } else if slow_frames >= 3 {
+        2
+    } else {
+        now
     }
 }
 
@@ -1100,5 +1139,19 @@ fn open_url(u: &str) {
     let r = std::process::Command::new("xdg-open").arg(u).spawn();
     if let Err(e) = r {
         log::warn!("could not open {u}: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_slow_motion_gets_a_second_frame_until_it_ends() {
+        assert_eq!(frames_in_flight(1, 2, true), 1);
+        assert_eq!(frames_in_flight(1, 3, true), 2);
+        // Fast again, but still the same motion.
+        assert_eq!(frames_in_flight(2, 0, true), 2);
+        assert_eq!(frames_in_flight(2, 9, false), 1);
     }
 }
