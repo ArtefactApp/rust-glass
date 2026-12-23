@@ -511,7 +511,7 @@ fn configure(ctx: &mut Context) {
 | `control_height`, `spacing` | `36`, `10` | Sizes in points. |
 | `body_size`, `caption_size`, `title_size` | `14`, `12`, `24` | Font sizes. |
 
-Text uses the interface font of the platform. `ctx.text.add_font(bytes)` registers a font file, and `ctx.text.sans = "Family".into()` switches to it.
+Text uses the interface font of the platform. `ctx.text.add_font(bytes)` registers a font file, and `ctx.text.sans = "Family".into()` switches to it. A style can name its own family: `TextStyle::new(30.0).family("Doto").weight(Weight::Custom(800))`, and `.italic()` takes the family's italic face (or slants the upright one). A variable font is set at the weight on its `wght` axis; cosmic-text varies no other axis, so pin width, optical size and the like into a static instance of the font (fontTools' `instancer`) and add that under its own family name.
 
 ## Materials
 

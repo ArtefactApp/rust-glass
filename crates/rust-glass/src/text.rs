@@ -1,6 +1,6 @@
-//! Text layout. Text uses the interface font of the platform, shaped by
-//! cosmic-text. Layouts are cached, so laying out the same text every frame
-//! is cheap.
+//! Text layout. Text uses the interface font of the platform, or a family a
+//! style names, shaped by cosmic-text. Layouts are cached, so laying out the
+//! same text every frame is cheap.
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use cosmic_text::{
     Align as CtAlign, Attrs, Buffer, CacheKey, CacheKeyFlags, Family, FontSystem, Metrics, Shaping,
-    SwashCache, SwashContent, Weight as CtWeight, Wrap, fontdb,
+    Style as CtStyle, SwashCache, SwashContent, Weight as CtWeight, Wrap, fontdb,
 };
 
 use crate::geometry::{Vec2, vec2};
@@ -22,9 +22,12 @@ pub(crate) const ATLAS_SIZE: u32 = 2048;
 pub(crate) const MAX_ATLAS_SIZE: u32 = 4096;
 pub(crate) const SPRITE_ATLAS_SIZE: u32 = 1024;
 
-/// Font weight.
+/// Font weight. A variable font is set at this weight on its `wght` axis;
+/// a family of static faces uses the face closest to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum Weight {
+    /// 300.
+    Light,
     /// 400.
     #[default]
     Regular,
@@ -34,15 +37,26 @@ pub enum Weight {
     Semibold,
     /// 700.
     Bold,
+    /// 800.
+    ExtraBold,
+    /// 900.
+    Black,
+    /// Any weight from 1 to 1000, such as 650.
+    Custom(u16),
 }
 
 impl Weight {
-    fn value(self) -> u16 {
+    /// The weight as a number, 400 for regular.
+    pub fn value(self) -> u16 {
         match self {
+            Weight::Light => 300,
             Weight::Regular => 400,
             Weight::Medium => 500,
             Weight::Semibold => 600,
             Weight::Bold => 700,
+            Weight::ExtraBold => 800,
+            Weight::Black => 900,
+            Weight::Custom(w) => w.clamp(1, 1000),
         }
     }
 }
@@ -68,6 +82,13 @@ pub struct TextStyle {
     pub weight: Weight,
     /// Use the monospace font.
     pub mono: bool,
+    /// A font family by name, such as `"Outfit"`, or `None` for the
+    /// interface font ([`TextEngine::sans`]). Add the font first with
+    /// [`TextEngine::add_font`]. It wins over [`TextStyle::mono`].
+    pub family: Option<&'static str>,
+    /// Italic: the family's italic face, or its upright face slanted when it
+    /// has none.
+    pub italic: bool,
     /// Wrap lines at this width in points. `None` keeps one line.
     pub wrap: Option<f32>,
     /// Alignment of wrapped lines.
@@ -87,6 +108,8 @@ impl TextStyle {
             size,
             weight: Weight::Regular,
             mono: false,
+            family: None,
+            italic: false,
             wrap: None,
             align: TextAlign::Left,
             truncate: None,
@@ -101,6 +124,17 @@ impl TextStyle {
     /// Uses the monospace font.
     pub fn mono(mut self) -> Self {
         self.mono = true;
+        self
+    }
+    /// Uses the font family `name`, added with [`TextEngine::add_font`] or
+    /// installed on the system. Characters it lacks fall back to other fonts.
+    pub fn family(mut self, name: &'static str) -> Self {
+        self.family = Some(name);
+        self
+    }
+    /// Sets the text in italic.
+    pub fn italic(mut self) -> Self {
+        self.italic = true;
         self
     }
     /// Wraps lines at `width` points.
@@ -428,6 +462,8 @@ impl TextEngine {
         st.size.to_bits().hash(&mut h);
         st.weight.hash(&mut h);
         st.mono.hash(&mut h);
+        st.family.hash(&mut h);
+        st.italic.hash(&mut h);
         st.wrap.map(f32::to_bits).hash(&mut h);
         st.align.hash(&mut h);
         st.truncate.map(f32::to_bits).hash(&mut h);
@@ -491,8 +527,14 @@ impl TextEngine {
         let ppp = self.ppp;
         let px = st.size * ppp;
         let line_h = (px * 1.28).round();
-        let family = if st.mono { self.mono.clone() } else { self.sans.clone() };
-        let attrs = Attrs::new().family(Family::Name(&family)).weight(CtWeight(st.weight.value()));
+        let family = match st.family {
+            Some(name) => std::borrow::Cow::Borrowed(name),
+            None if st.mono => std::borrow::Cow::Owned(self.mono.clone()),
+            None => std::borrow::Cow::Owned(self.sans.clone()),
+        };
+        let style = if st.italic { CtStyle::Italic } else { CtStyle::Normal };
+        let attrs =
+            Attrs::new().family(Family::Name(&family)).weight(CtWeight(st.weight.value())).style(style);
         let align = match st.align {
             TextAlign::Left => None,
             TextAlign::Center => Some(CtAlign::Center),
@@ -721,6 +763,64 @@ mod tests {
         let cut = t.layout(long, &TextStyle::new(14.0).wrap(140.0).max_lines(2));
         assert_eq!(cut.lines.len(), 2);
         assert!(cut.size.x <= 140.5);
+    }
+
+    #[test]
+    fn weights_have_their_numbers() {
+        assert_eq!(Weight::Light.value(), 300);
+        assert_eq!(Weight::default().value(), 400);
+        assert_eq!(Weight::ExtraBold.value(), 800);
+        assert_eq!(Weight::Black.value(), 900);
+        assert_eq!(Weight::Custom(650).value(), 650);
+        assert_eq!(Weight::Custom(0).value(), 1);
+        assert_eq!(Weight::Custom(5000).value(), 1000);
+    }
+
+    #[test]
+    fn a_family_by_name_sets_text_in_that_font() {
+        let mut t = TextEngine::new();
+        let text = "Family 0123";
+        // Naming the interface font is the same as naming none.
+        let sans: &'static str = Box::leak(t.sans.clone().into_boxed_str());
+        let plain = t.layout(text, &TextStyle::new(16.0));
+        let named = t.layout(text, &TextStyle::new(16.0).family(sans));
+        assert!(!Rc::ptr_eq(&plain, &named), "the family is part of the cache key");
+        let x = |l: &TextLayout| l.glyphs.iter().map(|g| (g.pos.x, g.glyph)).collect::<Vec<_>>();
+        assert_eq!(x(&plain), x(&named));
+        // Another family is another font, as `mono` is.
+        let mono: &'static str = Box::leak(t.mono.clone().into_boxed_str());
+        let by_name = t.layout(text, &TextStyle::new(16.0).family(mono));
+        let by_flag = t.layout(text, &TextStyle::new(16.0).mono());
+        assert_eq!(x(&by_name), x(&by_flag));
+        if t.mono != t.sans {
+            assert_ne!(by_name.glyphs[0].font, plain.glyphs[0].font);
+        }
+        // The family wins over `mono`.
+        let both = t.layout(text, &TextStyle::new(16.0).mono().family(sans));
+        assert_eq!(x(&both), x(&plain));
+    }
+
+    #[test]
+    fn italic_is_its_own_layout_and_slants_an_upright_face() {
+        let mut t = TextEngine::new();
+        let plain = t.layout("Slant", &TextStyle::new(16.0));
+        let italic = t.layout("Slant", &TextStyle::new(16.0).italic());
+        assert!(!Rc::ptr_eq(&plain, &italic));
+        // An italic face of its own, or the upright one drawn slanted.
+        let own_face = italic.glyphs[0].font != plain.glyphs[0].font;
+        let slanted = italic.glyphs[0].flags.contains(CacheKeyFlags::FAKE_ITALIC);
+        assert!(own_face || slanted);
+    }
+
+    #[test]
+    fn custom_weights_are_cached_apart() {
+        let mut t = TextEngine::new();
+        let a = t.layout("weight", &TextStyle::new(16.0).weight(Weight::Custom(650)));
+        let b = t.layout("weight", &TextStyle::new(16.0).weight(Weight::Custom(650)));
+        let c = t.layout("weight", &TextStyle::new(16.0).weight(Weight::Bold));
+        assert!(Rc::ptr_eq(&a, &b));
+        assert!(!Rc::ptr_eq(&a, &c));
+        assert_eq!(a.glyphs[0].weight, CtWeight(650));
     }
 
     #[test]
