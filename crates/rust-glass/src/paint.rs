@@ -9,7 +9,8 @@ use crate::color::Color;
 use crate::geometry::{Rect, Vec2, lerp, vec2};
 use crate::icon::Icon;
 use crate::material::{Corner, Glass, Material};
-use crate::text::{TextEngine, TextLayout};
+use crate::path::{FillRule, Path, Stroke, Transform};
+use crate::text::{PathStyle, TextEngine, TextLayout, TileDraw};
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable, Debug)]
@@ -694,6 +695,77 @@ impl Painter<'_> {
         s.uv = e.uv;
         s.kind = GLYPH;
         self.push(s, ANY_IMAGE);
+    }
+
+    /// Fills `path`, antialiased at the pixels it covers. Subpaths are closed
+    /// for the fill; where the path crosses itself, [`FillRule::NonZero`]
+    /// decides what is inside. See [`crate::path`].
+    ///
+    /// ```
+    /// # use rust_glass::prelude::*;
+    /// use rust_glass::path::Path;
+    /// # fn f(ui: &mut Ui) {
+    /// let mut drop = Path::new();
+    /// drop.move_to(vec2(20.0, 0.0))
+    ///     .cubic_to(vec2(36.0, 20.0), vec2(40.0, 28.0), vec2(40.0, 34.0))
+    ///     .arc(vec2(20.0, 34.0), 20.0, 0.0, std::f32::consts::PI)
+    ///     .cubic_to(vec2(0.0, 28.0), vec2(4.0, 20.0), vec2(20.0, 0.0));
+    /// ui.painter().fill_path(&drop, Color::rgb(0.2, 0.5, 1.0));
+    /// # }
+    /// ```
+    pub fn fill_path(&mut self, path: &Path, color: Color) {
+        self.draw_path(path, PathStyle::Fill(FillRule::NonZero), Transform::IDENTITY, color);
+    }
+
+    /// Fills `path` moved, scaled or turned by `transform`, with `rule`
+    /// deciding what is inside where it crosses itself.
+    pub fn fill_path_transformed(&mut self, path: &Path, transform: Transform, rule: FillRule, color: Color) {
+        self.draw_path(path, PathStyle::Fill(rule), transform, color);
+    }
+
+    /// Draws the outline of `path` with `stroke`: its width, ends, corners
+    /// and dashes.
+    ///
+    /// ```
+    /// # use rust_glass::prelude::*;
+    /// use rust_glass::path::{LineCap, LineJoin, Path, Stroke};
+    /// # fn f(ui: &mut Ui) {
+    /// let mut zigzag = Path::new();
+    /// zigzag.move_to(vec2(0.0, 20.0)).line_to(vec2(20.0, 0.0)).line_to(vec2(40.0, 20.0));
+    /// let pen = Stroke::new(3.0).cap(LineCap::Round).join(LineJoin::Round);
+    /// ui.painter().stroke_path(&zigzag, &pen, Color::BLACK);
+    /// # }
+    /// ```
+    pub fn stroke_path(&mut self, path: &Path, stroke: &Stroke, color: Color) {
+        self.draw_path(path, PathStyle::Stroke(stroke), Transform::IDENTITY, color);
+    }
+
+    /// Draws the outline of `path` moved, scaled or turned by `transform`.
+    /// The width scales with it unless [`Stroke::non_scaling`] is set.
+    pub fn stroke_path_transformed(&mut self, path: &Path, transform: Transform, stroke: &Stroke, color: Color) {
+        self.draw_path(path, PathStyle::Stroke(stroke), transform, color);
+    }
+
+    fn draw_path(&mut self, path: &Path, style: PathStyle, transform: Transform, color: Color) {
+        if self.hidden || color.a * self.opacity <= 0.0 {
+            return;
+        }
+        let clip = self.px(self.clip);
+        self.text.path_tiles(path, style, transform, self.paint.ppp, clip);
+        let tiles = std::mem::take(&mut self.text.paths.out);
+        for t in &tiles {
+            let mut s = self.base(Rect::default(), color);
+            match *t {
+                TileDraw::Solid(r) => s.rect = r,
+                TileDraw::Mask(r, uv) => {
+                    s.rect = r;
+                    s.uv = uv;
+                    s.kind = GLYPH;
+                }
+            }
+            self.push(s, ANY_IMAGE);
+        }
+        self.text.paths.out = tiles;
     }
 
     /// Blurs what is already painted under `rect` by `radius` points, on

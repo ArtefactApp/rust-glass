@@ -51,6 +51,7 @@ pub mod input;
 pub mod material;
 pub mod motion;
 pub mod paint;
+pub mod path;
 pub mod text;
 pub mod theme;
 pub mod ui;

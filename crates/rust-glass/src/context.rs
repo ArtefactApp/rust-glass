@@ -748,7 +748,7 @@ impl Context {
             let gd = &mut g.data;
             (gd.clear, gd.light, gd.time, gd.ppp, gd.quality) = (d.clear, d.light, d.time, d.ppp, d.quality);
         }
-        if self.input.pending() || self.text.needs_rebuild() {
+        if self.input.pending() || self.text.needs_rebuild() || self.text.paths_want_frame() {
             self.repaint = true;
         }
         // Glyphs drawn before the atlas grew point at the old layout of it.

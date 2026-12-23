@@ -14,6 +14,9 @@ use cosmic_text::{
 use crate::geometry::{Vec2, vec2};
 use crate::icon::Icon;
 
+mod paths;
+pub(crate) use paths::{PathStyle, TileDraw};
+
 pub(crate) const ATLAS_SIZE: u32 = 2048;
 /// The glyph atlas grows to this size before it is ever cleared.
 pub(crate) const MAX_ATLAS_SIZE: u32 = 4096;
@@ -215,11 +218,13 @@ struct Shelf {
     x: u32,
     y: u32,
     row: u32,
+    /// Nothing is placed at or below this row: paths are there.
+    limit: u32,
 }
 
 impl Shelf {
     fn new(size: u32) -> Self {
-        Self { size, x: 1, y: 1, row: 0 }
+        Self { size, x: 1, y: 1, row: 0, limit: size }
     }
     fn allocate(&mut self, w: u32, h: u32) -> Option<(u32, u32)> {
         if self.x + w + 1 > self.size {
@@ -227,7 +232,7 @@ impl Shelf {
             self.y += self.row + 1;
             self.row = 0;
         }
-        if self.y + h + 1 > self.size || w + 2 > self.size {
+        if self.y + h + 1 > self.size.min(self.limit) || w + 2 > self.size {
             return None;
         }
         let at = (self.x, self.y);
@@ -256,6 +261,9 @@ pub struct TextEngine {
     atlas: HashMap<Key, Option<AtlasEntry>>,
     shelf: Shelf,
     sprite_shelf: Shelf,
+    /// Room for paths at the bottom of the glyph atlas.
+    path_shelf: paths::PathShelf,
+    pub(crate) paths: paths::PathCache,
     pub(crate) uploads: Vec<AtlasUpload>,
     /// Family name of the interface font. Change it after
     /// [`TextEngine::add_font`] to use your own font.
@@ -336,6 +344,8 @@ impl TextEngine {
             atlas: HashMap::new(),
             shelf: Shelf::new(ATLAS_SIZE),
             sprite_shelf: Shelf::new(SPRITE_ATLAS_SIZE),
+            path_shelf: paths::PathShelf::new(ATLAS_SIZE),
+            paths: paths::PathCache::default(),
             uploads: Vec::new(),
             sans,
             mono,
@@ -393,7 +403,14 @@ impl TextEngine {
             self.uploads.clear();
             self.atlas_reset = true;
             self.resets += 1;
+            self.reset_paths();
+        } else if self.paths.needs_reset() || self.path_shelf.used() > self.path_rows() / 2 {
+            // Paths change room without the glyphs: what is drawn again of
+            // them is rasterized again this frame.
+            self.reset_paths();
+            self.atlas_reset = true;
         }
+        self.paths.begin_frame(self.frame);
         if self.frame.is_multiple_of(240) {
             let (f, now, keep) = (self.frame, self.time, self.retention);
             // A budget keeps text that changes all the time, such as a clock,
@@ -588,6 +605,7 @@ impl TextEngine {
     }
 
     fn insert(&mut self, color: bool, w: u32, h: u32, data: Vec<u8>, offset: Vec2) -> Option<AtlasEntry> {
+        self.shelf.limit = self.path_shelf.top;
         let mut place = if color { self.sprite_shelf.allocate(w, h) } else { self.shelf.allocate(w, h) };
         if place.is_none() && !color && self.atlas_size < MAX_ATLAS_SIZE {
             self.grow_atlas();
@@ -618,6 +636,9 @@ impl TextEngine {
                 e.uv = e.uv.map(|v| v * 0.5);
             }
         }
+        // Paths start over at the bottom of the larger atlas.
+        self.reset_paths();
+        self.shelf.limit = self.path_shelf.top;
     }
 
     /// The atlas grew during this frame.
@@ -628,6 +649,12 @@ impl TextEngine {
     /// The atlas overflowed during this frame; it is rebuilt on the next one.
     pub(crate) fn needs_rebuild(&self) -> bool {
         self.full
+    }
+
+    /// Paths want another frame: one was drawn while it scaled and is drawn
+    /// sharp in the next, or some did not fit and get room in the next.
+    pub(crate) fn paths_want_frame(&self) -> bool {
+        self.paths.moving || self.paths.full
     }
 }
 
