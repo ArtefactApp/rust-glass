@@ -180,14 +180,19 @@ impl Showcase {
     fn sidebar(&mut self, ctx: &mut Context, rect: Rect) {
         Panel::new("sidebar", rect).corner(26.0).padding(12.0).show(ctx, |ui| {
             ui.padded(vec2(8.0, 4.0), |ui| ui.subheading("rust-glass"));
-            let mut index = self.page as usize;
-            if nav_list(ui, &mut index, &Page::NAVIGATION) {
-                self.page = Page::ALL[index];
-            }
             let footer =
-                Rect { min: vec2(ui.max_rect.min.x, ui.max_rect.max.y - 190.0), max: ui.max_rect.max };
+                Rect { min: vec2(ui.max_rect.min.x, ui.max_rect.max.y - 176.0), max: ui.max_rect.max };
+            // In a low window the pages scroll above the footer.
+            ui.spacing = 2.0;
+            let height = footer.min.y - ui.next_pos().y;
+            let mut index = self.page as usize;
+            ScrollArea::new().height(height).fade(14.0, 14.0).show(ui, |ui| {
+                if nav_list(ui, &mut index, &Page::NAVIGATION) {
+                    self.page = Page::ALL[index];
+                }
+            });
             ui.in_rect("footer", footer, |ui| {
-                ui.spacing = 6.0;
+                ui.spacing = 4.0;
                 ui.separator();
                 ui.caption("Glass: clear to tinted");
                 let mut tint = ui.ctx.theme.glass_tint;
