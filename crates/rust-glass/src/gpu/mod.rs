@@ -24,6 +24,8 @@ use crate::text::{ATLAS_SIZE, SPRITE_ATLAS_SIZE, TextEngine};
 const SCENE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgb10a2Unorm;
 const MIPS: u32 = 6;
 const PAD: u32 = 32;
+/// Frames a backdrop is kept after the last one that needed it at its size.
+const KEEP_BACKDROP: u64 = 120;
 const MAX_PROBES: u64 = 512;
 const INFO_STRIDE: u64 = 256;
 const MAX_PASSES: u64 = 64;
@@ -311,7 +313,15 @@ fn glass_reach(g: &GlassInst, b: &Px, probe: bool, ppp: f32) -> (u32, f32) {
         return (MIPS - 1, 0.0);
     }
     let half = (b.x1 - b.x0).min(b.y1 - b.y0) * 0.5;
+    // How far the lens moves a sample away from the pixel: the outward bend,
+    // the inner bend where its side flips, and the pinch, all spread by the
+    // rainbow of dispersion.
+    let bend = (g.outer_amount + g.inner_amount + 1.6 * g.pinch) * (1.0 + g.dispersion.abs());
     let mut r = g.blur;
+    // Where the lens squeezes the backdrop the shader blurs by up to 6 pixels.
+    if bend > 0.0 {
+        r = r.max(6.0);
+    }
     if g.light_spill > 0.0 {
         r = r.max(14.0 * ppp);
     }
@@ -326,10 +336,6 @@ fn glass_reach(g: &GlassInst, b: &Px, probe: bool, ppp: f32) -> (u32, f32) {
         lod = lod.max(((b.x1 - b.x0).max(b.y1 - b.y0) / 8.0).log2().ceil().min(4.0));
     }
     let lod = lod.clamp(0.0, (MIPS - 1) as f32) as u32;
-    // How far the lens moves a sample away from the pixel: the outward bend,
-    // the inner bend where its side flips, and the pinch, all spread by the
-    // rainbow of dispersion.
-    let bend = (g.outer_amount + g.inner_amount + 1.6 * g.pinch) * (1.0 + g.dispersion.abs());
     // Four texels of the blur level: the blur chain reads a little past the
     // edge of a capture, and glass must not see what lies beyond it.
     let reach = 4.0 * (1u32 << lod) as f32 + g.inner_height * 0.8 + bend + 6.0 * ppp;
@@ -736,6 +742,8 @@ struct Targets {
     half_group: wgpu::BindGroup,
     /// The backdrop of each pass with glass, by pass.
     levels: Vec<Option<Level>>,
+    /// Frames drawn into these targets.
+    frame: u64,
 }
 
 /// What the glass of one pass reads: the scene up to that pass, blurred into
@@ -743,6 +751,11 @@ struct Targets {
 struct Level {
     #[allow(dead_code)]
     backdrop: wgpu::Texture,
+    /// The blur level its texture starts at: 1 when no glass of the pass reads
+    /// the sharp scene, which takes a quarter of the memory.
+    first: u32,
+    /// The last frame that needed it at this size.
+    used: u64,
     mip_views: Vec<wgpu::TextureView>,
     mip_groups: Vec<wgpu::BindGroup>,
     glass_group: wgpu::BindGroup,
@@ -1435,6 +1448,7 @@ impl Renderer {
             half_view,
             half_group,
             levels: Vec::new(),
+            frame: 0,
         });
     }
 
@@ -1449,18 +1463,30 @@ impl Renderer {
         })
     }
 
-    /// Makes the backdrop of pass `pass`. Each pass with glass keeps its own,
-    /// so glass that reads nothing new keeps what it captured before.
-    fn ensure_level(&mut self, pass: usize) {
-        let t = self.targets.as_ref().expect("targets exist");
-        if t.levels.get(pass).is_some_and(Option::is_some) {
+    /// Makes the backdrop of pass `pass`, which reads blur levels from `first`
+    /// on. Each pass with glass keeps its own, so glass that reads nothing new
+    /// keeps what it captured before.
+    fn ensure_level(&mut self, pass: usize, first: u32) {
+        let t = self.targets.as_mut().expect("targets exist");
+        if let Some(Some(l)) = t.levels.get_mut(pass)
+            && l.first <= first
+        {
+            if l.first == first {
+                l.used = t.frame;
+            }
             return;
         }
+        let used = t.frame;
+        let t = self.targets.as_ref().expect("targets exist");
         let d = &self.device;
         let backdrop = d.create_texture(&wgpu::TextureDescriptor {
             label: Some("backdrop"),
-            size: wgpu::Extent3d { width: t.tex.0, height: t.tex.1, depth_or_array_layers: 1 },
-            mip_level_count: MIPS,
+            size: wgpu::Extent3d {
+                width: t.tex.0 >> first,
+                height: t.tex.1 >> first,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: MIPS - first,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: SCENE_FORMAT,
@@ -1468,7 +1494,7 @@ impl Renderer {
             view_formats: &[],
         });
         let full = backdrop.create_view(&Default::default());
-        let mip_views: Vec<_> = (0..MIPS)
+        let mip_views: Vec<_> = (0..MIPS - first)
             .map(|i| {
                 backdrop.create_view(&wgpu::TextureViewDescriptor {
                     base_mip_level: i,
@@ -1504,7 +1530,7 @@ impl Renderer {
                 },
             ],
         });
-        let level = Level { backdrop, mip_views, mip_groups, glass_group, stats_group };
+        let level = Level { backdrop, first, used, mip_views, mip_groups, glass_group, stats_group };
         let t = self.targets.as_mut().expect("targets exist");
         while t.levels.len() <= pass {
             t.levels.push(None);
@@ -1713,9 +1739,14 @@ impl Renderer {
         Self::plan_into(data, screen, &mut grid, &mut plan);
         self.grid = grid;
         // Backdrops for the passes with glass. A new one makes the frame full.
+        let t = self.targets.as_mut().expect("targets exist");
+        t.frame += 1;
+        for l in &mut t.levels {
+            l.take_if(|l| t.frame - l.used > KEEP_BACKDROP);
+        }
         for (pi, pass) in plan.passes.iter().enumerate() {
-            if !pass.glass.is_empty() {
-                self.ensure_level(pi);
+            if let Some(first) = pass.glass.iter().map(|u| u.first.min(u.lod)).min() {
+                self.ensure_level(pi, first);
             }
         }
         if self.full_redraw {
@@ -1954,7 +1985,7 @@ impl Renderer {
                         let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                             label: Some("blur"),
                             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                                view: &lv.mip_views[lod as usize],
+                                view: &lv.mip_views[(lod - lv.first) as usize],
                                 depth_slice: None,
                                 resolve_target: None,
                                 ops: wgpu::Operations {
@@ -1972,8 +2003,11 @@ impl Renderer {
                             let scene = lod == 1 && first == 1;
                             if from_scene != Some(scene) {
                                 from_scene = Some(scene);
-                                let src =
-                                    if scene { &t.present_group } else { &lv.mip_groups[lod as usize - 1] };
+                                let src = if scene {
+                                    &t.present_group
+                                } else {
+                                    &lv.mip_groups[(lod - 1 - lv.first) as usize]
+                                };
                                 rp.set_bind_group(0, src, &[]);
                             }
                             rp.set_scissor_rect(

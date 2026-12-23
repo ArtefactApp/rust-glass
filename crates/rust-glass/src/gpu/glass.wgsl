@@ -174,8 +174,18 @@ fn gauss(x: f32) -> f32 {
     return exp(-x * x);
 }
 
-fn bicubic(uv: vec2f, lod: f32) -> vec3f {
-    let dim = vec2f(textureDimensions(backdrop, i32(lod)));
+// The blur level the backdrop starts at: 1, half size, where no glass reads it
+// sharp. Set once per pixel, since asking for the size of a texture is slow.
+var<private> first_lod: f32;
+
+fn backdrop_lod(lod: f32) -> f32 {
+    return max(lod - first_lod, 0.0);
+}
+
+fn bicubic(uv: vec2f, full_lod: f32) -> vec3f {
+    let lod = backdrop_lod(full_lod);
+    // Exact, as the size is a multiple of 32 and there are 6 levels.
+    let dim = G.tex_size * exp2(-(lod + first_lod));
     let x = uv * dim - 0.5;
     let f = fract(x);
     let i = floor(x);
@@ -203,7 +213,7 @@ fn sample_bg(p: vec2f, r: f32) -> vec3f {
     }
     let lod = clamp(log2(1.0 + r * 0.75), 0.0, 5.0);
     if (G.quality > 1.5) {
-        return textureSampleLevel(backdrop, samp, uv, lod).rgb;
+        return textureSampleLevel(backdrop, samp, uv, backdrop_lod(lod)).rgb;
     }
     let l0 = floor(lod);
     let a = bicubic(uv, l0);
@@ -222,7 +232,7 @@ fn sample_wide(p: vec2f, r: f32) -> vec3f {
     let q = clamp(p, vec2f(0.5), G.size - 0.5);
     let lod = clamp(round(log2(1.0 + r * 0.75)), 0.0, 5.0);
     if (G.quality > 1.5) {
-        return textureSampleLevel(backdrop, samp, q / G.tex_size, lod).rgb;
+        return textureSampleLevel(backdrop, samp, q / G.tex_size, backdrop_lod(lod)).rgb;
     }
     return bicubic(q / G.tex_size, lod);
 }
@@ -260,6 +270,7 @@ fn fs(in: VOut) -> @location(0) vec4f {
 
 // The glass at pixel `p`, premultiplied, before masks and clip.
 fn shade(g: Glass, p: vec2f) -> vec4f {
+    first_lod = f32(textureDimensions(backdrop).x < u32(G.tex_size.x));
     let f = field(g.shape_start, g.shape_count, g.fuse, p);
     let d = f.d;
     let n = f.n;

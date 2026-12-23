@@ -4,6 +4,12 @@ All notable changes are listed here. Format: Keep a Changelog.
 
 ## [Unreleased]
 
+### Changed
+- Less GPU memory: the backdrop of a pass starts at half size when none of its glass reads the sharp scene, and backdrops are released once no glass has needed them for 120 frames.
+
+### Fixed
+- Clear glass no longer reads blur levels that were not captured at its edge, which could show parts of an earlier frame there.
+
 ## [0.5.0] - 2026-12-18
 
 ### Changed
