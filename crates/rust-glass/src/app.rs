@@ -17,10 +17,10 @@ use winit::window::{CursorIcon, Window, WindowId};
 
 use crate::color::Color;
 use crate::context::{Context, Cursor, HostCommand, Waker};
-use crate::geometry::{Rect, vec2};
+use crate::geometry::{Rect, Vec2, vec2};
 pub use crate::gpu::{FrameStats, Quality};
 use crate::gpu::{Gpu, Renderer};
-use crate::input::{Event, Key, Modifiers};
+use crate::input::{Event, Key, Modifiers, TouchPhase};
 
 /// Timings of recent frames, passed to [`App::update`].
 ///
@@ -265,6 +265,8 @@ struct Host<A: App> {
     text_toolbar: crate::android::TextToolbarHost,
     /// The finger that moves the pointer, of those on the screen.
     finger: Option<u64>,
+    /// Every finger on the screen, for [`Event::Finger`].
+    fingers: Vec<u64>,
     /// When the last haptic feel played, for the throttle.
     last_haptic: Option<Instant>,
     /// Pointer events come from a touch screen.
@@ -345,6 +347,7 @@ fn run_on(
         #[cfg(target_os = "android")]
         text_toolbar: Default::default(),
         finger: None,
+        fingers: Vec::new(),
         last_haptic: None,
         touch: false,
         redraw: true,
@@ -865,6 +868,9 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
         if self.finger.take().is_some() {
             self.events.extend([Event::PointerUp, Event::PointerLeft]);
         }
+        for id in self.fingers.drain(..) {
+            self.events.push(Event::Finger { id, phase: TouchPhase::Cancelled, pos: Vec2::ZERO });
+        }
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, ev: WindowEvent) {
@@ -907,11 +913,28 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
                 _ => dirty = false,
             },
             WindowEvent::Touch(t) => {
-                // The first finger down is the pointer until it lifts; other
-                // fingers are ignored.
+                // Every finger is reported for gestures such as a pinch.
                 use winit::event::TouchPhase as P;
                 let p = t.location.to_logical::<f32>(ppp);
                 let p = vec2(p.x, p.y);
+                let known = self.fingers.contains(&t.id);
+                let phase = match t.phase {
+                    P::Started => Some(TouchPhase::Started),
+                    P::Moved if known => Some(TouchPhase::Moved),
+                    P::Ended if known => Some(TouchPhase::Ended),
+                    P::Cancelled if known => Some(TouchPhase::Cancelled),
+                    _ => None,
+                };
+                match phase {
+                    Some(TouchPhase::Started) if !known => self.fingers.push(t.id),
+                    Some(TouchPhase::Ended | TouchPhase::Cancelled) => self.fingers.retain(|f| *f != t.id),
+                    _ => {}
+                }
+                if let Some(phase) = phase {
+                    self.events.push(Event::Finger { id: t.id, phase, pos: p });
+                }
+                // The first finger down is the pointer until it lifts; the
+                // pointer ignores other fingers.
                 match t.phase {
                     P::Started if self.finger.is_none() => {
                         self.touch_mode(true);
@@ -929,8 +952,20 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
                         let away = vec2(-1.0e6, -1.0e6);
                         self.events.extend([Event::PointerMoved(away), Event::PointerUp, Event::PointerLeft]);
                     }
-                    _ => dirty = false,
+                    _ => dirty = phase.is_some(),
                 }
+            }
+            WindowEvent::PinchGesture { delta, .. } => {
+                let z = (1.0 + delta) as f32;
+                if z.is_finite() && z > 0.0 {
+                    self.events.push(Event::Zoom(z));
+                } else {
+                    dirty = false;
+                }
+            }
+            WindowEvent::RotationGesture { delta, .. } => {
+                // winit turns counterclockwise; the screen's y points down.
+                self.events.push(Event::Rotate(-delta.to_radians()));
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let d = match delta {

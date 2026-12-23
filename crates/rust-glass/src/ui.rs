@@ -227,6 +227,17 @@ impl<'a> Ui<'a> {
         self.ctx.interact_touch(id, rect, self.clip, self.layer, sense)
     }
 
+    /// Makes `rect` a region that two fingers, a touchpad's pinch or ctrl
+    /// and the wheel zoom, and returns this frame's pinch. The part outside
+    /// [`Self::clip`] does not take pinches. See [`Context::pinch`].
+    pub fn pinch(&mut self, id: Id, rect: Rect) -> Option<crate::context::Pinch> {
+        if !self.enabled {
+            return None;
+        }
+        let visible = rect.intersect(self.clip);
+        self.ctx.pinch(id, visible, self.layer)
+    }
+
     /// Registers `rect` as a scroll area for the wheel on the axes `x` and `y`
     /// and returns the movement it receives. The part outside [`Self::clip`]
     /// does not take the wheel.

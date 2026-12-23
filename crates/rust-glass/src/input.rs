@@ -83,6 +83,69 @@ pub enum Event {
     /// (`true`) or from a mouse (`false`). A finger that moves over a scroll
     /// area scrolls it, and throws it when lifted while moving.
     Touch(bool),
+    /// A finger on a touch screen went down, moved, lifted or was cancelled.
+    /// The host sends it for every finger, alongside the pointer events of
+    /// the first finger, which drive the widgets as before. See
+    /// [`Input::fingers`] and [`Context::pinch`](crate::Context::pinch).
+    Finger {
+        /// Stays the same while the finger is down. Another finger may reuse
+        /// it later.
+        id: u64,
+        /// What the finger did.
+        phase: TouchPhase,
+        /// Where it is, in points.
+        pos: Vec2,
+    },
+    /// A zoom gesture of a touchpad, such as a pinch on a Mac: multiply the
+    /// zoom by this factor, about the pointer.
+    Zoom(f32),
+    /// A rotation gesture of a touchpad, in radians, clockwise on screen.
+    Rotate(f32),
+}
+
+/// What a finger did, in [`Event::Finger`] and [`Finger::phase`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TouchPhase {
+    /// It went down.
+    Started,
+    /// It moved, or in [`Finger::phase`], it is still down.
+    Moved,
+    /// It lifted.
+    Ended,
+    /// The system took it away, for example for a gesture of its own. Treat
+    /// it as lifted without doing anything.
+    Cancelled,
+}
+
+/// A finger on a touch screen, in [`Input::fingers`]. Positions are in points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Finger {
+    /// Stays the same while the finger is down.
+    pub id: u64,
+    /// Where it is now.
+    pub pos: Vec2,
+    /// Where it was at the start of this frame, or where it went down.
+    pub prev: Vec2,
+    /// Where it went down.
+    pub start: Vec2,
+    /// When it went down, in seconds of [`Context::time`](crate::Context::time).
+    pub since: f64,
+    /// [`TouchPhase::Started`] in the frame it went down, `Ended` or
+    /// `Cancelled` in the frame it lifted (it is gone the next frame), and
+    /// `Moved` while it stays down, moving or not.
+    pub phase: TouchPhase,
+}
+
+impl Finger {
+    /// How far it moved this frame.
+    pub fn delta(&self) -> Vec2 {
+        self.pos - self.prev
+    }
+
+    /// It is still on the screen: not lifted or cancelled this frame.
+    pub fn is_down(&self) -> bool {
+        matches!(self.phase, TouchPhase::Started | TouchPhase::Moved)
+    }
 }
 
 /// The text of a field shared with a soft keyboard. Offsets are in bytes.
@@ -182,6 +245,17 @@ pub struct Input {
     /// The last edit of the soft keyboard this frame. The focused field
     /// takes it.
     pub ime_edit: Option<ImeState>,
+    /// The fingers on a touch screen, in the order they went down. A finger
+    /// stays for the frame it lifts in, with [`TouchPhase::Ended`]. The first
+    /// finger also drives the pointer, so widgets that only read the pointer
+    /// work as with one finger.
+    pub fingers: Vec<Finger>,
+    /// Zoom of a touchpad gesture this frame, as a factor: 1 for none. Ctrl
+    /// with the wheel zooms too, but only over a region that asks for it
+    /// with [`Context::pinch`](crate::Context::pinch); elsewhere it scrolls.
+    pub zoom: f32,
+    /// Rotation of a touchpad gesture this frame, in radians, clockwise.
+    pub rotate: f32,
     last_press: f64,
     /// A press and its release in the same frame: the release waits one frame.
     deferred_up: bool,
@@ -196,7 +270,48 @@ pub struct Input {
 impl Input {
     /// Creates the state of a focused window without input.
     pub fn new() -> Self {
-        Self { focused: true, last_press: -10.0, ..Default::default() }
+        Self { focused: true, last_press: -10.0, zoom: 1.0, ..Default::default() }
+    }
+
+    /// The finger `id`, if it is on the screen or lifted this frame.
+    pub fn finger(&self, id: u64) -> Option<&Finger> {
+        self.fingers.iter().find(|f| f.id == id)
+    }
+
+    /// The fingers still on the screen: not lifted this frame.
+    pub fn fingers_down(&self) -> usize {
+        self.fingers.iter().filter(|f| f.is_down()).count()
+    }
+
+    /// Updates the fingers with one finger event at `time`.
+    fn finger_event(&mut self, id: u64, phase: TouchPhase, pos: Vec2, time: f64) {
+        let at = self.fingers.iter().position(|f| f.id == id);
+        match (phase, at) {
+            (TouchPhase::Started, Some(i)) => {
+                // Down again before its lift was seen: a new touch.
+                self.fingers[i] = Finger { id, pos, prev: pos, start: pos, since: time, phase };
+            }
+            (TouchPhase::Started, None) => {
+                self.fingers.push(Finger { id, pos, prev: pos, start: pos, since: time, phase });
+            }
+            (_, Some(i)) => {
+                let f = &mut self.fingers[i];
+                // Nothing moves a finger once it lifted.
+                if !f.is_down() {
+                    return;
+                }
+                // A cancelled finger may come without a place.
+                if phase != TouchPhase::Cancelled {
+                    f.pos = pos;
+                }
+                // A move keeps the start of a finger that went down this frame.
+                if phase != TouchPhase::Moved {
+                    f.phase = phase;
+                }
+            }
+            // Moves and lifts of a finger never seen going down.
+            (_, None) => {}
+        }
     }
 
     /// Starts a frame: clears what lasted one frame and applies `events`.
@@ -210,6 +325,14 @@ impl Input {
         self.keys.clear();
         self.text.clear();
         self.ime_edit = None;
+        self.zoom = 1.0;
+        self.rotate = 0.0;
+        // Fingers lifted last frame are gone; the rest are still down.
+        self.fingers.retain(|f| f.is_down());
+        for f in &mut self.fingers {
+            f.prev = f.pos;
+            f.phase = TouchPhase::Moved;
+        }
         if std::mem::take(&mut self.deferred_leave) {
             self.pointer = None;
         }
@@ -270,11 +393,27 @@ impl Input {
                 Event::Touch(t) => self.touch = *t,
                 Event::ImeEdit(s) => self.ime_edit = Some(s.clone()),
                 Event::Modifiers(m) => self.modifiers = *m,
+                Event::Finger { id, phase, pos } => self.finger_event(*id, *phase, *pos, time),
+                Event::Zoom(z) => {
+                    if z.is_finite() && *z > 0.0 {
+                        self.zoom *= z;
+                    }
+                }
+                Event::Rotate(a) => {
+                    if a.is_finite() {
+                        self.rotate += a;
+                    }
+                }
                 Event::Focus(f) => {
                     self.focused = *f;
                     if !*f && self.down {
                         self.down = false;
                         self.released = true;
+                    }
+                    if !*f {
+                        for finger in &mut self.fingers {
+                            finger.phase = TouchPhase::Cancelled;
+                        }
                     }
                 }
             }

@@ -15,6 +15,9 @@ use crate::paint::{ImageId, Paint, Painter};
 use crate::text::{TextEngine, TextStyle, Weight};
 use crate::theme::{Surface, Theme};
 
+mod gesture;
+pub use gesture::{Pinch, PinchPhase};
+
 /// Identifies a widget across frames, so it can keep state such as an
 /// animation or a scroll position.
 ///
@@ -183,6 +186,9 @@ struct Hit {
     scroll: u8,
     /// A widget that drags only sideways. See [`Context::drags_sideways`].
     sideways: bool,
+    /// A region that takes pinches, see [`Context::pinch`]. It never takes
+    /// the pointer from the widgets in and under it.
+    pinch: bool,
 }
 
 /// A finger on a touch screen that may become a scroll.
@@ -381,6 +387,16 @@ pub struct Context {
     caught: [Option<Id>; 2],
     /// A scroll area that was still moving from a throw last frame.
     gliding: Option<Id>,
+    /// A pinch or another gesture of two fingers in progress.
+    gesture: Option<gesture::Gesture>,
+    /// A zoom of the touchpad or ctrl and the wheel this frame, and the
+    /// region it zooms.
+    wheel_pinch: Option<(Id, Pinch)>,
+    /// The widget that claimed the press, see [`Context::claim_touch`].
+    claimed: Option<Id>,
+    /// When the press began, and whether it strayed from where it began.
+    press_time: f64,
+    press_strayed: bool,
     pub(crate) active: Option<Id>,
     /// Popups whose content is being drawn, innermost last.
     pub(crate) popup_stack: Vec<Id>,
@@ -489,6 +505,11 @@ impl Context {
             fling: None,
             caught: [None; 2],
             gliding: None,
+            gesture: None,
+            wheel_pinch: None,
+            claimed: None,
+            press_time: 0.0,
+            press_strayed: false,
             active: None,
             popup_stack: Vec::new(),
             chosen_row: None,
@@ -574,7 +595,7 @@ impl Context {
             // by its squared distance: the nearest one wins.
             let mut near: Option<(f32, (Order, u64, usize), Hit)> = None;
             for (i, h) in self.prev_hits.iter().enumerate() {
-                if !h.rect.contains(p) {
+                if h.pinch || !h.rect.contains(p) {
                     continue;
                 }
                 let k = key(h, i);
@@ -631,6 +652,8 @@ impl Context {
             }
         }
         self.update_pan();
+        self.update_press();
+        self.update_gestures();
         if self.input.pressed {
             self.focus_by_key = false;
             if self.hovered != self.focus {
@@ -677,6 +700,7 @@ impl Context {
         crate::widgets::toast::show_toasts(self);
         if self.input.released || !self.input.down {
             self.active = None;
+            self.claimed = None;
             if self.drag.take().is_some() {
                 self.repaint = true;
             }
@@ -1118,6 +1142,7 @@ impl Context {
                 sense,
                 scroll: 0,
                 sideways: false,
+                pinch: false,
             });
         }
         let hovered = self.hovered == Some(id) && (self.active.is_none() || self.active == Some(id));
@@ -1129,6 +1154,8 @@ impl Context {
             && (self.input.key(Key::Enter) || self.input.key(Key::Space)))
             || (sense != Sense::Hover && self.access_requested(id, &Action::Click));
         let pointer_click = match sense {
+            // A claimed press is a drag now, not a click.
+            _ if self.claimed == Some(id) => false,
             Sense::Hover => false,
             Sense::Press => held && self.input.pressed,
             Sense::Click | Sense::Drag => held && self.input.released && hovered,
@@ -1238,7 +1265,16 @@ impl Context {
         }
         let scroll = x as u8 | (y as u8) << 1;
         let shown = rect.translate(self.layer_offset(layer));
-        self.hits.push(Hit { id, rect: shown, real: shown, layer, sense: Sense::Hover, scroll, sideways: false });
+        self.hits.push(Hit {
+            id,
+            rect: shown,
+            real: shown,
+            layer,
+            sense: Sense::Hover,
+            scroll,
+            sideways: false,
+            pinch: false,
+        });
         let s = self.input.scroll;
         vec2(
             if x && self.scroll_target[0] == Some(id) { s.x } else { 0.0 },
