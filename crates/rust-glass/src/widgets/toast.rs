@@ -15,11 +15,18 @@ pub(crate) struct ToastState {
     t: Spring,
     y: Spring,
     key: u64,
+    /// A button on the toast: its label and the id [`Context::toast_taken`] reports.
+    action: Option<(String, String)>,
 }
 
 impl ToastState {
     pub(crate) fn new(icon: Option<Icon>, text: String) -> Self {
-        Self { icon, text, born: None, t: Spring::new(0.0), y: Spring::default(), key: 0 }
+        Self { icon, text, born: None, t: Spring::new(0.0), y: Spring::default(), key: 0, action: None }
+    }
+
+    pub(crate) fn with_action(mut self, label: String, id: String) -> Self {
+        self.action = Some((label, id));
+        self
     }
 }
 
@@ -46,12 +53,13 @@ pub(crate) fn show_toasts(ctx: &mut Context) {
             t.key = (now * 1000.0) as u64 + i as u64;
         }
         let age = now - t.born.unwrap_or(now);
-        let show = age < 2.6 && i + 4 > n;
+        let life = if t.action.is_some() { 6.0 } else { 2.6 };
+        let show = age < life && i + 4 > n;
         let tune = ctx.tuning(if show { Tuning::new(0.46, 0.70) } else { Tuning::new(0.30, 1.0) });
         moving |= t.t.step(show as u32 as f32, tune, ctx.dt);
         moving |= t.y.step_within(y, ctx.tuning(Tuning::SMOOTH), ctx.dt, POINTS);
         if show {
-            next_hide = next_hide.min(2.6 - age);
+            next_hide = next_hide.min(life - age);
         }
         let style = TextStyle::new(14.0).weight(Weight::Semibold);
         let iw = if t.icon.is_some() { 28.0 } else { 0.0 };
@@ -64,18 +72,20 @@ pub(crate) fn show_toasts(ctx: &mut Context) {
             let fit = style.wrap(wrapped.size.x.ceil() + 1.0).max_lines(2).align(TextAlign::Center);
             l = ctx.text.layout(&t.text, &fit);
         }
-        let full = vec2(l.size.x + iw + 40.0, (l.size.y + 24.0).max(46.0));
+        let act = t.action.as_ref().map(|(label, _)| ctx.text.layout(label, &TextStyle::new(14.0).weight(Weight::Bold)));
+        let aw = act.as_ref().map_or(0.0, |a| a.size.x + 18.0);
+        let full = vec2(l.size.x + iw + 40.0 + aw, (l.size.y + 24.0).max(46.0));
         // Starts as a small drop at the top edge.
         let size = vec2(lerp(46.0, full.x, t.t.value), lerp(34.0, full.y, t.t.value.min(1.1)));
         let cy = lerp(-30.0, t.y.value + full.y * 0.5, t.t.value);
         let r = Rect::from_center_size(vec2(ctx.safe_area.center().x, cy), size.max(Vec2::splat(8.0)));
         shapes.push(GlassShape::new(r, Corner::Capsule));
-        faces.push((r, l, t.icon, t.t.value, iw));
+        faces.push((r, l, t.icon, t.t.value, iw, act, t.action.as_ref().map(|a| a.1.clone()), aw));
         if show {
             y += full.y + 8.0;
         }
     }
-    list.retain(|t| t.born.is_some_and(|b| now - b < 2.6) || t.t.value > 0.01);
+    list.retain(|t| t.born.is_some_and(|b| now - b < if t.action.is_some() { 6.0 } else { 2.6 }) || t.t.value > 0.01);
     // A toast that rests needs no frames until it leaves.
     if moving || next_hide == f64::MAX {
         ctx.request_repaint();
@@ -87,17 +97,27 @@ pub(crate) fn show_toasts(ctx: &mut Context) {
     g.material.blur = 6.0;
     let a = ctx.prepare_glass(Id::new("toasts"), &mut g, false);
     let c = a.surface().text_color();
+    let (up, at, accent) = (ctx.input.released, ctx.input.pointer, ctx.theme.accent);
     let mut p = ctx.painter(layer, Rect::EVERYTHING);
     p.glass(&g);
-    for (r, l, icon, t, iw) in faces {
+    let mut taken = Vec::new();
+    for (r, l, icon, t, iw, act, id, aw) in faces {
         let k = smoothstep(0.45, 0.95, t);
-        let x = r.center().x - (l.size.x + iw) * 0.5;
+        let x = r.center().x - (l.size.x + iw + aw) * 0.5;
+        if let (Some(a), Some(id)) = (act, id) {
+            let ar = Rect::from_min_size(vec2(r.max.x - 20.0 - a.size.x - 8.0, r.min.y), vec2(a.size.x + 24.0, r.height()));
+            p.text(vec2(r.max.x - 20.0 - a.size.x, r.center().y - a.size.y * 0.5), &a, accent.fade(k));
+            if t > 0.9 && up && at.is_some_and(|q| ar.contains(q)) {
+                taken.push(id);
+            }
+        }
         if let Some(i) = icon {
             p.icon(vec2(x + 9.0, r.center().y), 19.0, i, c.fade(k));
         }
         p.text(vec2(x + iw, r.center().y - l.size.y * 0.5), &l, c.fade(k));
     }
     ctx.put_toasts(list);
+    ctx.toast_taken.extend(taken);
 }
 
 #[cfg(test)]

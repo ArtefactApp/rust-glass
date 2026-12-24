@@ -423,6 +423,7 @@ pub struct Context {
     tilt: Vec2,
     scroll_energy: f32,
     toasts: Vec<crate::widgets::toast::ToastState>,
+    pub(crate) toast_taken: Vec<String>,
     open_popups: HashMap<Id, bool>,
     access: Access,
     drawn: Vec<usize>,
@@ -528,6 +529,7 @@ impl Context {
             tilt: Vec2::ZERO,
             scroll_energy: 0.0,
             toasts: Vec::new(),
+            toast_taken: Vec::new(),
             open_popups: HashMap::new(),
             access: Access::default(),
             drawn: Vec::new(),
@@ -1867,6 +1869,17 @@ impl Context {
     /// Shows a short message at the top of the window for a few seconds.
     pub fn toast(&mut self, icon: Option<crate::icon::Icon>, text: impl Into<String>) {
         self.toasts.push(crate::widgets::toast::ToastState::new(icon, text.into()));
+    }
+    /// A toast with a button named `label`; a tap on it makes
+    /// [`Context::toast_taken`] return `id` once.
+    pub fn toast_with_action(&mut self, icon: Option<crate::icon::Icon>, text: impl Into<String>, label: &str, id: &str) {
+        self.toasts.push(crate::widgets::toast::ToastState::new(icon, text.into()).with_action(label.to_string(), id.to_string()));
+    }
+    /// Whether the button of the toast made with `id` was tapped, once.
+    pub fn toast_taken(&mut self, id: &str) -> bool {
+        let n = self.toast_taken.len();
+        self.toast_taken.retain(|x| x != id);
+        self.toast_taken.len() != n
     }
     pub(crate) fn take_toasts(&mut self) -> Vec<crate::widgets::toast::ToastState> {
         std::mem::take(&mut self.toasts)
