@@ -101,6 +101,9 @@ pub trait App {
     fn close_requested(&mut self, _ctx: &mut Context) -> bool {
         true
     }
+    /// The app is going away from the user: the activity was suspended (Android
+    /// background) or the window lost focus (desktop). The moment to save.
+    fn paused(&mut self, _ctx: &mut Context) {}
     /// Called once with the window, after it is created and before it is
     /// shown. It gives the platform handle for calls rust-glass does not make
     /// itself, through `winit::raw_window_handle::HasWindowHandle`.
@@ -877,6 +880,7 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
     }
 
     fn suspended(&mut self, _: &ActiveEventLoop) {
+        self.app.paused(&mut self.ctx);
         // The surface must go before the activity hands its window back.
         if let Some(live) = &mut self.live {
             live.surface = None;
@@ -1029,7 +1033,12 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
             }
             WindowEvent::Ime(Ime::Preedit(t, c)) => self.events.push(Event::Preedit(t, c)),
             WindowEvent::Ime(Ime::Disabled) => self.events.push(Event::Preedit(String::new(), None)),
-            WindowEvent::Focused(f) => self.events.push(Event::Focus(f)),
+            WindowEvent::Focused(f) => {
+                if !f {
+                    self.app.paused(&mut self.ctx);
+                }
+                self.events.push(Event::Focus(f));
+            }
             WindowEvent::DroppedFile(p) => self.app.file_dropped(&mut self.ctx, &p),
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {}
             WindowEvent::Occluded(false) | WindowEvent::ThemeChanged(_) => {}
