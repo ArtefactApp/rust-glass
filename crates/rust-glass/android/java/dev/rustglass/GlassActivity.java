@@ -274,12 +274,58 @@ public class GlassActivity extends GameActivity {
         Insets bars = insets.getInsets(
                 WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
         Insets ime = insets.getInsets(WindowInsetsCompat.Type.ime());
+        sendInsets(bars, ime.bottom, true);
+        watchKeyboardFrame(v);
+        return out;
+    }
+
+    private Insets lastBars = Insets.NONE;
+    private int lastImeInset;
+    private int lastKeyboard = -1;
+    private boolean watchingFrame;
+
+    /**
+     * Reports the insets. The keyboard's height is the larger of the IME
+     * inset and the gap between the bottom of the window and the bottom of
+     * its visible frame: some keyboards show a toolbar or suggestion row that
+     * the IME inset leaves out, or that arrives after the inset was sent.
+     */
+    private void sendInsets(Insets bars, int imeBottom, boolean force) {
+        lastBars = bars;
+        lastImeInset = imeBottom;
+        int keyboard = imeBottom;
+        if (imeBottom > 0) {
+            View root = getWindow().getDecorView();
+            android.graphics.Rect frame = new android.graphics.Rect();
+            root.getWindowVisibleDisplayFrame(frame);
+            int gap = root.getHeight() - frame.bottom;
+            // The system bars are not the keyboard: only a gap beyond them counts.
+            if (gap > bars.bottom + 1) {
+                keyboard = Math.max(keyboard, gap);
+            }
+        }
+        if (!force && keyboard == lastKeyboard && bars.equals(lastBarsSent)) {
+            return;
+        }
+        lastKeyboard = keyboard;
+        lastBarsSent = bars;
         try {
-            nativeInsets(bars.left, bars.top, bars.right, bars.bottom, ime.bottom);
+            nativeInsets(bars.left, bars.top, bars.right, bars.bottom, keyboard);
         } catch (UnsatisfiedLinkError e) {
             // The library is not loaded yet; it asks again when it starts.
+            lastKeyboard = -1;
         }
-        return out;
+    }
+
+    private Insets lastBarsSent = Insets.NONE;
+
+    /** Reports the keyboard again when its visible frame changes without new insets. */
+    private void watchKeyboardFrame(View v) {
+        if (watchingFrame) {
+            return;
+        }
+        watchingFrame = true;
+        v.getViewTreeObserver().addOnGlobalLayoutListener(() -> sendInsets(lastBars, lastImeInset, false));
     }
 
     @Override

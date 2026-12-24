@@ -261,6 +261,9 @@ struct Host<A: App> {
     pacing: crate::android::Pacing,
     #[cfg(target_os = "android")]
     keyboard: crate::android::Keyboard,
+    /// Frames left to keep the focused field revealed after the keyboard changed.
+    #[cfg(target_os = "android")]
+    keyboard_reveal: u32,
     #[cfg(target_os = "android")]
     text_toolbar: crate::android::TextToolbarHost,
     /// The finger that moves the pointer, of those on the screen.
@@ -344,6 +347,8 @@ fn run_on(
         pacing: crate::android::Pacing::new(),
         #[cfg(target_os = "android")]
         keyboard: Default::default(),
+        #[cfg(target_os = "android")]
+        keyboard_reveal: 0,
         #[cfg(target_os = "android")]
         text_toolbar: Default::default(),
         finger: None,
@@ -487,8 +492,22 @@ impl<A: App> Host<A> {
             let px = crate::android::insets();
             let insets = px.map(|v| v / ppp);
             // A field the keyboard now covers scrolls into view.
-            if insets[4] > self.ctx.insets[4]
+            // The keyboard grows or changes height (it animates, and its
+            // suggestion row can arrive late): reveal again for a while, as
+            // sheets and scroll areas move with it.
+            if insets[4] != self.ctx.insets[4] && insets[4] > 0.0 {
+                self.keyboard_reveal = 40;
+            }
+            if self.keyboard_reveal > 0 {
+                self.keyboard_reveal -= 1;
+                if let Some(f) = self.ctx.focus {
+                    self.ctx.reveal = Some((f, 3));
+                }
+            }
+            // Typing moves the caret: keep the field in view.
+            if insets[4] > 0.0
                 && let Some(f) = self.ctx.focus
+                && self.events.iter().any(|e| matches!(e, Event::Text(_) | Event::Key(_)))
             {
                 self.ctx.reveal = Some((f, 3));
             }

@@ -1227,7 +1227,10 @@ impl Context {
     /// sheets. The same as [`Self::safe_area`] while the keyboard is hidden.
     pub fn usable_area(&self) -> Rect {
         let a = self.safe_area;
-        let bottom = a.max.y.min(self.screen.max.y - self.keyboard_height).max(a.min.y);
+        // A little room above the keyboard: its toolbar and suggestion row
+        // are not always in the height the system reports.
+        let gap = if self.keyboard_height > 1.0 { 6.0 } else { 0.0 };
+        let bottom = a.max.y.min(self.screen.max.y - self.keyboard_height - gap).max(a.min.y);
         Rect { min: a.min, max: vec2(a.max.x, bottom) }
     }
 
