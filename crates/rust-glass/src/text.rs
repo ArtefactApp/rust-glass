@@ -99,6 +99,9 @@ pub struct TextStyle {
     /// Cuts wrapped text with an ellipsis after this many lines. It needs
     /// [`TextStyle::wrap`]. See [`TextStyle::max_lines`].
     pub max_lines: Option<u16>,
+    /// Line height as a multiple of the font size. `None` keeps the default
+    /// (1.28). See [`TextStyle::line_height`].
+    pub line_height: Option<f32>,
 }
 
 impl TextStyle {
@@ -114,6 +117,7 @@ impl TextStyle {
             align: TextAlign::Left,
             truncate: None,
             max_lines: None,
+            line_height: None,
         }
     }
     /// Sets the weight.
@@ -158,6 +162,12 @@ impl TextStyle {
     /// [`TextStyle::wrap`].
     pub fn max_lines(mut self, lines: u16) -> Self {
         self.max_lines = Some(lines);
+        self
+    }
+    /// Sets the line height as a multiple of the font size (default 1.28),
+    /// for example 1.5 for roomy reading text.
+    pub fn line_height(mut self, multiple: f32) -> Self {
+        self.line_height = Some(multiple);
         self
     }
 }
@@ -470,6 +480,7 @@ impl TextEngine {
         st.align.hash(&mut h);
         st.truncate.map(f32::to_bits).hash(&mut h);
         st.max_lines.hash(&mut h);
+        st.line_height.map(f32::to_bits).hash(&mut h);
         let key = h.finish();
         if let Some((l, used, at)) = self.layouts.get_mut(&key) {
             (*used, *at) = (self.frame, self.time);
@@ -528,7 +539,7 @@ impl TextEngine {
     fn shape_text(&mut self, text: &str, st: &TextStyle) -> TextLayout {
         let ppp = self.ppp;
         let px = st.size * ppp;
-        let line_h = (px * 1.28).round();
+        let line_h = (px * st.line_height.unwrap_or(1.28)).round();
         let family = match st.family {
             Some(name) => std::borrow::Cow::Borrowed(name),
             None if st.mono => std::borrow::Cow::Owned(self.mono.clone()),
