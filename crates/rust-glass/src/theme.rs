@@ -48,6 +48,13 @@ pub struct Theme {
     pub clear: Material,
     /// Material of menus, sheets, windows and panels.
     pub thick: Material,
+    /// Material of cards: the glass panels content sits on. The library's own
+    /// widgets don't draw cards; apps use it so cards can be tuned apart from
+    /// controls. The same as `regular` by default.
+    pub card: Material,
+    /// Material an open morph menu turns into (the button keeps `regular`).
+    /// The same as `thick` by default.
+    pub menu: Material,
     /// Material of a lifted slider, switch or segment thumb.
     pub lens: Material,
     /// Material of the lifted tab bar selection.
@@ -85,6 +92,8 @@ impl Default for Theme {
             regular: Material::REGULAR,
             clear: Material::CLEAR,
             thick: Material::THICK,
+            card: Material::REGULAR,
+            menu: Material::THICK,
             lens: Material::LENS,
             blob: Material::BLOB,
             blob_labels: Material::BLOB_LABELS,

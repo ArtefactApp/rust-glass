@@ -337,7 +337,7 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
     // The glass is the button's at p = 0, and turns into the menu's: the
     // wash comes in after the liquid shape has.
     let wash = ((pv - 0.08) / 0.4).clamp(0.0, 1.0);
-    let mut mat = ctx.theme.regular.lerp(&ctx.theme.thick, wash);
+    let mut mat = ctx.theme.regular.lerp(&ctx.theme.menu, wash);
     // It starts as the button, in the user's glass style, and becomes a menu
     // that reads in every style: a Lite or Crystal menu would not.
     mat.style_response = 1.0 - wash;
