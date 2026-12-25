@@ -92,7 +92,11 @@ fn fs(in: VOut) -> @location(0) vec4f {
 
     if (s.kind == LAYER) {
         let t = textureSampleLevel(image, samp, in.t, 0.0);
-        return t * s.color.a * clip_coverage(s.clip, p) * mask_coverage(s.mask, p);
+        var round = 1.0;
+        if (s.radius.y > 0.0) {
+            round = edge_aa(sd_squircle(p - center, half, vec2f(s.radius.y), 2.0).x);
+        }
+        return t * s.color.a * round * clip_coverage(s.clip, p) * mask_coverage(s.mask, p);
     }
     if (s.kind == HALF) {
         let t = textureSampleLevel(image, samp, in.t, 0.0);

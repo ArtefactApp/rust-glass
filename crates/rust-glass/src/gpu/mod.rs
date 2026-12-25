@@ -2065,7 +2065,8 @@ impl Renderer {
         for s in data.shapes.iter_mut().filter(|s| s.kind == LAYER) {
             let Some(&slot) = slots.get(s.stroke as usize) else { continue };
             let (x, y) = (s.rect[0], s.rect[1]);
-            s.rect = [x, y, x + tex.0 as f32, y + tex.1 as f32];
+            let k = if s.radius[0] > 0.0 { s.radius[0] } else { 1.0 };
+            s.rect = [x, y, x + tex.0 as f32 * k, y + tex.1 as f32 * k];
             s.uv = [0.0, 0.0, 1.0, 1.0];
             s.pad = (self.layer_canvases[slot].generation % 1_000_000) as f32;
         }

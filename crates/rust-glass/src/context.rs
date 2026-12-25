@@ -1019,7 +1019,7 @@ impl Context {
         opacity: f32,
         f: impl FnOnce(&mut Context) -> R,
     ) -> R {
-        self.cached_layer_inner(id, offset, opacity, None, f)
+        self.cached_layer_inner(id, offset, opacity, None, (1.0, 0.0), f)
     }
 
     /// [`Self::cached_layer`] whose glass reads `image` stretched over
@@ -1037,7 +1037,26 @@ impl Context {
         backdrop: (ImageId, Rect),
         f: impl FnOnce(&mut Context) -> R,
     ) -> R {
-        self.cached_layer_inner(id, offset, opacity, Some(backdrop), f)
+        self.cached_layer_inner(id, offset, opacity, Some(backdrop), (1.0, 0.0), f)
+    }
+
+    /// A cached layer drawn smaller: `scale` (1 = at rest) about `origin`
+    /// (points, in the layer's own coordinates), its corners rounded to
+    /// `radius` points while it is smaller. `offset` and `opacity` as in
+    /// [`Self::cached_layer`]. For a page that zooms out of a spot as it
+    /// opens. Taps are not mapped while it is scaled.
+    pub fn cached_layer_scaled<R>(
+        &mut self,
+        id: impl Hash,
+        scale: f32,
+        origin: Vec2,
+        radius: f32,
+        opacity: f32,
+        f: impl FnOnce(&mut Context) -> R,
+    ) -> R {
+        let k = scale.clamp(0.01, 1.0);
+        let offset = origin * (1.0 - k);
+        self.cached_layer_inner(id, offset, opacity, None, (k, radius), f)
     }
 
     fn cached_layer_inner<R>(
@@ -1046,11 +1065,12 @@ impl Context {
         offset: Vec2,
         opacity: f32,
         backdrop: Option<(ImageId, Rect)>,
+        scaled: (f32, f32),
         f: impl FnOnce(&mut Context) -> R,
     ) -> R {
         let (outer_offset, outer_opacity) =
             self.cache_stack.last().map_or((Vec2::ZERO, 1.0), |&(_, o, a)| (o, a));
-        let moving = offset.x.abs() > 1e-3 || offset.y.abs() > 1e-3 || opacity < 0.999;
+        let moving = offset.x.abs() > 1e-3 || offset.y.abs() > 1e-3 || opacity < 0.999 || scaled.0 < 0.999;
         if !moving || self.hidden > 0 || self.paint.groups.len() >= 64 {
             return f(self);
         }
@@ -1062,6 +1082,8 @@ impl Context {
             id: Id::new(("cached layer", Id::new(id).0)).0,
             offset: [total.x * ppp, total.y * ppp],
             opacity: alpha,
+            scale: scaled.0,
+            radius: scaled.1 * ppp,
             under: backdrop
                 .map(|(image, r)| (image, [r.min.x * ppp, r.min.y * ppp, r.max.x * ppp, r.max.y * ppp])),
         });

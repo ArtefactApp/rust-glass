@@ -189,6 +189,10 @@ pub(crate) struct CacheGroup {
     pub id: u64,
     pub offset: [f32; 2],
     pub opacity: f32,
+    /// The layer's size as drawn (1 = at rest) and the corner radius, in
+    /// pixels, it is clipped to while scaled (0 = square).
+    pub scale: f32,
+    pub radius: f32,
     /// A picture and where it goes, in pixels, that the layer's glass reads
     /// under it in place of the window's background.
     pub under: Option<(ImageId, [f32; 4])>,
@@ -277,7 +281,7 @@ impl Paint {
                             uv: [0.0, 0.0, 1.0, 1.0],
                             color: [1.0, 1.0, 1.0, c.opacity],
                             color2: [1.0, 1.0, 1.0, c.opacity],
-                            radius: [0.0; 2],
+                            radius: [c.scale, c.radius],
                             stroke: g as f32,
                             soft: 0.0,
                             clip: [-1e9, -1e9, 1e9, 1e9],
