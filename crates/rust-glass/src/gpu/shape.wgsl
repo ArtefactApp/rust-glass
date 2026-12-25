@@ -69,6 +69,13 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
     var o: VOut;
     o.p = mix(lo, hi, c);
     o.t = mix(s.uv.xy, s.uv.zw, c);
+    // Turned text and icons: pad is 1, color2.xy the pivot (pixels), color2.z the angle.
+    if (s.pad != 0.0 && (s.kind == GLYPH || s.kind == SPRITE)) {
+        let d = o.p - s.color2.xy;
+        let cs = cos(s.color2.z);
+        let sn = sin(s.color2.z);
+        o.p = s.color2.xy + vec2f(d.x * cs - d.y * sn, d.x * sn + d.y * cs);
+    }
     o.pos = to_ndc(o.p);
     o.rect = s.rect;
     o.uv = s.uv;

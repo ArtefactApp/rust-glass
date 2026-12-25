@@ -632,6 +632,43 @@ impl Painter<'_> {
         self.text_scaled(position, layout, color, 1.0, position);
     }
 
+    /// Draws text turned by `angle` radians (clockwise on screen) about
+    /// `pivot`, with its top left corner at `position` before the turn.
+    /// Glyphs are rasterized upright and turned as quads, so turned text is
+    /// a little softer than upright text.
+    pub fn text_rotated(&mut self, position: Vec2, layout: &Rc<TextLayout>, color: Color, angle: f32, pivot: Vec2) {
+        if angle.abs() < 1e-4 {
+            self.text(position, layout, color);
+            return;
+        }
+        let (pos, l, c) = (position, layout, color);
+        if self.hidden || c.a * self.opacity <= 0.002 {
+            return;
+        }
+        let ppp = self.paint.ppp;
+        let (cs, sn) = (angle.cos(), angle.sin());
+        let half = l.size * 0.5;
+        let mid = pos + half - pivot;
+        let center = pivot + vec2(mid.x * cs - mid.y * sn, mid.x * sn + mid.y * cs);
+        let reach = half.length() + l.font_size;
+        if !Rect::from_center_size(center, Vec2::splat(reach * 2.0)).intersects(&self.clip) {
+            return;
+        }
+        for g in &l.glyphs {
+            let at = (pos + g.pos) * ppp;
+            let Some((e, o)) = self.text.glyph(g, l.font_size * ppp, at) else { continue };
+            let min = o + e.offset;
+            let max = min + e.size;
+            let mut s = self.base(Rect::default(), c);
+            s.rect = [min.x, min.y, max.x, max.y];
+            s.uv = e.uv;
+            s.kind = if e.color { SPRITE } else { GLYPH };
+            s.color2 = [pivot.x * ppp, pivot.y * ppp, angle, 0.0];
+            s.pad = 1.0;
+            self.push(s, ANY_IMAGE);
+        }
+    }
+
     /// Draws text scaled around `origin`. It is rasterized close to its final
     /// size, so it stays sharp while a control grows or shrinks.
     pub fn text_scaled(
