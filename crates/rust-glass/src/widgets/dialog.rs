@@ -140,6 +140,8 @@ pub fn sheet(ctx: &mut Context, id: Id, open: &mut bool, width: f32, height: f32
         s.init = true;
     }
     let screen = ctx.screen;
+    // Every sheet keeps a margin from the screen edges, whatever width it asks for.
+    let width = width.min(screen.width() - 28.0);
     // It rests above the keyboard and the gesture bar, and is never taller
     // than the room there is.
     let area = ctx.usable_area();
