@@ -182,8 +182,11 @@ pub fn sheet(ctx: &mut Context, id: Id, open: &mut bool, width: f32, height: f32
     let mut g = Glass::new(body, Corner::Radius(34.0), ctx.theme.thick).presence(k.max(0.4));
     let a = ctx.prepare_glass(id, &mut g, false);
     let mut p = ctx.painter(layer, screen.expand(64.0));
-    p.fill(screen.expand(64.0), 0.0, Color::black(0.22 * k));
+    p.fill(screen.expand(64.0), 0.0, Color::black(0.48 * k));
     p.glass(&g);
+    // A frosted wash, so the sheet is a calm even ground whatever is behind it.
+    let wash = if a.surface().text_color().r > 0.5 { Color::gray(0.10).fade(0.74) } else { Color::gray(0.97).fade(0.76) };
+    p.fill(body, 34.0, wash.fade(k.clamp(0.0, 1.0)));
     let c = a.surface().tertiary_color();
     p.fill(Rect::from_center_size(vec2(r.center().x, r.min.y + 12.0), vec2(40.0, 5.0)), Corner::Capsule, c);
     let inner = Rect { min: r.min + vec2(24.0, 34.0), max: r.max - vec2(24.0, 20.0) };
