@@ -73,6 +73,8 @@ pub struct Ui<'a> {
     content: Rect,
     auto: u64,
     first: bool,
+    /// Right-to-left: the x range a row's children are mirrored in.
+    span: Option<(f32, f32)>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -102,6 +104,7 @@ impl<'a> Ui<'a> {
             content: Rect::from_min_size(max.min, Vec2::ZERO),
             auto: 0,
             first: true,
+            span: None,
         }
     }
 
@@ -122,6 +125,7 @@ impl<'a> Ui<'a> {
             content: Rect::from_min_size(max.min, Vec2::ZERO),
             auto: 0,
             first: true,
+            span: None,
             ctx: self.ctx,
         }
     }
@@ -153,6 +157,18 @@ impl<'a> Ui<'a> {
     pub fn used(&self) -> Rect {
         self.content
     }
+    /// Whether the layout runs right to left ([`Theme::rtl`](crate::theme::Theme::rtl)).
+    pub fn rtl(&self) -> bool {
+        self.ctx.theme.rtl
+    }
+    /// Where a child of width `w` that starts `x` into this row goes: mirrored
+    /// in a right-to-left row, `x` otherwise.
+    fn mirror(&self, x: f32, w: f32) -> f32 {
+        match self.span {
+            Some((a, b)) => a + b - x - w,
+            None => x,
+        }
+    }
     /// Returns `true` in a row.
     pub fn is_horizontal(&self) -> bool {
         matches!(self.dir, Dir::Horizontal { .. })
@@ -167,6 +183,8 @@ impl<'a> Ui<'a> {
                 self.cursor.y += gap;
                 let free = (self.max_rect.width() - size.x).max(0.0);
                 let x = match self.align {
+                    Align::Start if self.ctx.theme.rtl => self.max_rect.min.x + free,
+                    Align::End if self.ctx.theme.rtl => self.max_rect.min.x,
                     Align::Start => self.max_rect.min.x,
                     Align::Center => self.max_rect.min.x + free * 0.5,
                     Align::End => self.max_rect.min.x + free,
@@ -178,12 +196,15 @@ impl<'a> Ui<'a> {
             Dir::Horizontal { row } => {
                 self.cursor.x += gap;
                 let y = self.max_rect.min.y + ((row - size.y) * 0.5).max(0.0);
-                let r = Rect::from_min_size(vec2(self.cursor.x, y), size);
+                let x = self.mirror(self.cursor.x, size.x);
+                let r = Rect::from_min_size(vec2(x, y), size);
                 self.cursor.x += size.x;
                 r
             }
         };
-        self.content = self.content.union(r);
+        // A mirrored row measures its content where it would sit left to right.
+        let measured = if self.span.is_some() { r.translate(vec2(self.cursor.x - size.x - r.min.x, 0.0)) } else { r };
+        self.content = self.content.union(measured);
         // Whole pixels keep edges and text crisp.
         let p = self.ctx.pixels_per_point;
         let snap = |v: f32| (v * p).round() / p;
@@ -369,19 +390,35 @@ impl<'a> Ui<'a> {
         let avail = self.available_width();
         let gap = if self.first { 0.0 } else { self.spacing };
         let start = self.cursor + if self.is_horizontal() { vec2(gap, 0.0) } else { vec2(0.0, gap) };
+        let rtl = self.ctx.theme.rtl;
         let x = match align {
             Align::Start => start.x,
             Align::Center => start.x + ((avail - prev.x) * 0.5).max(0.0),
+            Align::End if rtl => start.x,
             Align::End => start.x + (avail - prev.x).max(0.0),
         };
+        // Right to left: a row inside a row sits where the outer row mirrors it.
+        let x = if rtl && self.span.is_some() { self.mirror(x, prev.x) } else { x };
         let row = prev.y;
         // Nested in another row: center this one too.
         let y = match self.dir {
             Dir::Horizontal { row: outer } => self.max_rect.min.y + ((outer - row) * 0.5).max(0.0),
             Dir::Vertical => start.y,
         };
-        let max = Rect { min: vec2(x, y), max: vec2(self.max_rect.max.x.max(x), self.max_rect.max.y) };
+        let mut max = Rect { min: vec2(x, y), max: vec2(self.max_rect.max.x.max(x), self.max_rect.max.y) };
+        let mut span = None;
+        if rtl {
+            span = Some(match (align, self.span) {
+                (_, Some(_)) => {
+                    max.max.x = x + prev.x;
+                    (x, x + prev.x)
+                }
+                (Align::Start, None) => (x, max.max.x),
+                _ => (x, x + prev.x),
+            });
+        }
         let mut ui = self.sub(id, max, Dir::Horizontal { row });
+        ui.span = span;
         ui.align = Align::Start;
         let out = f(&mut ui);
         let used = ui.content.size();
@@ -405,6 +442,7 @@ impl<'a> Ui<'a> {
             }
             Dir::Vertical => self.cursor + vec2(0.0, gap),
         };
+        let start = vec2(self.mirror(start.x, width), start.y);
         let max = Rect { min: start, max: vec2(start.x + width, self.max_rect.max.y) };
         let mut ui = self.sub(id, max, Dir::Vertical);
         let out = f(&mut ui);
@@ -455,7 +493,12 @@ impl<'a> Ui<'a> {
             }
             Dir::Vertical => self.cursor + vec2(0.0, gap),
         };
-        let max = Rect { min: start, max: self.max_rect.max.max(start) };
+        let mut max = Rect { min: start, max: self.max_rect.max.max(start) };
+        if self.ctx.theme.rtl {
+            // Right to left: as wide as last time, so narrow parts align to its right edge.
+            let x = self.mirror(start.x, prev.x);
+            max = Rect { min: vec2(x, start.y), max: vec2(if prev.x > 0.0 { x + prev.x } else { max.max.x }, max.max.y) };
+        }
         let mut ui = self.sub(id, max, Dir::Vertical);
         let out = f(&mut ui);
         let used = ui.content.size();
@@ -523,11 +566,13 @@ impl<'a> Ui<'a> {
         let r = rect;
         let id = self.id.with(id);
         let mut ui = self.sub(id, r, Dir::Horizontal { row: r.height() });
+        ui.span = ui.ctx.theme.rtl.then_some((r.min.x, r.max.x));
         f(&mut ui)
     }
 
     pub(crate) fn row_sized<R>(&mut self, id: Id, r: Rect, f: impl FnOnce(&mut Ui) -> R) -> (R, Vec2) {
         let mut ui = self.sub(id, r, Dir::Horizontal { row: r.height() });
+        ui.span = ui.ctx.theme.rtl.then_some((r.min.x, r.max.x));
         let out = f(&mut ui);
         (out, ui.content.size())
     }
@@ -673,5 +718,46 @@ impl<'a> Ui<'a> {
             let c = self.ctx.theme.accent;
             self.painter().stroke(rect.expand(3.5), corner, 2.5, c.alpha(0.85));
         }
+    }
+}
+
+#[cfg(test)]
+mod rtl_tests {
+    use super::*;
+    use crate::geometry::rect;
+    use crate::widgets::panel::region;
+
+    fn places(rtl: bool) -> (Rect, Rect, Rect) {
+        let mut ctx = Context::new();
+        ctx.theme.rtl = rtl;
+        let mut out = None;
+        for i in 0..4 {
+            ctx.begin_frame(vec2(300.0, 300.0), 1.0, i as f64 / 60.0, &[]);
+            region(&mut ctx, "page", rect(0.0, 0.0, 200.0, 300.0), |ui| {
+                let mut a = Rect::NOTHING;
+                let mut b = Rect::NOTHING;
+                ui.horizontal(|ui| {
+                    a = ui.allocate(vec2(40.0, 20.0));
+                    b = ui.allocate(vec2(30.0, 20.0));
+                });
+                let c = ui.allocate(vec2(50.0, 20.0));
+                out = Some((a, b, c));
+            });
+            ctx.end_frame();
+        }
+        out.unwrap()
+    }
+
+    #[test]
+    fn left_to_right_is_unchanged() {
+        let (a, b, c) = places(false);
+        assert_eq!((a.min.x, b.min.x, c.min.x), (0.0, 50.0, 0.0));
+    }
+
+    #[test]
+    fn right_to_left_rows_run_from_the_right_and_columns_align_right() {
+        let (a, b, c) = places(true);
+        assert_eq!((a.max.x, c.max.x), (200.0, 200.0));
+        assert!(b.max.x <= a.min.x, "{a:?} {b:?}");
     }
 }

@@ -55,10 +55,12 @@ pub fn nav_list(ui: &mut Ui, selected: &mut usize, items: &[(Icon, &str)]) -> bo
         let st = TextStyle::new(ui.ctx.theme.body_size).weight(weight);
         let l = ui.layout_text(label, &st);
         let (f, t) = (ui.surface.fill_color(), ui.surface.text_color());
+        let rtl = ui.ctx.theme.rtl;
         let mut p = ui.painter();
         p.fill(r.rect, Corner::Capsule, f.fade(hov * 0.7));
-        p.icon(vec2(r.rect.min.x + 22.0, r.rect.center().y), 18.0, *icon, t.lerp(accent, on));
-        p.text(vec2(r.rect.min.x + 42.0, r.rect.center().y - l.size.y * 0.5), &l, t);
+                let (ix, tx) = if rtl { (r.rect.max.x - 22.0, r.rect.max.x - 42.0 - l.size.x) } else { (r.rect.min.x + 22.0, r.rect.min.x + 42.0) };
+        p.icon(vec2(ix, r.rect.center().y), 18.0, *icon, t.lerp(accent, on));
+        p.text(vec2(tx, r.rect.center().y - l.size.y * 0.5), &l, t);
         ui.focus_ring(r.id, r.rect, Corner::Capsule);
     }
     ui.spacing = old;

@@ -41,6 +41,11 @@ pub struct Theme {
     pub motion_curve: Curve,
     /// Plays haptic feedback. See [`Context::haptic`](crate::Context::haptic).
     pub haptics: bool,
+    /// Right-to-left layout (Arabic, Hebrew, Persian, Urdu): rows run from the
+    /// right, columns align to the right, sliders and switches fill from the
+    /// right and the tab bar reads right to left. Off by default; with it off
+    /// nothing changes.
+    pub rtl: bool,
 
     /// Material of controls and bars.
     pub regular: Material,
@@ -89,6 +94,7 @@ impl Default for Theme {
             motion_duration: 1.0,
             motion_curve: Curve::DRAWER,
             haptics: true,
+            rtl: false,
             regular: Material::REGULAR,
             clear: Material::CLEAR,
             thick: Material::THICK,

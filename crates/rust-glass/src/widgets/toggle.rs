@@ -66,7 +66,9 @@ impl Widget for Toggle<'_> {
         let tall = text.as_ref().map_or(0.0, |t| t.size.y + 8.0);
         let rect = ui.allocate(vec2(total, (size.y + 4.0).max(tall)));
         let id = ui.next_id();
-        let track = Rect::from_min_size(vec2(rect.max.x - size.x, rect.center().y - size.y * 0.5), size)
+        let rtl = ui.ctx.theme.rtl;
+        let track_x = if rtl { rect.min.x } else { rect.max.x - size.x };
+        let track = Rect::from_min_size(vec2(track_x, rect.center().y - size.y * 0.5), size)
             .snap(ui.ctx.pixels_per_point);
         let mut r = ui.interact_touch(id, rect, Sense::Drag);
         ui.ctx.drags_sideways(id);
@@ -80,7 +82,11 @@ impl Widget for Toggle<'_> {
         let x1 = track.width() - pad - rest.x * 0.5;
         let mut d = load_thumb(ui.ctx, id);
         let before = *self.on;
-        let dragged = drag_target(ui.ctx, id, &r, ox, d.pos.value, x0, x1, 5.0 * k);
+        // Right to left: the pointer is mirrored in the track, so the maths stays left to right.
+        let flip = track.min.x + track.max.x;
+        let mp = |p: crate::geometry::Vec2| if rtl { vec2(flip - p.x, p.y) } else { p };
+        let mr = Response { pointer: r.pointer.map(mp), ..r };
+        let dragged = drag_target(ui.ctx, id, &mr, ox, d.pos.value, x0, x1, 5.0 * k);
         let mid = (x0 + x1) * 0.5;
         if r.released {
             let moved = r.pointer.is_some_and(|p| (p.x - ui.ctx.input.press_origin.x).abs() > 4.0);
@@ -117,13 +123,14 @@ impl Widget for Toggle<'_> {
         let t = ((d.pos.value - x0) / (x1 - x0)).clamp(0.0, 1.0);
         let off = ui.surface.strong_fill_color();
         let knob = ui.surface.thumb_color();
-        let thumb = thumb_rect(ui.ctx, vec2(ox + d.pos.value, track.center().y), &f);
+        let thumb = thumb_rect(ui.ctx, vec2(if rtl { flip - (ox + d.pos.value) } else { ox + d.pos.value }, track.center().y), &f);
         let glass = thumb_glass(ui.ctx, thumb, &f, knob, k);
         let tc = ui.surface.text_color();
         let on_c = self.tint;
         let mut p = ui.painter();
         if let Some(l) = &text {
-            p.text(vec2(rect.min.x, rect.center().y - l.size.y * 0.5), l, tc);
+            let tx = if rtl { rect.max.x - l.size.x } else { rect.min.x };
+            p.text(vec2(tx, rect.center().y - l.size.y * 0.5), l, tc);
         }
         p.fill(track, Corner::Capsule, off);
         p.fill(track, Corner::Capsule, on_c.fade(t));

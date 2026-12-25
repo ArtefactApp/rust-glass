@@ -46,9 +46,10 @@ impl Widget for Checkbox<'_> {
             ui.ctx.cursor = Cursor::Pointer;
         }
         let gel = PressEffect::update(ui.ctx, &r, 0.8);
+        let rtl = ui.ctx.theme.rtl;
         let t = ui.ctx.animate_bool(r.id.with("on"), *self.on, Tuning::new(0.32, 0.62));
         let c = Rect::from_center_size(
-            vec2(r.rect.min.x + b * 0.5, r.rect.center().y),
+            vec2(if ui.ctx.theme.rtl { r.rect.max.x - b * 0.5 } else { r.rect.min.x + b * 0.5 }, r.rect.center().y),
             Vec2::splat(b * (1.0 + 0.12 * gel.amount)),
         );
         check_face(ui, &r, &gel, c, Corner::Radius(7.0), t);
@@ -67,7 +68,7 @@ impl Widget for Checkbox<'_> {
                 p.line(p1, p1.lerp(p2, b2), 2.3, Color::WHITE);
             }
         }
-        p.text(vec2(r.rect.min.x + b + 9.0, r.rect.center().y - l.size.y * 0.5), &l, tc);
+        p.text(vec2(if rtl { r.rect.max.x - b - 9.0 - l.size.x } else { r.rect.min.x + b + 9.0 }, r.rect.center().y - l.size.y * 0.5), &l, tc);
         ui.focus_ring(r.id, c, 7.0);
         r
     }
@@ -139,9 +140,10 @@ impl Widget for Radio<'_> {
             ui.ctx.cursor = Cursor::Pointer;
         }
         let gel = PressEffect::update(ui.ctx, &r, 0.8);
+        let rtl = ui.ctx.theme.rtl;
         let t = ui.ctx.animate_bool(r.id.with("on"), self.selected, Tuning::new(0.34, 0.55));
         let c = Rect::from_center_size(
-            vec2(r.rect.min.x + b * 0.5, r.rect.center().y),
+            vec2(if ui.ctx.theme.rtl { r.rect.max.x - b * 0.5 } else { r.rect.min.x + b * 0.5 }, r.rect.center().y),
             Vec2::splat(b * (1.0 + 0.12 * gel.amount)),
         );
         check_face(ui, &r, &gel, c, Corner::Capsule, t);
@@ -149,7 +151,7 @@ impl Widget for Radio<'_> {
         let mut p = ui.painter();
         let dot = Rect::from_center_size(c.center(), Vec2::splat((8.5 * t).max(0.0)));
         p.fill(dot, Corner::Circular(10.0), Color::white(t.clamp(0.0, 1.0)));
-        p.text(vec2(r.rect.min.x + b + 9.0, r.rect.center().y - l.size.y * 0.5), &l, tc);
+        p.text(vec2(if rtl { r.rect.max.x - b - 9.0 - l.size.x } else { r.rect.min.x + b + 9.0 }, r.rect.center().y - l.size.y * 0.5), &l, tc);
         ui.focus_ring(r.id, c, Corner::Capsule);
         r
     }

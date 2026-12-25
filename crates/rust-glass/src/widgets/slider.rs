@@ -84,6 +84,10 @@ impl Widget for Slider<'_> {
         let x0 = rest.x * 0.5;
         let x1 = r.rect.width() - rest.x * 0.5;
         let to_x = |v: f32| x0 + (x1 - x0) * ((v - lo) / span).clamp(0.0, 1.0);
+        // Right to left: the track runs the other way; math is done mirrored.
+        let rtl = ui.ctx.theme.rtl;
+        let flip = r.rect.min.x + r.rect.max.x;
+        let mx = |x: f32| if rtl { flip - x } else { x };
 
         // Grabbing the thumb keeps the offset to the pointer. A finger moves
         // the value only once it slides sideways: one that sets off up or
@@ -105,11 +109,11 @@ impl Widget for Slider<'_> {
             && let Some(p) = r.pointer
         {
             let at = d.pos.value + ox;
-            let on_thumb = (p.x - at).abs() < lifted.x * 0.6;
+            let on_thumb = (mx(p.x) - at).abs() < lifted.x * 0.6;
             // A mouse pressed beside the thumb sends it gliding at once; a
             // finger does once it is lifted (see `tapped`).
             let gliding = (!on_thumb && !touch) || grab.gliding;
-            grab = Grab { offset: if on_thumb { p.x - at } else { 0.0 }, on_thumb, sliding: !touch, gliding };
+            grab = Grab { offset: if on_thumb { mx(p.x) - at } else { 0.0 }, on_thumb, sliding: !touch, gliding };
         }
         let origin = ui.ctx.input.press_origin;
         if let Some(p) = r.pointer
@@ -126,7 +130,7 @@ impl Widget for Slider<'_> {
         }
         let finger = if r.held && grab.sliding { r.pointer } else { None };
         if let Some(p) = finger.or(tapped) {
-            let x = p.x - ox - if tapped.is_some() { 0.0 } else { grab.offset };
+            let x = mx(p.x) - ox - if tapped.is_some() { 0.0 } else { grab.offset };
             if tapped.is_none() {
                 over = rubber_band(x - x.clamp(x0, x1), 10.0 * k);
             }
@@ -138,10 +142,11 @@ impl Widget for Slider<'_> {
         }
         if r.focused {
             let s = self.step.unwrap_or(span / 40.0);
-            if ui.ctx.input.take_key(Key::Right) || ui.ctx.input.take_key(Key::Up) {
+            let (inc, dec) = if rtl { (Key::Left, Key::Right) } else { (Key::Right, Key::Left) };
+            if ui.ctx.input.take_key(inc) || ui.ctx.input.take_key(Key::Up) {
                 *self.value = (*self.value + s).min(hi);
             }
-            if ui.ctx.input.take_key(Key::Left) || ui.ctx.input.take_key(Key::Down) {
+            if ui.ctx.input.take_key(dec) || ui.ctx.input.take_key(Key::Down) {
                 *self.value = (*self.value - s).max(lo);
             }
         }
@@ -192,7 +197,7 @@ impl Widget for Slider<'_> {
         }
         let f = d.step(ui.ctx, target, follow, lifting, rest, lifted);
         store_thumb(ui.ctx, r.id, d);
-        let px = ox + d.pos.value;
+        let px = mx(ox + d.pos.value);
 
         let cy = r.rect.center().y;
         let accent = self.tint.unwrap_or(ui.ctx.theme.accent);
@@ -204,13 +209,17 @@ impl Widget for Slider<'_> {
         let step = self.step;
         let mut p = ui.painter();
         p.fill(track, Corner::Circular(track_h), track_c);
-        let fill = Rect { min: track.min, max: vec2(px.max(track.min.x + track_h), track.max.y) };
+        let fill = if rtl {
+            Rect { min: vec2(px.min(track.max.x - track_h), track.min.y), max: track.max }
+        } else {
+            Rect { min: track.min, max: vec2(px.max(track.min.x + track_h), track.max.y) }
+        };
         p.fill(fill, Corner::Circular(track_h), accent);
         if let Some(s) = step {
             let n = (span / s).round() as i32;
             if (1..=12).contains(&n) {
                 for i in 0..=n {
-                    let x = ox + to_x(lo + s * i as f32);
+                    let x = mx(ox + to_x(lo + s * i as f32));
                     let c = Color::black(0.16);
                     p.fill(
                         Rect::from_center_size(vec2(x, cy), vec2(2.0, 2.0) * k),

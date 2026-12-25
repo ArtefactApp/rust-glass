@@ -113,21 +113,38 @@ impl Widget for MenuItem<'_> {
         if r.hovered {
             ui.ctx.cursor = Cursor::Pointer;
         }
+        let rtl = ui.ctx.theme.rtl;
         let mut p = ui.painter();
         p.fill(r.rect, 14.0, fill.fade(h));
         let cy = r.rect.center().y;
-        let mut x = r.rect.min.x + 12.0;
-        if let Some(i) = self.icon {
-            p.icon(vec2(x + 9.0, cy), 18.0, i, c);
-            x += 30.0;
+        if rtl {
+            // Right to left: icon and label from the right, check and shortcut from the left.
+            let mut x = r.rect.max.x - 12.0;
+            if let Some(i) = self.icon {
+                p.icon(vec2(x - 9.0, cy), 18.0, i, c);
+                x -= 30.0;
+            }
+            p.text(vec2(x - l.size.x, cy - l.size.y * 0.5), &l, c);
+            let mut lx = r.rect.min.x + 12.0;
+            if self.checked {
+                p.icon(vec2(lx + 8.0, cy), 16.0, Icon::Check, c);
+                lx += 24.0;
+            }
+            p.text(vec2(lx, cy - s.size.y * 0.5), &s, sec);
+        } else {
+            let mut x = r.rect.min.x + 12.0;
+            if let Some(i) = self.icon {
+                p.icon(vec2(x + 9.0, cy), 18.0, i, c);
+                x += 30.0;
+            }
+            p.text(vec2(x, cy - l.size.y * 0.5), &l, c);
+            let mut rx = r.rect.max.x - 12.0;
+            if self.checked {
+                p.icon(vec2(rx - 8.0, cy), 16.0, Icon::Check, c);
+                rx -= 24.0;
+            }
+            p.text(vec2(rx - s.size.x, cy - s.size.y * 0.5), &s, sec);
         }
-        p.text(vec2(x, cy - l.size.y * 0.5), &l, c);
-        let mut rx = r.rect.max.x - 12.0;
-        if self.checked {
-            p.icon(vec2(rx - 8.0, cy), 16.0, Icon::Check, c);
-            rx -= 24.0;
-        }
-        p.text(vec2(rx - s.size.x, cy - s.size.y * 0.5), &s, sec);
         ui.focus_ring(r.id, r.rect, 14.0);
         r
     }
@@ -257,16 +274,29 @@ impl<'a> MenuButton<'a> {
         let cy = gel.rect.center().y;
         let sec = s.secondary_color().fade(glyph);
         // Handed over, the label is drawn over the morph, which is the button.
+        let rtl = ui.ctx.theme.rtl;
         let mut p = if handed { over_morph(ui, r.id) } else { ui.painter() };
-        if let Some(i) = self.icon {
-            p.icon(vec2(x + iw * k * 0.5, cy), 17.0 * k, i, c);
-            x += (iw + gap) * k;
-        }
-        if has_text {
-            p.text_centered(Rect::from_center_size(vec2(x + l.size.x * k * 0.5, cy), l.size), &l, c, k);
+        if rtl {
+            // Right to left: the label first (leftmost), the icon after it.
+            if has_text {
+                p.text_centered(Rect::from_center_size(vec2(x + l.size.x * k * 0.5, cy), l.size), &l, c, k);
+                x += (l.size.x + gap) * k;
+            }
+            if let Some(i) = self.icon {
+                p.icon(vec2(x + iw * k * 0.5, cy), 17.0 * k, i, c);
+            }
+        } else {
+            if let Some(i) = self.icon {
+                p.icon(vec2(x + iw * k * 0.5, cy), 17.0 * k, i, c);
+                x += (iw + gap) * k;
+            }
+            if has_text {
+                p.text_centered(Rect::from_center_size(vec2(x + l.size.x * k * 0.5, cy), l.size), &l, c, k);
+            }
         }
         if self.chevron {
-            p.icon(vec2(gel.rect.max.x - 18.0, cy), 15.0, Icon::ChevronsUpDown, sec);
+            let cx = if rtl { gel.rect.min.x + 18.0 } else { gel.rect.max.x - 18.0 };
+            p.icon(vec2(cx, cy), 15.0, Icon::ChevronsUpDown, sec);
         }
         ui.focus_ring(r.id, gel.rect, Corner::Capsule);
         // The menu grows out of the button at rest, not out of its press.

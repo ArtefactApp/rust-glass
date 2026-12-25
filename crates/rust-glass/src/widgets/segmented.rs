@@ -83,11 +83,16 @@ impl Widget for Segmented<'_> {
         ui.ctx.focusable(r.id);
         let rect = r.rect;
         let mut x = rect.min.x;
+        let rtl = ui.ctx.theme.rtl;
         let cells: Vec<Rect> = widths
             .iter()
             .map(|cw| {
-                let c = Rect::from_min_size(vec2(x, rect.min.y), vec2(*cw, h));
+                let mut c = Rect::from_min_size(vec2(x, rect.min.y), vec2(*cw, h));
                 x += cw;
+                if rtl {
+                    // Right to left: the first segment is the rightmost.
+                    c = Rect::from_min_size(vec2(rect.min.x + rect.max.x - c.max.x, c.min.y), c.size());
+                }
                 c
             })
             .collect();
@@ -100,7 +105,7 @@ impl Widget for Segmented<'_> {
         let last = cells[n - 1].center().x - ox;
         // A finger resting on a segment is a tap until it slides.
         let slid = slid(ui.ctx, r.id, &r);
-        let dragged = drag_target(ui.ctx, r.id, &r, ox, d.pos.value, first, last, 8.0 * k).filter(|_| slid);
+        let dragged = drag_target(ui.ctx, r.id, &r, ox, d.pos.value, first.min(last), first.max(last), 8.0 * k).filter(|_| slid);
         let nearest = |x: f32| {
             (0..n)
                 .min_by(|a, b| {
@@ -119,10 +124,11 @@ impl Widget for Segmented<'_> {
             };
         }
         if r.focused {
-            if ui.ctx.input.take_key(Key::Right) {
+            let (next, prev) = if rtl { (Key::Left, Key::Right) } else { (Key::Right, Key::Left) };
+            if ui.ctx.input.take_key(next) {
                 *self.selected = (*self.selected + 1).min(n - 1);
             }
-            if ui.ctx.input.take_key(Key::Left) {
+            if ui.ctx.input.take_key(prev) {
                 *self.selected = self.selected.saturating_sub(1);
             }
         }

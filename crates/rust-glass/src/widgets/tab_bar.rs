@@ -91,24 +91,31 @@ impl<'a> TabBar<'a> {
             ctx.cursor = Cursor::Pointer;
         }
         let ox = bar.min.x;
-        let at = |i: usize| pad + pill.x * 0.5 + pitch * i as f32;
+        // Right to left: the first tab is the rightmost.
+        let rtl = ctx.theme.rtl;
+        let slot = |i: usize| if rtl { n - 1 - i } else { i };
+        let at = |i: usize| pad + pill.x * 0.5 + pitch * slot(i) as f32;
         let before = *self.selected;
         *self.selected = before.min(n - 1);
         let mut d = load_thumb(ctx, id);
         // A finger resting on a tab is a tap until it slides: only then does
         // the lens follow it.
         let slid = slid(ctx, id, &r);
-        let dragged = drag_target(ctx, id, &r, ox, d.pos.value, at(0), at(n - 1), 10.0).filter(|_| slid);
-        let nearest = |x: f32| (((x - at(0)) / pitch).round().max(0.0) as usize).min(n - 1);
+        let dragged = drag_target(ctx, id, &r, ox, d.pos.value, at(0).min(at(n - 1)), at(0).max(at(n - 1)), 10.0).filter(|_| slid);
+        let nearest = |x: f32| {
+            let s = (((x - (pad + pill.x * 0.5)) / pitch).round().max(0.0) as usize).min(n - 1);
+            slot(s)
+        };
         if r.released {
             let p = r.pointer.map_or(d.pos.value, |p| p.x - ox);
             *self.selected = if slid { nearest(d.pos.value) } else { nearest(p) };
         }
         if r.focused {
-            if ctx.input.take_key(Key::Right) {
+            let (next, prev) = if rtl { (Key::Left, Key::Right) } else { (Key::Right, Key::Left) };
+            if ctx.input.take_key(next) {
                 *self.selected = (*self.selected + 1).min(n - 1);
             }
-            if ctx.input.take_key(Key::Left) {
+            if ctx.input.take_key(prev) {
                 *self.selected = self.selected.saturating_sub(1);
             }
         }
