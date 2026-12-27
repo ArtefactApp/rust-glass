@@ -172,7 +172,8 @@ struct Look {
 /// Called by a button that has handed its glass over (see [`hand_over`]),
 /// every frame, with the material and the prepared glass it would draw.
 pub fn publish_look(ctx: &mut Context, id: Id, material: Material, glass: &Glass) {
-    let look = Look { frame: ctx.frame, material, darkness: glass.darkness, shadow_boost: glass.shadow_boost };
+    let look =
+        Look { frame: ctx.frame, material, darkness: glass.darkness, shadow_boost: glass.shadow_boost };
     ctx.set(id.with("look"), Some(look));
 }
 
@@ -225,7 +226,7 @@ pub(crate) fn morph_button(ctx: &mut Context, id: Id) -> MorphButton {
     };
     // The settle: critically damped, from the lift the fold left.
     let since = (now - s.landed_at) as f32;
-    let offset = if s.landed_at > 0.0 && since >= 0.0 && since < 1.2 && !s.live {
+    let offset = if s.landed_at > 0.0 && (0.0..1.2).contains(&since) && !s.live {
         let w = std::f32::consts::TAU / SETTLE_RESPONSE;
         let k = (1.0 + w * since) * (-w * since).exp();
         if k > 0.004 {
@@ -395,9 +396,14 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
     // Folded back once the body is the button and the button is whole.
     // The button takes the rest of the body in over the last part of the
     // fold, so the fold ends on time however far the body still had to go.
-    let absorb = if s.close == Close::Dismissed || s.close == Close::Chosen { smoothstep(ABSORB_FROM, ABSORB_TO, t) } else { 0.0 };
+    let absorb = if s.close == Close::Dismissed || s.close == Close::Chosen {
+        smoothstep(ABSORB_FROM, ABSORB_TO, t)
+    } else {
+        0.0
+    };
     let landed = |_: &PopupState| t >= ABSORB_TO;
-    let finished = (s.close == Close::Dismissed || s.close == Close::Chosen) && (landed(&s) || !moving && t > 1.0);
+    let finished =
+        (s.close == Close::Dismissed || s.close == Close::Chosen) && (landed(&s) || !moving && t > 1.0);
     if gone <= 0.0 {
         s.live = false;
         if s.close == Close::Chosen {
@@ -412,7 +418,8 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
     }
 
     let body = Rect::from_center_size(s.center.value(), s.body.value().max(Vec2::splat(1.0)));
-    let body = if absorb > 0.0 { body.lerp(&Rect::from_center_size(head, anchor.size()), absorb) } else { body };
+    let body =
+        if absorb > 0.0 { body.lerp(&Rect::from_center_size(head, anchor.size()), absorb) } else { body };
     let body_size = body.size();
     let half_min = body_size.x.min(body_size.y) * 0.5;
     // How formed the menu is: its corners, its frost and its content. The
@@ -579,7 +586,8 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
     let show = show * gone.clamp(0.0, 1.0);
     let mut used = size;
     if open || show > 0.004 {
-        let inner = Rect { min: full.min + vec2(MENU_INSET, MENU_PAD), max: full.max - vec2(MENU_INSET, 0.0) };
+        let inner =
+            Rect { min: full.min + vec2(MENU_INSET, MENU_PAD), max: full.max - vec2(MENU_INSET, 0.0) };
         let mut ui = Ui::new(ctx, layer, key, inner);
         ui.max_rect.max.y = 1.0e5;
         // The rows show only on the glass under them.
@@ -651,7 +659,13 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
     // The content comes into focus as the menu opens. The blur goes with
     // the content, so it never outlasts it.
     let corner = Corner::Radius((radius - 1.0).max(0.0));
-    content_blur(&mut ctx.painter(layer, Rect::EVERYTHING), body.shrink(1.0), corner, blur, presence * show.sqrt());
+    content_blur(
+        &mut ctx.painter(layer, Rect::EVERYTHING),
+        body.shrink(1.0),
+        corner,
+        blur,
+        presence * show.sqrt(),
+    );
     if (used - s.size).length() > 0.5 {
         s.size = used;
         ctx.request_repaint();
@@ -850,7 +864,15 @@ mod tests {
         fn new(rows: usize) -> Self {
             let mut ctx = Context::new();
             ctx.set_insets([0.0, 40.0, 0.0, 16.0, 0.0]);
-            Rig { ctx, t: 0.0, rows, menu: Rect::NOTHING, below: Rect::NOTHING, below_clicked: false, picked: false }
+            Rig {
+                ctx,
+                t: 0.0,
+                rows,
+                menu: Rect::NOTHING,
+                below: Rect::NOTHING,
+                below_clicked: false,
+                picked: false,
+            }
         }
 
         fn frame(&mut self, events: &[Event]) {
@@ -893,7 +915,9 @@ mod tests {
             let d = &self.ctx.paint.data;
             d.gshapes
                 .iter()
-                .map(|g| Rect::from_center_size(vec2(g.center[0], g.center[1]), vec2(g.half[0], g.half[1]) * 2.0))
+                .map(|g| {
+                    Rect::from_center_size(vec2(g.center[0], g.center[1]), vec2(g.half[0], g.half[1]) * 2.0)
+                })
                 .collect()
         }
     }
