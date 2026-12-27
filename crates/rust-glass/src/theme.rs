@@ -58,7 +58,7 @@ pub struct Theme {
     /// controls. The same as `regular` by default.
     pub card: Material,
     /// Material an open morph menu turns into (the button keeps `regular`).
-    /// The same as `thick` by default.
+    /// [`Material::MENU`] by default, iOS's menu glass.
     pub menu: Material,
     /// Material of a lifted slider, switch or segment thumb.
     pub lens: Material,
@@ -99,7 +99,7 @@ impl Default for Theme {
             clear: Material::CLEAR,
             thick: Material::THICK,
             card: Material::REGULAR,
-            menu: Material::THICK,
+            menu: Material::MENU,
             lens: Material::LENS,
             blob: Material::BLOB,
             blob_labels: Material::BLOB_LABELS,

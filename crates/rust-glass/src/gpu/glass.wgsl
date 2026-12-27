@@ -61,8 +61,8 @@ struct Glass {
     interior: vec4f,
 
     contrast: f32,      // strength of the Increase Contrast border
-    pad0: f32,
-    pad1: f32,
+    pad0: f32,          // drawn at full resolution throughout (read on the CPU)
+    outline: f32,       // strength of a fine outline, weaker towards the light
     pad2: f32,
 };
 
@@ -418,6 +418,16 @@ fn shade(g: Glass, p: vec2f) -> vec4f {
             let line_a = 1.0 - smoothstep(w - 0.6, w + 0.6, sd);
             let tone = vec3f(smoothstep(0.3, 0.7, g.tint.z));
             c = mix(c, tone, line_a * mix(0.5, 0.55, g.tint.z) * g.contrast * op);
+        }
+
+        // A fine outline, as iOS draws round its menus: one point wide, dark
+        // on light glass and light on dark, fading where the edge faces the
+        // light and the rim catches it.
+        if (g.outline > 0.0) {
+            let w = max(G.ppp, 1.0);
+            let line_a = 1.0 - smoothstep(w - 0.6, w + 0.6, sd);
+            let tone = vec3f(smoothstep(0.3, 0.7, g.tint.z));
+            c = mix(c, tone, line_a * 0.55 * g.outline * (1.0 - 0.8 * near) * op);
         }
 
         // Press feedback: an even white wash, and a light under the finger

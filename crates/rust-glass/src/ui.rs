@@ -696,6 +696,11 @@ impl<'a> Ui<'a> {
 
     /// Adds a thin line across the layout direction.
     pub fn separator(&mut self) {
+        // In a menu: the menu's thin divider between groups of rows.
+        if !self.ctx.popup_stack.is_empty() && !self.is_horizontal() {
+            crate::widgets::menu::menu_divider(self);
+            return;
+        }
         let c = self.surface.separator_color();
         match self.dir {
             Dir::Vertical => {

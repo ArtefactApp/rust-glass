@@ -355,7 +355,8 @@ fn glass_reach(g: &GlassInst, b: &Px, probe: bool, ppp: f32) -> (u32, f32) {
 /// blur. The lens, rim, edge band and dark line all live in the margin left
 /// around it.
 fn interior(data: &DrawData, g: &GlassInst, ppp: f32) -> Option<Px> {
-    if g.shape_count != 1 || g.blur < HALF_BLUR || g.opacity <= 0.0 {
+    // pad[0] set: the glass asked to be drawn at full resolution throughout.
+    if g.shape_count != 1 || g.blur < HALF_BLUR || g.opacity <= 0.0 || g.pad[0] > 0.5 {
         return None;
     }
     let s = data.gshapes.get(g.shape_start as usize)?;

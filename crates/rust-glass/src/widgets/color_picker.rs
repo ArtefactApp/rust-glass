@@ -71,6 +71,7 @@ impl Widget for ColorPicker<'_> {
         let color = &mut *self.color;
         // Out of the swatch at rest, not out of its press.
         crate::widgets::popup::popup(ui.ctx, r.id, r.rect, 244.0, |ui| {
+            ui.spacing = 2.0;
             let (_, mut s, mut v) = color.to_hsv();
             let pad = ui.allocate_response(vec2(212.0, 140.0), Sense::Drag);
             if pad.held

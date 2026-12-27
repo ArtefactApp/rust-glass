@@ -219,6 +219,26 @@ impl Material {
         ..Material::REGULAR
     };
 
+    /// An open menu, measured from iOS 26's: a bright, heavily frosted glass
+    /// with a soft shadow, a fine outline and a light, sharp rim where the
+    /// light falls on its edge; its edge bends little. A morph menu turns
+    /// into it as it opens.
+    pub const MENU: Material = Material {
+        refraction: 8.0,
+        depth: 8.0,
+        blur: 16.0,
+        light_range: (0.65, 0.99),
+        saturation: 2.3,
+        rim: 1.0,
+        rim_width: 1.4,
+        rim_base: 0.2,
+        dark_edge: 0.15,
+        shadow: 0.105,
+        shadow_radius: 22.0,
+        shadow_y: 10.0,
+        ..Material::THICK
+    };
+
     /// The lens a slider, switch or segment thumb turns into while it is held.
     pub const LENS: Material = Material {
         refraction: 20.0,
@@ -583,6 +603,16 @@ pub struct Glass {
     /// of that of the smallest shape. See the morph in
     /// [`popup`](crate::widgets::popup::popup).
     pub(crate) depth_half: Option<f32>,
+    /// Casts the material's drop shadow even though glass casts none by
+    /// default: the open morph menu does, as on iOS.
+    pub(crate) cast_shadow: bool,
+    /// Never draw the inside at half resolution, for glass whose blur passes
+    /// the threshold of that while what is under it must not change look.
+    pub(crate) full_resolution: bool,
+    /// Strength of a fine neutral line along the outline, dark on light
+    /// glass, from 0 to 1: the outline of iOS's menus. Increase Contrast
+    /// draws the same line at full strength on all glass.
+    pub(crate) outline: f32,
 }
 
 impl Glass {
@@ -605,6 +635,9 @@ impl Glass {
             glow_radius: None,
             stat_key: None,
             depth_half: None,
+            cast_shadow: false,
+            full_resolution: false,
+            outline: 0.0,
         }
     }
     /// Sets [`Glass::presence`].

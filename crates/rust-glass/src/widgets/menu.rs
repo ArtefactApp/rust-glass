@@ -1,16 +1,86 @@
 //! Menus, menu buttons, combo boxes and context menus.
+//!
+//! Rows follow the layout of iOS 26 menus: a leading icon in a column of its
+//! own, labels lined up after it, an optional chevron or check at the end,
+//! thin dividers between groups and an optional row of quick actions on top.
 
 use crate::accessibility::Role;
 use crate::animation::Tuning;
 use crate::color::Color;
-use crate::context::{Context, Cursor, MIN_TOUCH_TARGET, Response, Sense};
+use crate::context::{Context, Cursor, Response, Sense};
 use crate::geometry::{Rect, Vec2, vec2};
 use crate::icon::Icon;
 use crate::material::{Corner, Glass};
 use crate::text::{TextStyle, Weight};
 use crate::ui::{Ui, Widget};
-use crate::widgets::popup::{hand_over, over_morph, popup, popup_progress, publish_look};
+use crate::widgets::popup::{MENU_INSET, hand_over, morph_button, over_morph, popup, popup_progress, publish_look};
 use crate::widgets::press::PressEffect;
+
+/// Height of a row at the iOS body size, in points.
+const ROW_HEIGHT: f32 = 37.5;
+/// Middle of the leading icon, from the menu's edge, in points.
+const ICON_X: f32 = 35.0;
+/// Size of a row's icon, in points.
+const ICON_SIZE: f32 = 20.0;
+/// Where labels start after an icon, and without one, from the menu's edge.
+const LABEL_X: f32 = 57.0;
+const LABEL_X_PLAIN: f32 = 20.0;
+/// Middle of a trailing chevron or check, from the menu's far edge.
+const TRAIL_X: f32 = 27.0;
+/// Room kept at the far edge, from the menu's edge, in points.
+const END_PAD: f32 = 20.0;
+/// A divider: room above and below its line, and how far the line stays
+/// from the menu's edges, in points.
+const DIVIDER_GAP: f32 = 9.6;
+const DIVIDER_INSET: f32 = 22.0;
+/// Quick actions: the height of a cell, the room at the menu's edges, and
+/// where the icon and the label sit from the top of the cell, in points.
+const ACTION_HEIGHT: f32 = 49.0;
+const ACTION_PAD: f32 = 6.5;
+const ACTION_ICON_Y: f32 = 15.7;
+const ACTION_LABEL_Y: f32 = 36.3;
+const ACTION_ICON_SIZE: f32 = 22.0;
+
+/// How much larger than iOS's 17 point body text the theme's is, never
+/// below 1: rows grow with large text and keep their size with small.
+fn text_scale(ui: &Ui) -> f32 {
+    (ui.ctx.theme.body_size / 17.0).max(1.0)
+}
+
+/// The full width of the menu around a row laid out inside it: rows draw
+/// and take presses edge to edge.
+fn full_row(r: Rect) -> Rect {
+    r.expand2(vec2(MENU_INSET, 0.0))
+}
+
+/// Whether the row `r` was picked: a click, or a press that started on the
+/// menu button, slid here and was released. In a menu the click waits until
+/// the menu has folded back into its button, and is reported then.
+fn menu_click(ui: &mut Ui, r: &mut Response, destructive: bool) {
+    // Press on the menu button, slide, release on an item. A finger that
+    // scrolled the rows of a long menu picks none.
+    if r.rect.contains(ui.ctx.pointer_or(vec2(-1.0, -1.0)))
+        && ui.ctx.input.released
+        && ui.ctx.input.press_origin != ui.ctx.pointer_or(Vec2::ZERO)
+        && ui.opacity > 0.6
+        && (ui.ctx.input.press_origin - ui.ctx.pointer_or(Vec2::ZERO)).length() > 12.0
+        && !ui.ctx.finger_scrolling()
+    {
+        r.clicked = true;
+    }
+    if ui.ctx.delivering == Some(r.id) {
+        // The menu has folded back: now the click counts.
+        r.clicked = true;
+    } else if r.clicked {
+        ui.ctx.haptic(if destructive { crate::haptics::Feel::Reject } else { crate::haptics::Feel::Tap });
+        // In a menu the action waits until the menu has folded back into its
+        // button.
+        if !ui.ctx.popup_stack.is_empty() {
+            ui.ctx.chosen_row = Some(r.id);
+            r.clicked = false;
+        }
+    }
+}
 
 /// Row inside a menu.
 pub struct MenuItem<'a> {
@@ -19,14 +89,16 @@ pub struct MenuItem<'a> {
     shortcut: &'a str,
     checked: bool,
     destructive: bool,
+    chevron: bool,
+    disabled: bool,
 }
 
 impl<'a> MenuItem<'a> {
     /// Creates a menu item.
     pub fn new(label: &'a str) -> Self {
-        Self { label, icon: None, shortcut: "", checked: false, destructive: false }
+        Self { label, icon: None, shortcut: "", checked: false, destructive: false, chevron: false, disabled: false }
     }
-    /// Shows `icon` before the label.
+    /// Shows `icon` before the label, in a column of its own.
     pub fn icon(mut self, icon: Icon) -> Self {
         self.icon = Some(icon);
         self
@@ -41,9 +113,20 @@ impl<'a> MenuItem<'a> {
         self.checked = checked;
         self
     }
-    /// Shows the item in red, for actions that delete something.
+    /// Shows the item in red, its icon too, for actions that delete
+    /// something.
     pub fn destructive(mut self) -> Self {
         self.destructive = true;
+        self
+    }
+    /// Shows a chevron at the end, for a row that leads to more choices.
+    pub fn chevron(mut self) -> Self {
+        self.chevron = true;
+        self
+    }
+    /// Dims the row when `disabled`: it shows, but cannot be picked.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
         self
     }
 }
@@ -51,102 +134,194 @@ impl<'a> MenuItem<'a> {
 impl Widget for MenuItem<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
         let w = ui.available_width();
-        // A finger needs a taller row than a pointer.
-        let h = if ui.ctx.input.touch { MIN_TOUCH_TARGET } else { 36.0 };
-        let mut r = ui.allocate_response(vec2(w, h), Sense::Click);
-        ui.ctx.focusable(r.id);
+        let k = text_scale(ui);
+        let h = ROW_HEIGHT * k;
+        let sense = if self.disabled { Sense::Hover } else { Sense::Click };
+        let slot = ui.allocate(vec2(w, h));
+        let row = full_row(slot);
+        let id = ui.next_id();
+        let mut r = ui.interact(id, row, sense);
+        if !self.disabled {
+            ui.ctx.focusable(r.id);
+        }
         if let Some(n) = ui.access(r.id, Role::MenuItem, r.rect) {
             n.label(self.label);
             if self.checked {
                 n.selected(true);
             }
         }
-        // Press on the menu button, slide, release on an item. A finger that
-        // scrolled the rows of a long menu picks none.
-        if r.rect.contains(ui.ctx.pointer_or(vec2(-1.0, -1.0)))
-            && ui.ctx.input.released
-            && ui.ctx.input.press_origin != ui.ctx.pointer_or(Vec2::ZERO)
-            && ui.opacity > 0.6
-            && (ui.ctx.input.press_origin - ui.ctx.pointer_or(Vec2::ZERO)).length() > 12.0
-            && !ui.ctx.finger_scrolling()
-        {
-            r.clicked = true;
+        if self.disabled {
+            r.clicked = false;
+        } else {
+            menu_click(ui, &mut r, self.destructive);
         }
-        if ui.ctx.delivering == Some(r.id) {
-            // The menu has folded back: now the click counts.
-            r.clicked = true;
-        } else if r.clicked {
-            ui.ctx.haptic(if self.destructive {
-                crate::haptics::Feel::Reject
-            } else {
-                crate::haptics::Feel::Tap
-            });
-            // In a menu the action waits until the menu has folded back
-            // into its button.
-            if !ui.ctx.popup_stack.is_empty() {
-                ui.ctx.chosen_row = Some(r.id);
-                r.clicked = false;
-            }
-        }
-        let h = ui.ctx.animate_bool(r.id, r.hovered, Tuning::SNAP);
-        let st = TextStyle::new(ui.ctx.theme.body_size).weight(Weight::Medium);
+        let hover = ui.ctx.animate_bool(r.id, r.hovered && !self.disabled, Tuning::SNAP);
+        let st = TextStyle::new(ui.ctx.theme.body_size);
         let full = ui.layout_text(self.label, &st);
         let s = ui.layout_text(self.shortcut, &TextStyle::new(ui.ctx.theme.caption_size));
-        // What the row needs besides its label: room for the icon, the
-        // shortcut and the check, with room between them.
-        let chrome = 12.0
-            + if self.icon.is_some() { 30.0 } else { 0.0 }
-            + if s.size.x > 0.0 { 16.0 + s.size.x } else { 0.0 }
-            + if self.checked { 16.0 + 24.0 } else { 0.0 }
-            + 12.0;
+        let start = if self.icon.is_some() { LABEL_X } else { LABEL_X_PLAIN } * k;
+        let trail = self.chevron || self.checked;
+        // What the row needs besides its label: the icon column, the
+        // shortcut, the chevron or check, and the room at the far edge.
+        let end = if trail { TRAIL_X * k + 10.0 } else { END_PAD * k }
+            + if s.size.x > 0.0 { 16.0 + s.size.x } else { 0.0 };
         // The menu grows to the widest row, within the screen.
-        ui.ctx.menu_fit = ui.ctx.menu_fit.max(chrome + full.size.x);
+        ui.ctx.menu_fit = ui.ctx.menu_fit.max(start + full.size.x + end);
         // A label wider than the row is cut, not drawn over what follows.
-        let room = w - chrome;
-        let l = if full.size.x > room + 0.5 {
-            ui.layout_text(self.label, &st.truncate(room.max(24.0)))
+        let room = row.width() - start - end;
+        let l = if full.size.x > room + 0.5 { ui.layout_text(self.label, &st.truncate(room.max(24.0))) } else { full };
+        let c = if self.disabled {
+            ui.surface.tertiary_color()
+        } else if self.destructive {
+            Color::RED
         } else {
-            full
+            ui.surface.text_color()
         };
-        let c = if self.destructive { Color::RED } else { ui.surface.text_color() };
         let (fill, sec) = (ui.surface.fill_color(), ui.surface.secondary_color());
-        if r.hovered {
+        if r.hovered && !self.disabled {
             ui.ctx.cursor = Cursor::Pointer;
         }
         let rtl = ui.ctx.theme.rtl;
+        // Positions from the menu's edges, mirrored right to left.
+        let from_start = |x: f32| if rtl { row.max.x - x } else { row.min.x + x };
+        let from_end = |x: f32| if rtl { row.min.x + x } else { row.max.x - x };
         let mut p = ui.painter();
-        p.fill(r.rect, 14.0, fill.fade(h));
-        let cy = r.rect.center().y;
-        if rtl {
-            // Right to left: icon and label from the right, check and shortcut from the left.
-            let mut x = r.rect.max.x - 12.0;
-            if let Some(i) = self.icon {
-                p.icon(vec2(x - 9.0, cy), 18.0, i, c);
-                x -= 30.0;
-            }
-            p.text(vec2(x - l.size.x, cy - l.size.y * 0.5), &l, c);
-            let mut lx = r.rect.min.x + 12.0;
-            if self.checked {
-                p.icon(vec2(lx + 8.0, cy), 16.0, Icon::Check, c);
-                lx += 24.0;
-            }
-            p.text(vec2(lx, cy - s.size.y * 0.5), &s, sec);
-        } else {
-            let mut x = r.rect.min.x + 12.0;
-            if let Some(i) = self.icon {
-                p.icon(vec2(x + 9.0, cy), 18.0, i, c);
-                x += 30.0;
-            }
-            p.text(vec2(x, cy - l.size.y * 0.5), &l, c);
-            let mut rx = r.rect.max.x - 12.0;
-            if self.checked {
-                p.icon(vec2(rx - 8.0, cy), 16.0, Icon::Check, c);
-                rx -= 24.0;
-            }
-            p.text(vec2(rx - s.size.x, cy - s.size.y * 0.5), &s, sec);
+        p.fill(row.shrink2(vec2(MENU_INSET, 1.0)), 12.0, fill.fade(hover));
+        let cy = row.center().y;
+        if let Some(i) = self.icon {
+            p.icon(vec2(from_start(ICON_X * k), cy), ICON_SIZE * k, i, c);
         }
-        ui.focus_ring(r.id, r.rect, 14.0);
+        let lx = if rtl { from_start(start) - l.size.x } else { from_start(start) };
+        p.text(vec2(lx, cy - l.size.y * 0.5), &l, c);
+        let mut end_x = END_PAD * k;
+        if trail {
+            let icon = if self.checked { Icon::Check } else if rtl { Icon::ChevronLeft } else { Icon::ChevronRight };
+            let tc = if self.checked { c } else { sec };
+            p.icon(vec2(from_end(TRAIL_X * k), cy), if self.checked { 17.0 } else { 15.0 } * k, icon, tc);
+            end_x = TRAIL_X * k + 10.0;
+        }
+        if s.size.x > 0.0 {
+            let sx = if rtl { from_end(end_x) } else { from_end(end_x) - s.size.x };
+            p.text(vec2(sx, cy - s.size.y * 0.5), &s, sec);
+        }
+        ui.focus_ring(r.id, row.shrink2(vec2(MENU_INSET, 1.0)), 12.0);
         r
+    }
+}
+
+/// A thin line between groups of rows in a menu, inset from the menu's
+/// edges, with room above and below it as on iOS. [`Ui::separator`] draws
+/// the same inside a menu.
+pub fn menu_divider(ui: &mut Ui) {
+    let w = ui.available_width();
+    let k = text_scale(ui);
+    let slot = ui.allocate(vec2(w, DIVIDER_GAP * 2.0 * k));
+    let row = full_row(slot);
+    let ppp = ui.ctx.pixels_per_point.max(1.0);
+    // A hairline: one pixel.
+    let line = 1.0 / ppp;
+    let y = (slot.center().y * ppp).round() / ppp;
+    let r = Rect { min: vec2(row.min.x + DIVIDER_INSET, y - line * 0.5), max: vec2(row.max.x - DIVIDER_INSET, y + line * 0.5) };
+    let c = Color::black(0.26).lerp(Color::white(0.24), ui.surface.darkness());
+    ui.painter().fill(r, 0.0, c);
+}
+
+/// A row of two to four quick actions at the top of a menu, each an icon
+/// above a small label, as at the top of iOS context menus. Follow it with
+/// [`menu_divider`].
+///
+/// ```
+/// # use rust_glass::prelude::*;
+/// # use rust_glass::widgets::menu::{MenuActions, menu_divider};
+/// # fn f(ui: &mut Ui) {
+/// let actions = [(Icon::Copy, "Copy"), (Icon::Layers, "Duplicate"), (Icon::Eye, "Hide")];
+/// if let Some(i) = MenuActions::new(&actions).show(ui) {
+///     println!("{} picked", actions[i].1);
+/// }
+/// menu_divider(ui);
+/// # }
+/// ```
+pub struct MenuActions<'a> {
+    items: &'a [(Icon, &'a str)],
+    destructive: Option<usize>,
+    disabled: &'a [usize],
+}
+
+impl<'a> MenuActions<'a> {
+    /// Creates the row. Up to four actions show; more are left out.
+    pub fn new(items: &'a [(Icon, &'a str)]) -> Self {
+        Self { items, destructive: None, disabled: &[] }
+    }
+    /// Shows the action at `index` in red, for one that deletes something.
+    pub fn destructive(mut self, index: usize) -> Self {
+        self.destructive = Some(index);
+        self
+    }
+    /// Dims the actions at these indices: they show, but cannot be picked.
+    pub fn disabled(mut self, indices: &'a [usize]) -> Self {
+        self.disabled = indices;
+        self
+    }
+
+    /// Shows the row. Returns the index of the action picked, once the menu
+    /// has folded back into its button.
+    pub fn show(self, ui: &mut Ui) -> Option<usize> {
+        let n = self.items.len().min(4);
+        if n == 0 {
+            return None;
+        }
+        let k = text_scale(ui);
+        let w = ui.available_width();
+        let slot = ui.allocate(vec2(w, ACTION_HEIGHT * k));
+        let row = full_row(slot).shrink2(vec2(ACTION_PAD, 0.0));
+        let cell_w = row.width() / n as f32;
+        let label_style = TextStyle::new(ui.ctx.theme.caption_size).weight(Weight::Medium);
+        let rtl = ui.ctx.theme.rtl;
+        let mut picked = None;
+        let mut fit = 0.0f32;
+        for (i, (icon, label)) in self.items.iter().take(n).enumerate() {
+            let col = if rtl { n - 1 - i } else { i };
+            let cell = Rect::from_min_size(vec2(row.min.x + cell_w * col as f32, row.min.y), vec2(cell_w, row.height()));
+            let disabled = self.disabled.contains(&i);
+            let destructive = self.destructive == Some(i);
+            let id = ui.make_id(("menu action", i, *label));
+            let mut r = ui.interact(id, cell, if disabled { Sense::Hover } else { Sense::Click });
+            if let Some(a) = ui.access(r.id, Role::MenuItem, cell) {
+                a.label(*label);
+            }
+            if disabled {
+                r.clicked = false;
+            } else {
+                ui.ctx.focusable(r.id);
+                menu_click(ui, &mut r, destructive);
+            }
+            if r.clicked {
+                picked = Some(i);
+            }
+            let hover = ui.ctx.animate_bool(r.id, r.hovered && !disabled, Tuning::SNAP);
+            if r.hovered && !disabled {
+                ui.ctx.cursor = Cursor::Pointer;
+            }
+            let c = if disabled {
+                ui.surface.tertiary_color()
+            } else if destructive {
+                Color::RED
+            } else {
+                ui.surface.text_color()
+            };
+            let l = ui.layout_text(label, &label_style.truncate((cell_w - 6.0).max(20.0)));
+            fit = fit.max(ui.layout_text(label, &label_style).size.x + 16.0);
+            let fill = ui.surface.fill_color();
+            let mut p = ui.painter();
+            p.fill(cell.shrink2(vec2(2.0, 3.0)), 14.0, fill.fade(hover));
+            p.icon(vec2(cell.center().x, cell.min.y + ACTION_ICON_Y * k), ACTION_ICON_SIZE * k, *icon, c);
+            let ly = cell.min.y + ACTION_LABEL_Y * k - l.size.y * 0.5;
+            p.text(vec2(cell.center().x - l.size.x * 0.5, ly), &l, c);
+            ui.focus_ring(r.id, cell.shrink2(vec2(2.0, 3.0)), 14.0);
+        }
+        // The menu grows so every label fits its cell.
+        ui.ctx.menu_fit = ui.ctx.menu_fit.max(fit * n as f32 + 2.0 * ACTION_PAD);
+        picked
     }
 }
 
@@ -161,6 +336,10 @@ pub struct MenuButton<'a> {
     max_label: Option<f32>,
     tint: Option<Color>,
 }
+
+/// How much a menu button swells under the finger, as a share of its height:
+/// iOS's grows from 41 to about 51 points before the menu drips out of it.
+const SWELL: f32 = 0.245;
 
 impl<'a> MenuButton<'a> {
     /// Creates a menu button. Leave `label` empty for an icon only button.
@@ -234,22 +413,29 @@ impl<'a> MenuButton<'a> {
         }
         let t = popup_progress(ui.ctx, r.id);
         let gel = PressEffect::update(ui.ctx, &r, 1.0);
+        let morph = morph_button(ui.ctx, r.id);
+        // The swell of iOS's menu buttons: larger than other glass, without
+        // a swing, while the finger is down.
+        let reduce = ui.ctx.theme.reduce_motion;
+        let swell = ui.ctx.animate(r.id.with("swell"), (r.held && !reduce) as u32 as f32, Tuning::new(0.16, 0.86));
+        let grow = SWELL * r.rect.height() * swell;
+        let shape = Rect::from_center_size(gel.rect.center() + morph.offset, r.rect.size() + Vec2::splat(grow));
         // Its shape now, swollen by the press as it may be: the drop sets off
         // from it, so the swell flows into the morph instead of snapping back.
-        ui.ctx.set(r.id.with("shape"), Some((ui.ctx.frame, gel.rect)));
+        ui.ctx.set(r.id.with("shape"), Some((ui.ctx.frame, shape)));
         // While its menu is out the button is the morph: it draws no glass.
         let handed = hand_over(ui.ctx, r.id);
         let fade = if handed { 0.0 } else { 1.0 };
         let mut s = ui.surface;
         if ui.surface.is_glass() {
             let c = s.fill_color();
-            ui.painter().fill(gel.rect, Corner::Capsule, c.fade(fade * (1.0 + 0.5 * gel.hover)));
+            ui.painter().fill(shape, Corner::Capsule, c.fade(fade * (1.0 + 0.5 * gel.hover)));
         } else {
             let m = match self.tint {
                 Some(c) => crate::widgets::button::tinted(ui.ctx.theme.regular, c),
                 None => ui.ctx.theme.regular,
             };
-            let mut g = Glass::new(gel.rect, Corner::Capsule, m);
+            let mut g = Glass::new(shape, Corner::Capsule, m);
             s = ui.ctx.prepare_glass(r.id, &mut g, true).surface();
             gel.apply(&mut g);
             if handed {
@@ -258,20 +444,27 @@ impl<'a> MenuButton<'a> {
             g.presence = fade;
             ui.painter().glass(&g);
         }
-        // The glyph is gone early in the morph, before the drop spreads; a
-        // little later on solid glass.
-        let gone = if self.tint.is_some() { 0.4 } else { 0.22 };
-        let glyph = 1.0 - crate::geometry::smoothstep(0.0, gone, t);
+        // An icon only button lets go of its glyph as soon as it is pressed,
+        // as iOS's does: the menu will take its place. A label is gone early
+        // in the morph, a little later on solid glass. Both come back as the
+        // fold joins the button.
+        let glyph = if has_text {
+            let gone = if self.tint.is_some() { 0.4 } else { 0.22 };
+            1.0 - crate::geometry::smoothstep(0.0, gone, t)
+        } else {
+            let press = ui.ctx.animate(r.id.with("glyph"), (!r.held || reduce) as u32 as f32, Tuning::new(0.05, 1.0));
+            press.min(morph.glyph)
+        };
         let ink = if self.tint.is_some() { Color::WHITE } else { s.text_color() };
         let c = ink.fade(glyph);
         let content = l.size.x + iw + gap + cw;
-        let k = gel.scale;
+        let k = 1.0 + 0.6 * grow / r.rect.height().max(1.0);
         let mut x = if self.min_width > 0.0 && has_text {
-            gel.rect.min.x + 15.0
+            shape.min.x + 15.0
         } else {
-            gel.rect.center().x - content * k * 0.5
+            shape.center().x - content * k * 0.5
         };
-        let cy = gel.rect.center().y;
+        let cy = shape.center().y;
         let sec = s.secondary_color().fade(glyph);
         // Handed over, the label is drawn over the morph, which is the button.
         let rtl = ui.ctx.theme.rtl;
@@ -295,10 +488,10 @@ impl<'a> MenuButton<'a> {
             }
         }
         if self.chevron {
-            let cx = if rtl { gel.rect.min.x + 18.0 } else { gel.rect.max.x - 18.0 };
+            let cx = if rtl { shape.min.x + 18.0 } else { shape.max.x - 18.0 };
             p.icon(vec2(cx, cy), 15.0, Icon::ChevronsUpDown, sec);
         }
-        ui.focus_ring(r.id, gel.rect, Corner::Capsule);
+        ui.focus_ring(r.id, shape, Corner::Capsule);
         // The menu grows out of the button at rest, not out of its press.
         let anchor = r.rect;
         ui.ctx.set(r.id.with("tint"), self.tint);
@@ -341,7 +534,7 @@ impl<'a> ComboBox<'a> {
             .max_label_width(self.width - 48.0)
             .show(ui, |ui| {
                 for (i, o) in self.options.iter().enumerate() {
-                    if ui.add(MenuItem::new(o).checked(i == now)).clicked {
+                    if ui.add(MenuItem::new(o).checked(i == now)).clicked() {
                         pick = Some(i);
                     }
                 }
@@ -405,4 +598,53 @@ pub fn context_menu(ctx: &mut Context, target: &Response, width: f32, f: impl Fn
         (Rect::from_center_size(at, Vec2::splat(18.0)), width)
     };
     popup(ctx, id, anchor, width, f);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geometry::rect;
+    use crate::input::Event;
+    use crate::widgets::panel::region;
+
+    /// Lays a menu out once and returns where its rows went.
+    #[test]
+    fn rows_follow_the_ios_layout() {
+        let mut ctx = Context::new();
+        ctx.theme.body_size = 17.0;
+        let mut rects = Vec::new();
+        let mut open = false;
+        for frame in 0..40 {
+            let events = match frame {
+                2 => vec![Event::PointerMoved(vec2(30.0, 30.0))],
+                3 => vec![Event::PointerDown],
+                4 => vec![Event::PointerUp],
+                _ => vec![],
+            };
+            ctx.begin_frame(vec2(400.0, 700.0), 1.0, frame as f64 / 60.0, &events);
+            rects.clear();
+            region(&mut ctx, "page", rect(10.0, 10.0, 380.0, 680.0), |ui| {
+                let m = MenuButton::new("").icon(Icon::Ellipsis).menu_width(232.0).show(ui, |ui| {
+                    let acts = [(Icon::Copy, "Copy"), (Icon::Layers, "Duplicate"), (Icon::Eye, "Hide")];
+                    MenuActions::new(&acts).show(ui);
+                    rects.push(ui.used());
+                    menu_divider(ui);
+                    rects.push(ui.add(MenuItem::new("Share").icon(Icon::Share)).rect);
+                    rects.push(ui.add(MenuItem::new("Add To").icon(Icon::Photo).chevron()).rect);
+                    rects.push(ui.add(MenuItem::new("Delete").icon(Icon::Trash).destructive()).rect);
+                    rects.push(ui.add(MenuItem::new("Undo").disabled(true)).rect);
+                });
+                open = ui.ctx.popup_open(m.id);
+            });
+            ctx.end_frame();
+        }
+        assert!(open, "the menu opened");
+        // Rows span the menu edge to edge, at iOS's height.
+        let share = rects[1];
+        assert!((share.height() - ROW_HEIGHT).abs() < 0.01, "{share:?}");
+        assert!((share.width() - 232.0).abs() < 0.5, "{share:?}");
+        // The divider sits between the actions and the first row.
+        let gap = share.min.y - (rects[0].max.y);
+        assert!((gap - 2.0 * DIVIDER_GAP).abs() < 0.5, "gap {gap}");
+    }
 }

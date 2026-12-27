@@ -126,6 +126,32 @@ const ARC: u32 = 4;
 const LINE: u32 = 5;
 /// A cached layer composited at its offset: premultiplied, times its opacity.
 pub(crate) const LAYER: u32 = 7;
+/// Moves and scales a shape already painted, in pixels: a point `p` goes to
+/// `to + (p - pivot) * scale`. Its clip and mask stay where they are. Used to
+/// draw the rows of a morph menu over its body while the body still grows,
+/// without laying them out again or rasterizing their text at new sizes.
+pub(crate) fn transform_shape(s: &mut ShapeInst, pivot: Vec2, to: Vec2, scale: f32) {
+    let map = |x: f32, y: f32| to + (vec2(x, y) - pivot) * scale;
+    let a = map(s.rect[0], s.rect[1]);
+    let b = map(s.rect[2], s.rect[3]);
+    s.rect = [a.x, a.y, b.x, b.y];
+    match s.kind {
+        // The radius of an arc holds its angles.
+        ARC => {}
+        _ => {
+            s.radius = [s.radius[0] * scale, s.radius[1] * scale];
+        }
+    }
+    s.stroke *= scale;
+    s.soft *= scale;
+    // Turned text keeps its pivot in its second color.
+    if (s.kind == GLYPH || s.kind == SPRITE) && s.pad == 1.0 {
+        let p = map(s.color2[0], s.color2[1]);
+        s.color2[0] = p.x;
+        s.color2[1] = p.y;
+    }
+}
+
 /// Image ids at and above this name the texture of cached layer `id - LAYER_IMAGE`
 /// of the frame.
 pub(crate) const LAYER_IMAGE: u32 = 0x8000_0000;
@@ -1024,9 +1050,10 @@ impl Painter<'_> {
         }
         let bounds = g.bounds();
         // The owner turned glass drop shadows off; to restore them, use the
-        // line below instead of 0.0 and everything else follows.
+        // line below instead of 0.0 and everything else follows. Glass that
+        // asks for its shadow (the open morph menu, as on iOS) keeps it.
         // let shadow = (m.shadow * (1.0 + g.shadow_boost)).min(0.6);
-        let shadow: f32 = 0.0;
+        let shadow: f32 = if g.cast_shadow { (m.shadow * (1.0 + g.shadow_boost)).min(0.6) } else { 0.0 };
         let cast = shadow > 0.0;
         // Without a shadow each glass shades only its body, its soft outline
         // and the bridges between fused shapes.
@@ -1079,7 +1106,7 @@ impl Painter<'_> {
             glow_radius: glow_radius * s,
             interior: [0.0; 4],
             contrast,
-            pad: [0.0; 3],
+            pad: [if g.full_resolution { 1.0 } else { 0.0 }, g.outline.clamp(0.0, 1.0), 0.0],
         };
         let l = &mut self.paint.layers[self.layer];
         l.order.push((true, l.glasses.len() as u32, ImageId(0)));

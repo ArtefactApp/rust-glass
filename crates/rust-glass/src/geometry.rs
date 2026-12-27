@@ -57,6 +57,11 @@ impl Vec2 {
     pub fn lerp(self, other: Vec2, t: f32) -> Self {
         self + (other - self) * t
     }
+    /// Rounds both coordinates to whole numbers, as whole pixels when the
+    /// vector is in pixels.
+    pub fn round_px(self) -> Self {
+        vec2(self.x.round(), self.y.round())
+    }
 }
 
 impl Add for Vec2 {
