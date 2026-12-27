@@ -102,6 +102,7 @@ pub mod prelude {
     pub use crate::widgets::search::SearchButton;
     pub use crate::widgets::segmented::Segmented;
     pub use crate::widgets::slider::{DragValue, Slider, Stepper};
+    pub use crate::widgets::split_button::{PillBar, SplitPill, SplitPillResponse};
     pub use crate::widgets::tab_bar::TabBar;
     pub use crate::widgets::text_edit::TextEdit;
     pub use crate::widgets::toggle::Toggle;

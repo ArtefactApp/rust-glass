@@ -5,11 +5,16 @@ use super::{Marks, hint, row, section};
 pub struct State {
     liked: bool,
     query: String,
+    /// When the split pill's recording began, while one runs.
+    recording: Option<f64>,
+    /// Its length and wave, kept while the bar closes.
+    seconds: f64,
+    levels: Vec<f32>,
 }
 
 impl Default for State {
     fn default() -> Self {
-        Self { liked: true, query: String::new() }
+        Self { liked: true, query: String::new(), recording: None, seconds: 0.0, levels: Vec::new() }
     }
 }
 
@@ -110,7 +115,45 @@ pub fn show(state: &mut State, marks: &mut Marks, ui: &mut Ui, phone: bool) {
         }
     });
 
+    section(ui, "Split pill", |ui| {
+        hint(ui, "The microphone opens the pill into a recorder. The cross or the stop button closes it.");
+        split_pill(state, marks, ui);
+    });
+
     section(ui, "Links", |ui| {
         ui.hyperlink("rust-glass on GitHub", "https://github.com/ArtefactApp/rust-glass");
+    });
+}
+
+/// The pill with a made up recording in it.
+fn split_pill(state: &mut State, marks: &mut Marks, ui: &mut Ui) {
+    let area = ui.allocate_response(vec2(ui.available_width(), 72.0), Sense::Hover).rect;
+    let anchor = vec2(area.center().x, area.max.y - 4.0);
+    let recording = state.recording.is_some();
+    let pill = SplitPill::new("showcase pill", anchor)
+        .bar_width((area.width() - 12.0).min(330.0))
+        .expanded(recording)
+        .labels(if recording { "Cancel" } else { "Add" }, if recording { "Stop" } else { "Record" })
+        .interact(ui);
+    // The trail button while closed.
+    marks.set("split pill", Rect::from_center_size(anchor + vec2(30.0, -32.0), Vec2::splat(52.0)));
+    if pill.trail_clicked {
+        state.recording = Some(ui.ctx.time);
+        state.levels.clear();
+    }
+    if pill.stop_clicked || (recording && pill.lead_clicked) {
+        state.recording = None;
+    }
+    if let Some(since) = state.recording {
+        state.seconds = ui.ctx.time - since;
+        // A bar each 50 ms.
+        while state.levels.len() < (state.seconds * 20.0) as usize {
+            let x = state.levels.len() as f32;
+            state.levels.push(0.15 + 0.85 * ((x * 0.53).sin() * (x * 0.17).cos()).abs());
+        }
+    }
+    let bar = PillBar { seconds: state.seconds, levels: &state.levels };
+    pill.show(ui, bar, |ui, center, scale, ink| {
+        ui.painter().icon(center, 22.0 * scale, Icon::Music, ink);
     });
 }

@@ -19,6 +19,7 @@ pub mod scroll;
 pub mod search;
 pub mod segmented;
 pub mod slider;
+pub mod split_button;
 pub mod tab_bar;
 pub mod text_edit;
 pub(crate) mod thumb;
