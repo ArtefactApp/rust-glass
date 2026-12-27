@@ -1,4 +1,5 @@
 use rust_glass::prelude::*;
+use rust_glass::widgets::menu::{MenuActions, menu_divider};
 
 use super::{Marks, hint, section};
 
@@ -77,9 +78,19 @@ pub fn show(state: &mut State, marks: &mut Marks, ui: &mut Ui, phone: bool) {
         let response = ui.interact(id, rect, Sense::Click);
         let other = Color::from_hsv(state.color.to_hsv().0 + 0.12, 0.7, 0.9);
         ui.painter().gradient(rect, 22.0, state.color, other, vec2(0.7, 0.7));
-        context_menu(ui.ctx, &response, 200.0, |ui| {
+        // The layout of iOS context menus: quick actions on top, groups of
+        // rows between thin dividers, a chevron on rows that lead on, and the
+        // destructive row last.
+        context_menu(ui.ctx, &response, 232.0, |ui| {
+            let actions = [(Icon::Copy, "Copy"), (Icon::Layers, "Duplicate"), (Icon::Eye, "Hide")];
+            MenuActions::new(&actions).show(ui);
+            menu_divider(ui);
             ui.add(MenuItem::new("Open").icon(Icon::Window));
             ui.add(MenuItem::new("Rename").icon(Icon::Pencil));
+            menu_divider(ui);
+            ui.add(MenuItem::new("Add To").icon(Icon::Folder).chevron());
+            ui.add(MenuItem::new("Print").icon(Icon::Download).disabled(true));
+            menu_divider(ui);
             ui.add(MenuItem::new("Move to Trash").icon(Icon::Trash).destructive());
         });
     });
