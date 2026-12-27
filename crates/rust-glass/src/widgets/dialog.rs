@@ -92,6 +92,8 @@ pub fn modal(ctx: &mut Context, id: Id, open: &mut bool, width: f32, f: impl FnO
     let k = t.clamp(0.0, 1.0);
     let layer = ctx.layer(id, Order::Modal);
     let screen = ctx.screen;
+    // The same margin from the screen edges as a sheet keeps.
+    let width = width.min(screen.width() - 28.0);
     // Centered above the keyboard and between the system bars.
     let middle = ctx.usable_area().center();
     ctx.interact(id.with("dim"), screen, Rect::EVERYTHING, layer, Sense::Click);
