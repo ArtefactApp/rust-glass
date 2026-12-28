@@ -238,6 +238,8 @@ pub(crate) struct Paint {
     /// the theme's clear material, which turns into Apple's clear glass,
     /// whether the theme is dark, and the clear-to-tinted setting.
     pub apple: Option<(crate::material::Material, bool, f32)>,
+    /// Experimental glass's refraction and depth multipliers.
+    pub apple_bend: (f32, f32),
     /// The cached layers of the frame.
     pub groups: Vec<CacheGroup>,
     /// For each layer by index: the cached layer it belongs to, and whether
@@ -1168,8 +1170,10 @@ impl Painter<'_> {
             .optics(min_half * 2.0, d, self.paint.reduce_transparency, self.paint.increase_contrast)
             .clear_to_tinted(tint, d);
         let band = kind.optics(max_half * 2.0, d, false, false);
-        let depth = band.depth.min(max_half * 0.98).max(0.1);
-        let refraction = band.refraction * depth / band.depth.max(0.1) * presence;
+        let (kr, kd) = self.paint.apple_bend;
+        let wanted = band.depth * kd;
+        let depth = wanted.min(max_half * 0.98).max(0.1);
+        let refraction = band.refraction * kr * depth / wanted.max(0.1) * presence;
         let bounds = g.bounds();
         let shadow: f32 = if g.cast_shadow { (m.shadow * (1.0 + g.shadow_boost)).min(0.6) } else { 0.0 };
         let cast = shadow > 0.0;
@@ -1189,8 +1193,10 @@ impl Painter<'_> {
             fuse: g.fuse * s,
             inner_amount: refraction * s,
             inner_height: depth * s,
-            outer_amount: 0.0,
-            outer_height: 0.0,
+            // Apple's glass has no outer ring: these carry its band's share of
+            // a shape's half size and its bend per band width to the shader.
+            outer_amount: 2.3 * kr,
+            outer_height: 0.66 * kd,
             dispersion: 0.0,
             blur: apple_blur_px(o.blur_sigma * s) * presence.sqrt(),
             magnify: 1.0,

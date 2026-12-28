@@ -62,6 +62,12 @@ pub struct Theme {
     /// nearly opaque fill of the light or dark tone. See
     /// [`AppleOptics::clear_to_tinted`](crate::material::AppleOptics::clear_to_tinted).
     pub experimental_tint: f32,
+    /// Multiplies how far experimental glass bends what is behind it at its
+    /// edge; 1, the default, is Apple's.
+    pub experimental_refraction: f32,
+    /// Multiplies the width of the band of experimental glass that bends:
+    /// how thick the glass looks; 1, the default, is Apple's.
+    pub experimental_depth: f32,
 
     /// Material of controls and bars.
     pub regular: Material,
@@ -113,6 +119,8 @@ impl Default for Theme {
             rtl: false,
             experimental_glass: false,
             experimental_tint: 0.5,
+            experimental_refraction: 1.0,
+            experimental_depth: 1.0,
             regular: Material::REGULAR,
             clear: Material::CLEAR,
             thick: Material::THICK,

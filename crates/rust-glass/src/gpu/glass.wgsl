@@ -179,8 +179,10 @@ fn lens(g: Glass, depth: f32, side: f32, w: f32, half: f32) -> f32 {
         // Apple's band is a third of the shape's smaller side and bends 2.3
         // times its width: in a group each shape bends by its own size, up
         // to the element's (`inner_*`, from its largest shape).
-        let band = max(min(g.inner_height, 0.66 * half), 0.5);
-        let amount = min(g.inner_amount, 2.3 * band * g.opacity);
+        // outer_height and outer_amount carry 0.66 and 2.3, times the user's
+        // depth and refraction.
+        let band = max(min(g.inner_height, g.outer_height * half), 0.5);
+        let amount = min(g.inner_amount, g.outer_amount * band * g.opacity);
         return -amount * apple_profile(depth / band);
     }
     let wide = clamp(1.0 + 1.5 * w, 0.4, 3.0);

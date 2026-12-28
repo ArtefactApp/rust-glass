@@ -67,6 +67,18 @@ pub fn show(state: &mut State, ui: &mut Ui) {
                 ui.caption("Tinted");
             });
             ui.ctx.theme.experimental_tint = tint;
+            // How far its edge bends, and how thick it looks.
+            let mut bend = ui.ctx.theme.experimental_refraction;
+            let mut depth = ui.ctx.theme.experimental_depth;
+            for (name, v) in [("Refraction", &mut bend), ("Thickness", &mut depth)] {
+                ui.horizontal(|ui| {
+                    ui.vertical(84.0, |ui| ui.caption(name));
+                    let width = (ui.available_width()).max(40.0);
+                    ui.add(Slider::new(v, 0.0..=2.0).width(width));
+                });
+            }
+            ui.ctx.theme.experimental_refraction = bend;
+            ui.ctx.theme.experimental_depth = depth;
         }
         ui.caption("The glass every control, bar and sheet is made of. Lite draws fastest.");
         // The style in use is lit; none is when it was tuned in the Material Lab.

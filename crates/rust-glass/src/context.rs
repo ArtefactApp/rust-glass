@@ -584,6 +584,7 @@ impl Context {
             self.theme.dark,
             self.theme.experimental_tint,
         ));
+        self.paint.apple_bend = (self.theme.experimental_refraction, self.theme.experimental_depth);
         self.text.begin_frame(ppp, time);
 
         std::mem::swap(&mut self.hits, &mut self.prev_hits);
