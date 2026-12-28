@@ -573,7 +573,9 @@ pub struct AppleOptics {
     pub depth: f32,
     /// How far the band bends the backdrop inwards at the outline.
     pub refraction: f32,
-    /// Strength of the rim as a screen blend at its brightest.
+    /// Strength of the rim as a screen blend at its brightest, on light and
+    /// clear glass. On dark glass the shader makes it 0.15 + 0.22 times the
+    /// backdrop's luma, as measured.
     pub rim: f32,
     /// How much a tint follows the backdrop's brightness.
     pub tint_follow: f32,
@@ -628,7 +630,7 @@ impl AppleGlass {
                     blur_sigma: sigma,
                     depth,
                     refraction,
-                    rim: lerp(0.66, 0.25, d),
+                    rim: 0.66,
                     tint_follow: lerp(0.5, 0.0, d),
                 }
             }

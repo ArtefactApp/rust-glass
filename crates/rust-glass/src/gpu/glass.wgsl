@@ -244,6 +244,11 @@ fn sample_wide(p: vec2f, r: f32) -> vec3f {
     return bicubic(q / G.tex_size, lod);
 }
 
+// Saturation around Rec. 709 luma, without clamping: Apple's model.
+fn saturate709(c: vec3f, s: f32) -> vec3f {
+    return mix(vec3f(dot(c, vec3f(0.2126, 0.7152, 0.0722))), c, s);
+}
+
 fn vibrance(c: vec3f, s: f32) -> vec3f {
     return max(mix(vec3f(luma(c)), c, s), vec3f(0.0));
 }
@@ -409,17 +414,33 @@ fn shade(g: Glass, p: vec2f) -> vec4f {
             c = mix(c, toward, band * band * mix(0.05, 0.0, g.tint.z) * op);
         }
 
-        // The specular rim: a fine line that fades softly into the body.
-        let rw = max(g.rim_width, 0.9);
-        let line = gauss((sd - rw * 0.55) / (rw * 0.68));
-        let soft = exp(-max(sd, 0.0) / (rw * 3.2));
-        let profile = 0.55 * line + 0.45 * soft * (1.0 - 0.5 * g.tint.z);
-        let halo = exp(-depth / max(2.0 * G.ppp, 0.8)) * min(g.inner_glow * 2.4, 0.6) * smoothstep(0.0, 0.5, far);
-        let dir = (1.0 - 0.9 * g.dark_edge) * pow(near, 1.6) + pow(far, 1.2);
-        let key = g.rim_base + (1.0 - g.rim_base) * min(dir, 1.0);
-        let rim_rgb = mix(vec3f(1.0), min(vibrance(c, 1.4) * 1.5 + 0.15, vec3f(1.0)), 0.25);
-        let rim_a = clamp(g.rim * (key * profile + dir * halo), 0.0, 1.0) * op;
-        c = mix(c, rim_rgb, rim_a);
+        if (g.apple > 0.5) {
+            // Apple's rim, measured: one ramp a point wide, brightest 0.2 pt
+            // inside the outline, with nothing behind it; brightest on the top
+            // left and bottom right as |cos| of the angle off them, a screen blend of
+            // the glass's own colour, saturated, so it takes the backdrop's
+            // hue. On dark glass it grows with the backdrop's brightness.
+            let ramp = clamp((G.ppp - sd) / (0.65 * G.ppp), 0.0, 1.0);
+            let key = g.rim_base + (1.0 - g.rim_base) * abs(facing);
+            // The measured strengths (0.66 light and clear; 0.15 to 0.37 dark)
+            // are at the brightest pixel, which the outline's antialiasing
+            // dims; 1.12 gives them back there.
+            let h = clamp(1.12 * mix(g.rim, 0.15 + 0.22 * lum, g.tint.z) * key, 0.0, 1.0);
+            let lit = vec3f(1.0) - (vec3f(1.0) - clamp(c, vec3f(0.0), vec3f(1.0))) * (1.0 - h);
+            c = mix(c, clamp(saturate709(lit, 2.2), vec3f(0.0), vec3f(1.0)), ramp * op);
+        } else {
+            // The specular rim: a fine line that fades softly into the body.
+            let rw = max(g.rim_width, 0.9);
+            let line = gauss((sd - rw * 0.55) / (rw * 0.68));
+            let soft = exp(-max(sd, 0.0) / (rw * 3.2));
+            let profile = 0.55 * line + 0.45 * soft * (1.0 - 0.5 * g.tint.z);
+            let halo = exp(-depth / max(2.0 * G.ppp, 0.8)) * min(g.inner_glow * 2.4, 0.6) * smoothstep(0.0, 0.5, far);
+            let dir = (1.0 - 0.9 * g.dark_edge) * pow(near, 1.6) + pow(far, 1.2);
+            let key = g.rim_base + (1.0 - g.rim_base) * min(dir, 1.0);
+            let rim_rgb = mix(vec3f(1.0), min(vibrance(c, 1.4) * 1.5 + 0.15, vec3f(1.0)), 0.25);
+            let rim_a = clamp(g.rim * (key * profile + dir * halo), 0.0, 1.0) * op;
+            c = mix(c, rim_rgb, rim_a);
+        }
 
         // Increase Contrast: a neutral line one point wide, even all round
         // whatever the light and the backdrop, dark on light glass and light on

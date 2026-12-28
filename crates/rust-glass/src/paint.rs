@@ -1168,7 +1168,8 @@ impl Painter<'_> {
         let inst = GlassInst {
             bounds: self.px(bounds.expand(grow + g.fuse * 0.3)),
             clip: self.px(self.clip),
-            tint: [0.0, 0.0, d, o.tint_follow],
+            // Clear glass is the same in light and dark.
+            tint: [0.0, 0.0, if kind == AppleGlass::Clear { 0.0 } else { d }, o.tint_follow],
             shape_start: start,
             shape_count: g.shapes.len() as u32,
             mask: self.mask,
@@ -1187,15 +1188,14 @@ impl Painter<'_> {
             // The light falls from the top left: the rim is brightest on the
             // top left and bottom right.
             light_bend: g.light_bend - std::f32::consts::FRAC_PI_4,
-            // The rim's profile peaks at about 0.93.
-            rim: (o.rim / 0.93).min(1.0),
+            rim: o.rim,
             rim_width: s.max(1.0),
             dark_edge: 0.0,
             light_spill: 0.0,
             inner_glow: 0.0,
             inner_shadow: 0.0,
             brightness: g.brightness,
-            rim_base: 0.1,
+            rim_base: 0.05,
             pinch: 0.0,
             pinch_width: 0.0,
             origin: [c.x * s, c.y * s],
