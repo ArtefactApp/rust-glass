@@ -50,16 +50,25 @@ pub fn show(state: &mut State, ui: &mut Ui) {
 
     // These rows change the real theme of the showcase.
     section(ui, "Liquid Glass", |ui| {
+        let mut experimental = ui.ctx.theme.experimental_glass;
+        SettingsRow::new("Experimental liquid glass").icon(Icon::Drop, Color::BLUE).show(ui, |ui| {
+            ui.add(Toggle::new(&mut experimental));
+        });
+        ui.ctx.theme.experimental_glass = experimental;
         ui.caption("The glass every control, bar and sheet is made of. Lite draws fastest.");
         // The style in use is lit; none is when it was tuned in the Material Lab.
-        ui.horizontal(|ui| {
-            for (name, style) in GlassStyle::PRESETS {
-                let on = ui.ctx.theme.glass_style == style;
-                let button = if on { Button::new(name).small().prominent() } else { Button::new(name).small() };
-                if ui.add(button).clicked() {
-                    ui.ctx.theme.glass_style = style;
+        let styles = !ui.ctx.theme.experimental_glass;
+        ui.add_enabled(styles, |ui| {
+            ui.horizontal(|ui| {
+                for (name, style) in GlassStyle::PRESETS {
+                    let on = ui.ctx.theme.glass_style == style;
+                    let button =
+                        if on { Button::new(name).small().prominent() } else { Button::new(name).small() };
+                    if ui.add(button).clicked() {
+                        ui.ctx.theme.glass_style = style;
+                    }
                 }
-            }
+            });
         });
     });
     let mut theme = ui.ctx.theme.clone();
