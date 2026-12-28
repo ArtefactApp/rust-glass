@@ -72,7 +72,7 @@ pub use context::{Context, Id, Order, Response, Sense, Waker};
 pub use geometry::{Rect, Vec2, rect, vec2};
 pub use haptics::Feel;
 pub use icon::Icon;
-pub use material::{Corner, Glass, GlassShape, GlassStyle, Material};
+pub use material::{AppleGlass, AppleOptics, Corner, Glass, GlassShape, GlassStyle, Material};
 pub use motion::{Curve, MotionStyle};
 pub use paint::{ImageId, Painter};
 pub use theme::{Surface, Theme};

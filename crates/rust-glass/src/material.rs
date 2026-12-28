@@ -544,6 +544,97 @@ impl GlassStyle {
     }
 }
 
+/// The variants of Apple's Liquid Glass (iOS 26) that
+/// [`Theme::experimental_glass`](crate::Theme::experimental_glass) draws.
+/// Their values were measured in the iOS 26.5 simulator, over synthetic
+/// backgrounds, by the Liquid Glass study; tinted glass is `Regular` with a
+/// tint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppleGlass {
+    /// `.regular`: two classes by size. Small glass switches between a light
+    /// and a dark glass with what is behind it; large glass keeps the
+    /// appearance, blurs more and saturates strongly.
+    Regular,
+    /// `.clear`: nearly transparent, the same in light and dark.
+    Clear,
+}
+
+/// The optics of one Apple glass element, resolved for its size and
+/// darkness. Lengths are in points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AppleOptics {
+    /// The backdrop's range `(darkest, brightest)`, after saturation.
+    pub range: (f32, f32),
+    /// Saturation of the backdrop around its luma.
+    pub saturation: f32,
+    /// Standard deviation of the Gaussian blur of the backdrop.
+    pub blur_sigma: f32,
+    /// Width of the band at the outline that bends the backdrop.
+    pub depth: f32,
+    /// How far the band bends the backdrop inwards at the outline.
+    pub refraction: f32,
+    /// Strength of the rim as a screen blend at its brightest.
+    pub rim: f32,
+    /// How much a tint follows the backdrop's brightness.
+    pub tint_follow: f32,
+}
+
+impl AppleGlass {
+    /// The smallest side, in points, from which glass is of the large class
+    /// (measured between 64 and 72).
+    pub const LARGE: f32 = 68.0;
+
+    /// The optics of an element whose smaller side is `min_dim` points, at
+    /// `darkness` from 0 (light glass) to 1 (dark glass).
+    pub fn optics(self, min_dim: f32, darkness: f32, reduce_transparency: bool, increase_contrast: bool) -> AppleOptics {
+        let d = darkness.clamp(0.0, 1.0);
+        let mix = |a: (f32, f32), b: (f32, f32)| (lerp(a.0, b.0, d), lerp(a.1, b.1, d));
+        let large = min_dim >= Self::LARGE;
+        // The band is 0.3 of the smaller side, at most 19 pt, and bends about
+        // 2.3 times its width at the outline (43 pt on large glass).
+        let depth = (0.3 * min_dim).min(19.0);
+        let refraction = 2.3 * depth;
+        match self {
+            AppleGlass::Clear => {
+                let range = if reduce_transparency {
+                    mix((0.259, 0.765), (0.043, 0.493))
+                } else if increase_contrast {
+                    (0.075, 0.775)
+                } else {
+                    (0.075, 1.115)
+                };
+                AppleOptics { range, saturation: 1.0, blur_sigma: 1.5, depth, refraction, rim: 0.66, tint_follow: 0.0 }
+            }
+            AppleGlass::Regular => {
+                let (light, dark, saturation, sigma) = if large {
+                    let sigma = lerp((0.047 * min_dim).min(7.2), (0.055 * min_dim).min(9.5), d);
+                    ((0.694, 0.98), (0.076, 0.36), 2.2, sigma)
+                } else {
+                    // Least squares lines through the measured curves; small dark
+                    // glass is not affine.
+                    ((0.581, 1.015), (0.069, 0.522), lerp(0.9, 1.5, d), 2.6)
+                };
+                let range = if reduce_transparency {
+                    mix((0.935, 0.965), (0.07, 0.10))
+                } else if increase_contrast {
+                    mix((0.906, 0.973), (0.045, 0.25))
+                } else {
+                    mix(light, dark)
+                };
+                AppleOptics {
+                    range,
+                    saturation,
+                    blur_sigma: sigma,
+                    depth,
+                    refraction,
+                    rim: lerp(0.66, 0.25, d),
+                    tint_follow: lerp(0.5, 0.0, d),
+                }
+            }
+        }
+    }
+}
+
 /// One shape of a glass element. Shapes of one element that come close fuse
 /// like drops of liquid.
 #[derive(Clone, Copy, Debug)]

@@ -46,6 +46,16 @@ pub struct Theme {
     /// right and the tab bar reads right to left. Off by default; with it off
     /// nothing changes.
     pub rtl: bool,
+    /// Experimental: glass as close as it gets to Apple's Liquid Glass of
+    /// iOS 26, from values measured in the simulator (see
+    /// [`AppleGlass`](crate::material::AppleGlass)). While it is on, every
+    /// glass whose material lets the user's style change it is drawn with
+    /// Apple's values for its size, and [`Self::glass_style`] and
+    /// [`Self::glass_tint`] are ignored; the material's tint is kept. Glass
+    /// equal to [`Self::clear`] (tint aside) becomes Apple's clear glass.
+    /// Lifted thumbs, the tab bar's blob and plain blurs do not change. Off
+    /// by default; with it off nothing changes.
+    pub experimental_glass: bool,
 
     /// Material of controls and bars.
     pub regular: Material,
@@ -95,6 +105,7 @@ impl Default for Theme {
             motion_curve: Curve::DRAWER,
             haptics: true,
             rtl: false,
+            experimental_glass: false,
             regular: Material::REGULAR,
             clear: Material::CLEAR,
             thick: Material::THICK,

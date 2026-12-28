@@ -579,6 +579,7 @@ impl Context {
         self.paint.glass_style = self.theme.glass_style;
         self.paint.reduce_transparency = self.theme.reduce_transparency;
         self.paint.increase_contrast = self.theme.increase_contrast;
+        self.paint.apple = self.theme.experimental_glass.then_some((self.theme.clear, self.theme.dark));
         self.text.begin_frame(ppp, time);
 
         std::mem::swap(&mut self.hits, &mut self.prev_hits);
@@ -1493,6 +1494,7 @@ impl Context {
     pub fn backdrop(&mut self, id: Id, adaptive: bool) -> Backdrop {
         let dark_theme = self.theme.dark;
         let theme_adaptive = self.theme.adaptive;
+        let apple = self.theme.experimental_glass;
         let f = self.frame;
         let dt = self.dt;
         let now = self.time;
@@ -1508,7 +1510,16 @@ impl Context {
         } else if a.known {
             // Hysteresis keeps the style stable over mid tones. Dark appearance
             // only gives way to really bright content and the other way round.
-            let (to_dark, to_light) = if dark_theme { (0.62, 0.78) } else { (0.30, 0.44) };
+            let (to_dark, to_light) = match (dark_theme, apple) {
+                // Apple's small glass, measured: in the light appearance it is
+                // dark up to a backdrop of 48/255 and light from 64/255; in the
+                // dark appearance dark up to 224/255 (0.878) and light over
+                // pure yellow (0.886) and white.
+                (false, true) => (0.20, 0.24),
+                (true, true) => (0.86, 0.882),
+                (true, false) => (0.62, 0.78),
+                (false, false) => (0.30, 0.44),
+            };
             if a.is_dark && a.mean > to_light {
                 a.is_dark = false;
             } else if !a.is_dark && a.mean < to_dark {
@@ -1568,7 +1579,11 @@ impl Context {
     /// Adapts `glass` to what is behind it and has the backdrop measured for the
     /// next frame. Call it before painting glass you build yourself.
     pub fn prepare_glass(&mut self, id: Id, glass: &mut Glass, adaptive: bool) -> Backdrop {
-        let a = self.backdrop(id, adaptive);
+        // Apple's large glass keeps the appearance whatever is behind it.
+        let large = self.theme.experimental_glass
+            && glass.shapes.iter().map(|s| s.rect.width().min(s.rect.height())).fold(f32::MAX, f32::min)
+                >= crate::material::AppleGlass::LARGE;
+        let a = self.backdrop(id, adaptive && !large);
         glass.darkness = a.darkness;
         glass.shadow_boost = a.shadow_boost;
         glass.stat_key = Some(id.0);

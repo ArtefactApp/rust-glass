@@ -8,7 +8,7 @@ use bytemuck::{Pod, Zeroable};
 use crate::color::Color;
 use crate::geometry::{Rect, Vec2, lerp, vec2};
 use crate::icon::Icon;
-use crate::material::{Corner, Glass, Material};
+use crate::material::{AppleGlass, Corner, Glass, Material};
 use crate::path::{FillRule, Path, Stroke, Transform};
 use crate::text::{PathStyle, TextEngine, TextLayout, TileDraw};
 
@@ -234,6 +234,10 @@ pub(crate) struct Paint {
     pub glass_style: crate::material::GlassStyle,
     pub reduce_transparency: bool,
     pub increase_contrast: bool,
+    /// [`Theme::experimental_glass`](crate::Theme::experimental_glass) is on:
+    /// the theme's clear material, which turns into Apple's clear glass, and
+    /// whether the theme is dark.
+    pub apple: Option<(crate::material::Material, bool)>,
     /// The cached layers of the frame.
     pub groups: Vec<CacheGroup>,
     /// For each layer by index: the cached layer it belongs to, and whether
@@ -962,6 +966,14 @@ impl Painter<'_> {
         if self.hidden || g.presence <= 0.001 || g.shapes.is_empty() || self.opacity <= 0.001 {
             return;
         }
+        if let Some((clear, _)) = self.paint.apple
+            && g.material.style_response >= 0.5
+        {
+            let untinted = |m: &Material| Material { tint: None, ..*m };
+            let kind = if untinted(&g.material) == untinted(&clear) { AppleGlass::Clear } else { AppleGlass::Regular };
+            self.apple_glass(g, kind);
+            return;
+        }
         let s = self.paint.ppp;
         let styled = self.paint.glass_style.apply(&g.material);
         let m: &Material = &styled;
@@ -1112,4 +1124,105 @@ impl Painter<'_> {
         l.order.push((true, l.glasses.len() as u32, ImageId(0)));
         l.glasses.push((inst, g.stat_key));
     }
+
+    /// Paints `g` as Apple's glass of `kind`, for its size and darkness (see
+    /// [`Theme::experimental_glass`](crate::Theme::experimental_glass)). The
+    /// material gives only its tint and its shadow.
+    fn apple_glass(&mut self, g: &Glass, kind: AppleGlass) {
+        let s = self.paint.ppp;
+        let m = &g.material;
+        let presence = g.presence * self.opacity;
+        let start = self.paint.data.gshapes.len() as u32;
+        let mut min_half = f32::MAX;
+        for sh in &g.shapes {
+            let size = sh.rect.size().max(Vec2::splat(0.5));
+            let (rad, n) = sh.corner.resolve(size);
+            let c = sh.rect.center();
+            min_half = min_half.min(size.x.min(size.y) * 0.5);
+            let tint = sh.tint.or(m.tint).unwrap_or(Color::TRANSPARENT);
+            let tint = if tint.a <= 0.0 { m.tint.unwrap_or(Color::WHITE).alpha(0.0) } else { tint };
+            // Apple's tinted glass is a nearly opaque fill of the tint.
+            let tint = if tint.a >= 0.8 { tint.alpha(0.95) } else { tint };
+            self.paint.data.gshapes.push(GShapeInst {
+                center: [c.x * s, c.y * s],
+                half: [size.x * 0.5 * s, size.y * 0.5 * s],
+                radius: [rad.x * s, rad.y * s],
+                power: n,
+                pad: 0.0,
+                tint: tint.to_array(),
+            });
+        }
+        let min_half = g.depth_half.unwrap_or(min_half);
+        let d = g.darkness;
+        let o = kind.optics(min_half * 2.0, d, self.paint.reduce_transparency, self.paint.increase_contrast);
+        let depth = o.depth.min(min_half * 0.98).max(0.1);
+        let refraction = o.refraction * depth / o.depth.max(0.1) * presence;
+        let bounds = g.bounds();
+        let shadow: f32 = if g.cast_shadow { (m.shadow * (1.0 + g.shadow_boost)).min(0.6) } else { 0.0 };
+        let cast = shadow > 0.0;
+        let grow = if cast { m.shadow_radius * 2.0 + m.shadow_y.abs() + 3.0 } else { 2.0 };
+        let c = bounds.center();
+        let (glow_at, glow) = g.glow.unwrap_or((c, 0.0));
+        let glow_radius =
+            g.glow_radius.unwrap_or_else(|| (bounds.width().max(bounds.height()) * 0.5).clamp(22.0, 70.0));
+        let inst = GlassInst {
+            bounds: self.px(bounds.expand(grow + g.fuse * 0.3)),
+            clip: self.px(self.clip),
+            tint: [0.0, 0.0, d, o.tint_follow],
+            shape_start: start,
+            shape_count: g.shapes.len() as u32,
+            mask: self.mask,
+            fuse: g.fuse * s,
+            inner_amount: refraction * s,
+            inner_height: depth * s,
+            outer_amount: 0.0,
+            outer_height: 0.0,
+            dispersion: 0.0,
+            blur: apple_blur_px(o.blur_sigma * s) * presence.sqrt(),
+            magnify: 1.0,
+            opacity: presence,
+            face_lo: o.range.0,
+            face_hi: o.range.1,
+            saturation: o.saturation,
+            // The light falls from the top left: the rim is brightest on the
+            // top left and bottom right.
+            light_bend: g.light_bend - std::f32::consts::FRAC_PI_4,
+            // The rim's profile peaks at about 0.93.
+            rim: (o.rim / 0.93).min(1.0),
+            rim_width: s.max(1.0),
+            dark_edge: 0.0,
+            light_spill: 0.0,
+            inner_glow: 0.0,
+            inner_shadow: 0.0,
+            brightness: g.brightness,
+            rim_base: 0.1,
+            pinch: 0.0,
+            pinch_width: 0.0,
+            origin: [c.x * s, c.y * s],
+            shadow: shadow * presence,
+            shadow_radius: if cast { m.shadow_radius * s } else { 0.0 },
+            shadow_y: if cast { m.shadow_y * s } else { 0.0 },
+            shadow_tint: 0.0,
+            glow_pos: [glow_at.x * s, glow_at.y * s],
+            glow: glow * presence,
+            glow_radius: glow_radius * s,
+            interior: [0.0; 4],
+            contrast: 0.0,
+            // The last flag asks the shader for Apple's profiles.
+            pad: [if g.full_resolution { 1.0 } else { 0.0 }, 0.0, 1.0],
+        };
+        let l = &mut self.paint.layers[self.layer];
+        l.order.push((true, l.glasses.len() as u32, ImageId(0)));
+        l.glasses.push((inst, g.stat_key));
+    }
 }
+
+/// The blur radius in pixels that gives a Gaussian blur of `sigma` pixels,
+/// as measured from rendered edges.
+fn apple_blur_px(sigma: f32) -> f32 {
+    sigma * APPLE_BLUR_PER_SIGMA
+}
+
+/// Calibrated by rendering a black and white edge under glass and fitting an
+/// error function to it.
+const APPLE_BLUR_PER_SIGMA: f32 = 1.56;
