@@ -55,6 +55,19 @@ pub fn show(state: &mut State, ui: &mut Ui) {
             ui.add(Toggle::new(&mut experimental));
         });
         ui.ctx.theme.experimental_glass = experimental;
+        if experimental {
+            // Clear to tinted, as iOS 27's Liquid Glass setting.
+            let mut tint = ui.ctx.theme.experimental_tint;
+            ui.horizontal(|ui| {
+                let style = TextStyle::new(ui.ctx.theme.caption_size);
+                let right = ui.layout_text("Tinted", &style).size.x;
+                ui.caption("Clear");
+                let width = (ui.available_width() - right - ui.spacing).max(40.0);
+                ui.add(Slider::new(&mut tint, 0.0..=1.0).width(width));
+                ui.caption("Tinted");
+            });
+            ui.ctx.theme.experimental_tint = tint;
+        }
         ui.caption("The glass every control, bar and sheet is made of. Lite draws fastest.");
         // The style in use is lit; none is when it was tuned in the Material Lab.
         let styles = !ui.ctx.theme.experimental_glass;

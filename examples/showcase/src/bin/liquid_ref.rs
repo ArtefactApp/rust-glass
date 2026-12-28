@@ -5,7 +5,8 @@
 //! compare the two pictures.
 //!
 //! `liquid_ref OUT [--exp] [--mode light|dark] [--scene shapes|sizes]
-//! [--variant regular|clear|tinted] [--bg white,black,grey,checker,...]`
+//! [--variant regular|clear|tinted] [--bg white,black,grey,checker,...]`,
+//! with `--tint T` the clear-to-tinted setting of experimental glass.
 //!
 //! Backgrounds: white, black, grey, checker, stripes, hstripes, split,
 //! colorbars, gradient, `gNNN` (a uniform grey of level NNN) and `cRRGGBB` (a
@@ -141,6 +142,7 @@ fn main() {
         args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1).cloned()).unwrap_or_else(|| default.into())
     };
     let exp = args.iter().any(|a| a == "--exp");
+    let tint: f32 = value("--tint", "0.5").parse().unwrap_or(0.5);
     let mode = value("--mode", "light");
     let scene = value("--scene", "shapes");
     let variants = value("--variant", "regular");
@@ -155,6 +157,7 @@ fn main() {
             let mut host = Headless::new(W, H, S as f32).expect("gpu");
             host.ctx.theme.dark = mode == "dark";
             host.ctx.theme.experimental_glass = exp;
+            host.ctx.theme.experimental_tint = tint;
             let mut app = Scene { pixels, image: None, shapes: shapes(&scene), variant: variant.into() };
             app.setup(&mut host.ctx);
             // Long enough for the glass to measure its backdrop and settle.

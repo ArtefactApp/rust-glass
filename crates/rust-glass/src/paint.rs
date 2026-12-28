@@ -235,9 +235,9 @@ pub(crate) struct Paint {
     pub reduce_transparency: bool,
     pub increase_contrast: bool,
     /// [`Theme::experimental_glass`](crate::Theme::experimental_glass) is on:
-    /// the theme's clear material, which turns into Apple's clear glass, and
-    /// whether the theme is dark.
-    pub apple: Option<(crate::material::Material, bool)>,
+    /// the theme's clear material, which turns into Apple's clear glass,
+    /// whether the theme is dark, and the clear-to-tinted setting.
+    pub apple: Option<(crate::material::Material, bool, f32)>,
     /// The cached layers of the frame.
     pub groups: Vec<CacheGroup>,
     /// For each layer by index: the cached layer it belongs to, and whether
@@ -966,7 +966,7 @@ impl Painter<'_> {
         if self.hidden || g.presence <= 0.001 || g.shapes.is_empty() || self.opacity <= 0.001 {
             return;
         }
-        if let Some((clear, _)) = self.paint.apple
+        if let Some((clear, _, _)) = self.paint.apple
             && g.material.style_response >= 0.5
         {
             let untinted = |m: &Material| Material { tint: None, ..*m };
@@ -1162,7 +1162,10 @@ impl Painter<'_> {
             Some(h) => (h, h),
             None => (min_half, max_half),
         };
-        let o = kind.optics(min_half * 2.0, d, self.paint.reduce_transparency, self.paint.increase_contrast);
+        let tint = self.paint.apple.map_or(0.5, |a| a.2);
+        let o = kind
+            .optics(min_half * 2.0, d, self.paint.reduce_transparency, self.paint.increase_contrast)
+            .clear_to_tinted(tint, d);
         let band = kind.optics(max_half * 2.0, d, false, false);
         let depth = band.depth.min(max_half * 0.98).max(0.1);
         let refraction = band.refraction * depth / band.depth.max(0.1) * presence;

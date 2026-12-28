@@ -581,6 +581,39 @@ pub struct AppleOptics {
     pub tint_follow: f32,
 }
 
+impl AppleOptics {
+    /// Moves these optics along the clear-to-tinted setting `t` of iOS 27,
+    /// for glass of `darkness`. 0.5 leaves them as they are (Apple's glass
+    /// as measured). Towards 0 they go to Apple's clear glass and a little
+    /// beyond, as iOS 27 beta 5 made its clear end clearer; towards 1 to a
+    /// nearly opaque fill of the light or dark tone. Both ends are estimates:
+    /// the setting could not be set in the simulator, so they are not
+    /// measured.
+    pub fn clear_to_tinted(self, t: f32, darkness: f32) -> AppleOptics {
+        let t = t.clamp(0.0, 1.0);
+        if t == 0.5 {
+            return self;
+        }
+        let mut o = self;
+        if t < 0.5 {
+            let k = (0.5 - t) / 0.5;
+            // Clearer than clear: a lift of 8 and no blur to speak of.
+            o.range = (lerp(o.range.0, 0.03, k), lerp(o.range.1, 1.03, k));
+            o.saturation = lerp(o.saturation, 1.0, k);
+            o.blur_sigma = lerp(o.blur_sigma, 1.0, k);
+        } else {
+            let k = (t - 0.5) / 0.5;
+            let d = darkness.clamp(0.0, 1.0);
+            // 5 % of the backdrop over a light or dark fill.
+            let fill = (lerp(0.925, 0.10, d), lerp(0.975, 0.15, d));
+            o.range = (lerp(o.range.0, fill.0, k), lerp(o.range.1, fill.1, k));
+            o.saturation = lerp(o.saturation, 1.0, k);
+            o.blur_sigma = lerp(o.blur_sigma, o.blur_sigma.max(8.0), k);
+        }
+        o
+    }
+}
+
 impl AppleGlass {
     /// The smallest side, in points, from which glass is of the large class
     /// (measured between 64 and 72).

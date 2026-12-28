@@ -56,6 +56,12 @@ pub struct Theme {
     /// Lifted thumbs, the tab bar's blob and plain blurs do not change. Off
     /// by default; with it off nothing changes.
     pub experimental_glass: bool,
+    /// Clear to tinted, from 0 to 1, as iOS 27's Liquid Glass setting: read
+    /// only while [`Self::experimental_glass`] is on. 0.5, the default, is
+    /// Apple's glass as measured; 0 is clearer than Apple's clear glass, 1 a
+    /// nearly opaque fill of the light or dark tone. See
+    /// [`AppleOptics::clear_to_tinted`](crate::material::AppleOptics::clear_to_tinted).
+    pub experimental_tint: f32,
 
     /// Material of controls and bars.
     pub regular: Material,
@@ -106,6 +112,7 @@ impl Default for Theme {
             haptics: true,
             rtl: false,
             experimental_glass: false,
+            experimental_tint: 0.5,
             regular: Material::REGULAR,
             clear: Material::CLEAR,
             thick: Material::THICK,

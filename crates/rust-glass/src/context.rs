@@ -579,7 +579,11 @@ impl Context {
         self.paint.glass_style = self.theme.glass_style;
         self.paint.reduce_transparency = self.theme.reduce_transparency;
         self.paint.increase_contrast = self.theme.increase_contrast;
-        self.paint.apple = self.theme.experimental_glass.then_some((self.theme.clear, self.theme.dark));
+        self.paint.apple = self.theme.experimental_glass.then_some((
+            self.theme.clear,
+            self.theme.dark,
+            self.theme.experimental_tint,
+        ));
         self.text.begin_frame(ppp, time);
 
         std::mem::swap(&mut self.hits, &mut self.prev_hits);
