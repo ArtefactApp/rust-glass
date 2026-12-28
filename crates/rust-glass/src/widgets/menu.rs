@@ -11,10 +11,11 @@ use crate::context::{Context, Cursor, Response, Sense};
 use crate::geometry::{Rect, Vec2, vec2};
 use crate::icon::Icon;
 use crate::material::{Corner, Glass};
+use crate::motion::MotionStyle;
 use crate::text::{TextStyle, Weight};
 use crate::ui::{Ui, Widget};
 use crate::widgets::popup::{
-    MENU_INSET, hand_over, morph_button, over_morph, popup, popup_progress, publish_look,
+    MENU_INSET, hand_over, morph_button, over_morph, popup, popup_progress, publish_fill, publish_look,
 };
 use crate::widgets::press::PressEffect;
 
@@ -438,7 +439,9 @@ impl<'a> MenuButton<'a> {
             n.label(if has_text { self.label } else { self.icon.map_or("Menu", Icon::name) }).expanded(open);
         }
         let t = popup_progress(ui.ctx, r.id);
-        let gel = PressEffect::update(ui.ctx, &r, 1.0);
+        // A button whose menu morphs out of it plays one motion whatever the
+        // motion style: the morph is measured from iOS and has no styles.
+        let gel = PressEffect::update_in(ui.ctx, &r, 1.0, MotionStyle::NORMAL);
         let morph = morph_button(ui.ctx, r.id);
         // The swell of iOS's menu buttons: larger than other glass, without
         // a swing, while the finger is down.
@@ -446,20 +449,31 @@ impl<'a> MenuButton<'a> {
         let swell =
             ui.ctx.animate(r.id.with("swell"), (r.held && !reduce) as u32 as f32, Tuning::new(0.16, 0.86));
         let grow = SWELL * r.rect.height() * swell;
-        // After a fold it settles back from the lift the fold left, wobbling.
+        // After a fold it settles back once from where the fold pushed it.
         let size = r.rect.size() + Vec2::splat(grow);
-        let size = vec2(size.x * morph.scale.x, size.y * morph.scale.y);
         let shape = Rect::from_center_size(gel.rect.center() + morph.offset, size);
+        // Its label and chevron follow by whole pixels only, towards their
+        // place: text sits on whole pixels, so a fraction of a pixel would
+        // make it hop to and fro as the button comes to rest.
+        let ppp = ui.ctx.pixels_per_point;
+        let step = vec2((morph.offset.x * ppp).trunc(), (morph.offset.y * ppp).trunc()) / ppp;
+        let face = Rect::from_center_size(gel.rect.center() + step, size);
         // Its shape now, swollen by the press as it may be: the drop sets off
         // from it, so the swell flows into the morph instead of snapping back.
         ui.ctx.set(r.id.with("shape"), Some((ui.ctx.frame, shape)));
         // While its menu is out the button is the morph: it draws no glass.
+        // A fill comes back under the morph as the morph folds and clears;
+        // glass is the morph's until it has landed, which ends in its look.
         let handed = hand_over(ui.ctx, r.id);
         let fade = if handed { 0.0 } else { 1.0 };
         let mut s = ui.surface;
         if ui.surface.is_glass() {
-            let c = s.fill_color();
-            ui.painter().fill(shape, Corner::Capsule, c.fade(fade * (1.0 + 0.5 * gel.hover)));
+            let c = s.fill_color().fade(1.0 + 0.5 * gel.hover);
+            if handed {
+                publish_fill(ui.ctx, r.id, c);
+            }
+            let fill = if handed { morph.base } else { 1.0 };
+            ui.painter().fill(shape, Corner::Capsule, c.fade(fill));
         } else {
             let m = match self.tint {
                 Some(c) => crate::widgets::button::tinted(ui.ctx.theme.regular, c),
@@ -495,11 +509,11 @@ impl<'a> MenuButton<'a> {
         let content = l.size.x + iw + gap + cw;
         let k = 1.0 + 0.6 * grow / r.rect.height().max(1.0);
         let mut x = if self.min_width > 0.0 && has_text {
-            shape.min.x + 15.0
+            face.min.x + 15.0
         } else {
-            shape.center().x - content * k * 0.5
+            face.center().x - content * k * 0.5
         };
-        let cy = shape.center().y;
+        let cy = face.center().y;
         let sec = s.secondary_color().fade(glyph);
         // Handed over, the label is drawn over the morph, which is the button.
         let rtl = ui.ctx.theme.rtl;
@@ -523,13 +537,13 @@ impl<'a> MenuButton<'a> {
             }
         }
         if self.chevron {
-            let cx = if rtl { shape.min.x + 18.0 } else { shape.max.x - 18.0 };
+            let cx = if rtl { face.min.x + 18.0 } else { face.max.x - 18.0 };
             p.icon(vec2(cx, cy), 15.0, Icon::ChevronsUpDown, sec);
         }
         // Coming back into focus after a fold.
         if morph.blur > 0.3 && glyph > 0.001 {
             let w = if has_text { (content * k).min(shape.width() - 8.0) } else { 17.0 * k };
-            let br = Rect::from_center_size(vec2(shape.center().x, cy), vec2(w + 10.0, 26.0 * k));
+            let br = Rect::from_center_size(vec2(face.center().x, cy), vec2(w + 10.0, 26.0 * k));
             p.blur(br, 8.0, morph.blur);
         }
         ui.focus_ring(r.id, shape, Corner::Capsule);

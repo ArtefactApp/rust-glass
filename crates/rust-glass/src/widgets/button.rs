@@ -245,10 +245,23 @@ impl Widget for Button<'_> {
         // label is gone early in the morph, as on a menu button.
         let menu = id.with("ctx");
         let morph = crate::widgets::popup::popup_progress(ui.ctx, menu);
-        let handed =
-            crate::widgets::menu::morphs_from(rect) && crate::widgets::popup::hand_over(ui.ctx, menu);
+        let morphs = crate::widgets::menu::morphs_from(rect);
+        let handed = morphs && crate::widgets::popup::hand_over(ui.ctx, menu);
         // Its shape now, for a context menu to morph out of.
         ui.ctx.set(menu.with("shape"), Some((ui.ctx.frame, gel.rect)));
+        // Folding back, the menu pushes the button a little past its place,
+        // from where it settles once; its label follows by whole pixels.
+        let fold = morphs.then(|| crate::widgets::popup::morph_button(ui.ctx, menu));
+        let offset = fold.map_or(Vec2::ZERO, |f| f.offset);
+        let shape = gel.rect.translate(offset);
+        let ppp = ui.ctx.pixels_per_point;
+        let face = gel.rect.translate(vec2((offset.x * ppp).trunc(), (offset.y * ppp).trunc()) / ppp);
+        // A fill comes back under the menu as the menu, in the fill's look by
+        // then, fades over it.
+        let base_fade = match fold {
+            Some(f) if handed => f.base,
+            _ => 1.0,
+        };
         let theme_regular = ui.ctx.theme.regular;
         let theme_clear = ui.ctx.theme.clear;
         match (self.kind, on_glass) {
@@ -256,15 +269,21 @@ impl Widget for Button<'_> {
                 color = accent;
                 let a = gel.hover * 0.8 + gel.amount * 0.8;
                 let f = ui.surface.fill_color().fade(a);
-                ui.painter().fill(gel.rect, self.corner, f);
+                if handed {
+                    crate::widgets::popup::publish_fill(ui.ctx, menu, f);
+                }
+                ui.painter().fill(shape, self.corner, f.fade(base_fade));
             }
             // Glass on glass muddies both. On a glass surface buttons are fills.
             (_, true) => {
                 let base = fill.unwrap_or(ui.surface.fill_color());
                 let lit = Color::white(0.05 * gel.hover + 0.08 * gel.amount.max(0.0));
+                if handed {
+                    crate::widgets::popup::publish_fill(ui.ctx, menu, base);
+                }
                 let mut p = ui.painter();
-                p.fill(gel.rect, self.corner, base);
-                p.fill(gel.rect, self.corner, lit);
+                p.fill(shape, self.corner, base.fade(base_fade));
+                p.fill(shape, self.corner, lit.fade(base_fade));
                 if fill.is_some() {
                     color = Color::WHITE;
                 }
@@ -274,7 +293,7 @@ impl Widget for Button<'_> {
                 if let Some(c) = fill {
                     m = tinted(m, c);
                 }
-                let mut g = Glass::new(gel.rect, self.corner, m);
+                let mut g = Glass::new(shape, self.corner, m);
                 let a = ui.ctx.prepare_glass(id, &mut g, true);
                 gel.apply(&mut g);
                 // A context menu morphing out of the button is the button. It
@@ -289,8 +308,14 @@ impl Widget for Button<'_> {
             }
         }
 
-        let color = color.fade(1.0 - crate::geometry::smoothstep(0.0, 0.22, morph));
-        let c = gel.rect.center();
+        // The label is gone early in the morph and comes back once the fold
+        // has joined the button, as on a menu button.
+        let shown = match fold {
+            Some(f) if f.folding => f.glyph,
+            _ => 1.0 - crate::geometry::smoothstep(0.0, 0.22, morph),
+        };
+        let color = color.fade(shown);
+        let c = face.center();
         let total = (tw + gap + iw) * gel.scale;
         let mut x = c.x - total * 0.5;
         // Handed over, the label is drawn over the morph, which is the button.
@@ -303,7 +328,7 @@ impl Widget for Button<'_> {
             let tr = Rect::from_center_size(vec2(x + tw * gel.scale * 0.5, c.y), t.size);
             p.text_centered(tr, t, color, gel.scale);
         }
-        ui.focus_ring(id, gel.rect, self.corner);
+        ui.focus_ring(id, shape, self.corner);
         r
     }
 }
