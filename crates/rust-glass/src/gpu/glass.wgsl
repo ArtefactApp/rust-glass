@@ -392,7 +392,12 @@ fn shade(g: Glass, p: vec2f) -> vec4f {
         let ta = f.tint.a * op;
         if (ta > 0.0) {
             // Colored glass keeps its hue but follows the brightness behind it.
-            let toned = f.tint.rgb * (0.86 + 0.26 * lum) + vec3f(0.05 * lum);
+            var toned = f.tint.rgb * (0.86 + 0.26 * lum) + vec3f(0.05 * lum);
+            if (g.apple > 0.5) {
+                // Apple's tint, measured: 88 % of it over black, all of it over
+                // white, in light glass (dark glass holds it flat).
+                toned = f.tint.rgb * (0.88 + 0.12 * lum);
+            }
             c = mix(c, mix(f.tint.rgb, toned, g.tint.a), ta);
         }
 

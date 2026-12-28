@@ -632,7 +632,7 @@ impl AppleGlass {
                     depth,
                     refraction,
                     rim: 0.66,
-                    tint_follow: lerp(0.5, 0.0, d),
+                    tint_follow: lerp(1.0, 0.0, d),
                 }
             }
         }

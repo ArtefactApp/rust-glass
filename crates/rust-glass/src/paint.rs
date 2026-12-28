@@ -1143,8 +1143,9 @@ impl Painter<'_> {
             max_half = max_half.max(size.x.min(size.y) * 0.5);
             let tint = sh.tint.or(m.tint).unwrap_or(Color::TRANSPARENT);
             let tint = if tint.a <= 0.0 { m.tint.unwrap_or(Color::WHITE).alpha(0.0) } else { tint };
-            // Apple's tinted glass is a nearly opaque fill of the tint.
-            let tint = if tint.a >= 0.8 { tint.alpha(0.95) } else { tint };
+            // Apple's tinted glass is an opaque fill of the tint that follows the
+            // backdrop a little.
+            let tint = if tint.a >= 0.8 { tint.alpha(1.0) } else { tint };
             self.paint.data.gshapes.push(GShapeInst {
                 center: [c.x * s, c.y * s],
                 half: [size.x * 0.5 * s, size.y * 0.5 * s],
