@@ -440,8 +440,9 @@ impl<'a> MenuButton<'a> {
         }
         let t = popup_progress(ui.ctx, r.id);
         // A button whose menu morphs out of it plays one motion whatever the
-        // motion style: the morph is measured from iOS and has no styles.
-        let gel = PressEffect::update_in(ui.ctx, &r, 1.0, MotionStyle::NORMAL);
+        // motion style: the morph is measured from iOS and has no styles, and
+        // its press is the default style's, which the morph was tuned with.
+        let gel = PressEffect::update_in(ui.ctx, &r, 1.0, MotionStyle::BOUNCY);
         let morph = morph_button(ui.ctx, r.id);
         // The swell of iOS's menu buttons: larger than other glass, without
         // a swing, while the finger is down.
