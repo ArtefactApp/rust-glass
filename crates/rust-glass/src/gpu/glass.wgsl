@@ -172,10 +172,16 @@ fn apple_profile(t: f32) -> f32 {
 }
 
 // Displacement along the outward normal at `depth` pixels below the outline.
-// `w` widens the curved part for one color.
-fn lens(g: Glass, depth: f32, side: f32, w: f32) -> f32 {
+// `w` widens the curved part for one color. `half` is the half size of the
+// shape here, in pixels.
+fn lens(g: Glass, depth: f32, side: f32, w: f32, half: f32) -> f32 {
     if (g.apple > 0.5) {
-        return -g.inner_amount * apple_profile(depth / max(g.inner_height, 0.5));
+        // Apple's band is a third of the shape's smaller side and bends 2.3
+        // times its width: in a group each shape bends by its own size, up
+        // to the element's (`inner_*`, from its largest shape).
+        let band = max(min(g.inner_height, 0.66 * half), 0.5);
+        let amount = min(g.inner_amount, 2.3 * band * g.opacity);
+        return -amount * apple_profile(depth / band);
     }
     let wide = clamp(1.0 + 1.5 * w, 0.4, 3.0);
     var d = g.outer_amount * bevel(depth / max(g.outer_height, 0.5))
@@ -324,10 +330,10 @@ fn shade(g: Glass, p: vec2f) -> vec4f {
         let corner = g.dispersion * 2.0 * n.x * n.y * g.tint.y;
         let base = g.origin + (p - g.origin) / max(g.magnify, 0.05);
         let side = n.x * n.x * n.x * n.x;
-        let shift = lens(g, depth, side, 0.0);
+        let shift = lens(g, depth, side, 0.0, f.half);
         // How many backdrop pixels one screen pixel covers along the normal.
         // Near the rim this grows quickly, so those pixels are supersampled.
-        let foot = abs(1.0 - lens(g, depth + 0.5, side, 0.0) + lens(g, max(depth - 0.5, 0.0), side, 0.0));
+        let foot = abs(1.0 - lens(g, depth + 0.5, side, 0.0, f.half) + lens(g, max(depth - 0.5, 0.0), side, 0.0, f.half));
         // The rim of real glass stays clearer than its body.
         var blur = g.blur * mix(0.45, 1.0, smoothstep(0.0, max(g.inner_height, 1.0), depth));
 
@@ -345,7 +351,7 @@ fn shade(g: Glass, p: vec2f) -> vec4f {
                 let sub = (f32((i * 5 + 2) % steps) + 0.5) / f32(steps) - 0.5;
                 let w = max(vec3f(1.0) - abs(vec3f(t) - vec3f(0.0, 0.5, 1.0)) * 1.9, vec3f(0.0));
                 let hue = 1.0 - 2.0 * t;
-                let k = lens(g, max(depth + sub, 0.0), side, corner * hue) * (1.0 + dispersion * hue) - sub;
+                let k = lens(g, max(depth + sub, 0.0), side, corner * hue, f.half) * (1.0 + dispersion * hue) - sub;
                 sum += sample_bg(base + n * k, rr) * w;
                 wsum += w;
             }

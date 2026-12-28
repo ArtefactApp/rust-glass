@@ -1134,11 +1134,13 @@ impl Painter<'_> {
         let presence = g.presence * self.opacity;
         let start = self.paint.data.gshapes.len() as u32;
         let mut min_half = f32::MAX;
+        let mut max_half = 0.0f32;
         for sh in &g.shapes {
             let size = sh.rect.size().max(Vec2::splat(0.5));
             let (rad, n) = sh.corner.resolve(size);
             let c = sh.rect.center();
             min_half = min_half.min(size.x.min(size.y) * 0.5);
+            max_half = max_half.max(size.x.min(size.y) * 0.5);
             let tint = sh.tint.or(m.tint).unwrap_or(Color::TRANSPARENT);
             let tint = if tint.a <= 0.0 { m.tint.unwrap_or(Color::WHITE).alpha(0.0) } else { tint };
             // Apple's tinted glass is a nearly opaque fill of the tint.
@@ -1152,11 +1154,17 @@ impl Painter<'_> {
                 tint: tint.to_array(),
             });
         }
-        let min_half = g.depth_half.unwrap_or(min_half);
         let d = g.darkness;
+        // The class (tone, blur) is the smallest shape's. The band is the
+        // largest shape's at most: the shader bends each shape by its size.
+        let (min_half, max_half) = match g.depth_half {
+            Some(h) => (h, h),
+            None => (min_half, max_half),
+        };
         let o = kind.optics(min_half * 2.0, d, self.paint.reduce_transparency, self.paint.increase_contrast);
-        let depth = o.depth.min(min_half * 0.98).max(0.1);
-        let refraction = o.refraction * depth / o.depth.max(0.1) * presence;
+        let band = kind.optics(max_half * 2.0, d, false, false);
+        let depth = band.depth.min(max_half * 0.98).max(0.1);
+        let refraction = band.refraction * depth / band.depth.max(0.1) * presence;
         let bounds = g.bounds();
         let shadow: f32 = if g.cast_shadow { (m.shadow * (1.0 + g.shadow_boost)).min(0.6) } else { 0.0 };
         let cast = shadow > 0.0;
