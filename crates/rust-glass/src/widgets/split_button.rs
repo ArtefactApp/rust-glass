@@ -58,6 +58,8 @@ const GAP: f32 = 8.0;
 const PAD: f32 = 6.0;
 /// The widest the open bar gets, between the outer edges of its discs.
 const BAR: f32 = 330.0;
+/// Space between the open bar and the cross that has split out of it.
+const SPLIT_GAP: f32 = 10.0;
 /// Space the open capsule keeps to the sides of the screen.
 const MARGIN: f32 = 16.0;
 /// Width of a wave bar, and from one bar to the next.
@@ -197,10 +199,15 @@ impl<'a> SplitPill<'a> {
         let stretch = if ui.ctx.theme.reduce_motion { 0.0 } else { motion.stretch().clamp(0.0, 1.6) };
         let (sx, sy) = jelly(morph, stretch);
         let size = vec2((width + 2.0 * PAD) * sx, (d + 2.0 * PAD) * sy);
-        let body = Rect {
+        let mut body = Rect {
             min: vec2(self.anchor.x - size.x * 0.5, self.anchor.y - size.y),
             max: vec2(self.anchor.x + size.x * 0.5, self.anchor.y),
         };
+        // Opening, the cross splits out of the bar as a button of its own,
+        // on the same spring, joined by a neck until it is clear; closing, it
+        // merges back.
+        let split = smoothstep(0.35, 0.85, t);
+        body.min.x = lerp(body.min.x, lead_rest.max.x + SPLIT_GAP, split);
 
         let lead = ui.interact(id.with("lead"), lead_rest, Sense::Click);
         // The trail button is one button with two jobs; it takes neither
@@ -252,6 +259,7 @@ impl<'a> SplitPill<'a> {
             shapes: Vec::new(),
             fuse: 0.0,
             glow: None,
+            split,
         }
     }
 }
@@ -288,6 +296,8 @@ pub struct SplitPillResponse {
     shapes: Vec<GlassShape>,
     fuse: f32,
     glow: Option<(Vec2, f32)>,
+    /// How far the cross has split out of the open bar, 0 to 1.
+    split: f32,
 }
 
 impl SplitPillResponse {
@@ -328,8 +338,22 @@ impl SplitPillResponse {
             Color::rgb(0.149, 0.196, 0.290).alpha(0.66)
         });
 
-        // The capsule.
-        let mut body = Glass::new(self.body, Corner::Capsule, material);
+        // The capsule, and while the cross splits out of it, the socket the
+        // cross leaves, which shrinks under the cross as the neck breaks.
+        let split = self.split;
+        let mut body_shapes = vec![GlassShape::new(self.body, Corner::Capsule)];
+        if split > 0.001 {
+            let d = lead_rest.height();
+            let socket = Rect::from_center_size(lead_rest.center(), Vec2::splat(lerp(d + 2.0 * PAD, d - 1.0, split)));
+            body_shapes.push(GlassShape::new(socket, Corner::Capsule));
+        }
+        let neck = 18.0 * smoothstep(0.0, 0.25, split) * (1.0 - split);
+        // At rest it is drawn exactly as a single capsule always was.
+        let mut body = if split > 0.001 {
+            Glass::group(body_shapes, material).fuse(neck.max(0.001))
+        } else {
+            Glass::new(self.body, Corner::Capsule, material)
+        };
         let shade = smoothstep(0.0, 0.8, t);
         if shade > 0.0 {
             let strength = if paper.is_some() { 1.0 } else { navy.a };
@@ -425,7 +449,7 @@ impl SplitPillResponse {
             let writing = if navy.luma() < 0.5 { Color::WHITE } else { Color::gray(0.1) };
             let old = ui.opacity;
             ui.opacity = old * alpha;
-            content(ui, lead_rest, trail_rest, bar, writing);
+            content(ui, lead_rest.translate(vec2((SPLIT_GAP + PAD) * split, 0.0)), trail_rest, bar, writing);
             ui.opacity = old;
         }
         if expanded {
