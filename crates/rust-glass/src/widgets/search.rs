@@ -130,9 +130,10 @@ impl<'a> SearchButton<'a> {
         if s.p.step_within(target, tuning, ui.ctx.dt, motion::glass::REST) {
             ui.ctx.request_repaint();
         }
-        // The close button sets off once the bar is most of the way out, on
-        // the split button's spring, and folds back with the bar.
-        let drop_target = (s.open && s.p.value > 0.7) as u32 as f32;
+        // The close button sets off the moment the bar is fully out, on the
+        // split button's spring, and folds back with the bar. Once it has set
+        // off it keeps going, though the bar's swing dips under full again.
+        let drop_target = (s.open && (s.p.value >= 0.99 || s.drop.value > 0.0)) as u32 as f32;
         let drop_tuning = ui.ctx.tuning(Tuning::new(0.40, 0.72));
         if s.drop.step_within(drop_target, drop_tuning, ui.ctx.dt, 0.002) {
             ui.ctx.request_repaint();
