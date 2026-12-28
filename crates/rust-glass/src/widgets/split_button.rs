@@ -356,10 +356,15 @@ impl SplitPillResponse {
         let mut shapes = Vec::with_capacity(2 + self.shapes.len());
         shapes
             .push(GlassShape::new(lead_gel.rect, Corner::Capsule).tint(Some(disc(lead_idle, white, whiten))));
+        // Drops leaving the lead disc (a menu out of the plus) fuse with it
+        // alone: the trail disc is glass of its own then, so it never joins
+        // them.
+        let alone = !self.shapes.is_empty();
+        let mut trail_shape = None;
         if presence > 0.02 {
             let idle = trail_idle.fade(presence);
-            shapes
-                .push(GlassShape::new(trail_gel.rect, Corner::Capsule).tint(Some(disc(idle, white, whiten))));
+            let s = GlassShape::new(trail_gel.rect, Corner::Capsule).tint(Some(disc(idle, white, whiten)));
+            if alone { trail_shape = Some(s) } else { shapes.push(s) }
         }
         shapes.extend(self.shapes);
         // The neck that stretches and breaks as the discs part, none at rest.
@@ -371,6 +376,15 @@ impl SplitPillResponse {
             .flatten()
             .max_by(|a, b| a.1.total_cmp(&b.1));
         group.brightness = 0.02 * lead_gel.amount.max(trail_gel.amount).max(0.0);
+        if let Some(s) = trail_shape {
+            // Lit and shaded as the rest of the discs.
+            let mut own = Glass::group(vec![s], material);
+            own.darkness = group.darkness;
+            own.shadow_boost = group.shadow_boost;
+            own.glow = trail_gel.glow;
+            own.brightness = 0.02 * trail_gel.amount.max(0.0);
+            ui.painter().glass(&own);
+        }
         ui.painter().glass(&group);
         let ink = adapted.surface().text_color();
 
