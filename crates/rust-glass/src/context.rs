@@ -1585,6 +1585,7 @@ impl Context {
     pub fn prepare_glass(&mut self, id: Id, glass: &mut Glass, adaptive: bool) -> Backdrop {
         // Apple's large glass keeps the appearance whatever is behind it.
         let large = self.theme.experimental_glass
+            && !glass.classic
             && glass.shapes.iter().map(|s| s.rect.width().min(s.rect.height())).fold(f32::MAX, f32::min)
                 >= crate::material::AppleGlass::LARGE;
         let a = self.backdrop(id, adaptive && !large);

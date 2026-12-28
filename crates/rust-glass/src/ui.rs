@@ -633,7 +633,12 @@ impl<'a> Ui<'a> {
         material: Material,
         adaptive: bool,
     ) -> Surface {
-        let mut g = Glass::new(rect, corner, material);
+        self.glass_element(id, Glass::new(rect, corner, material), adaptive)
+    }
+
+    /// Paints the glass element `g`, adapted to what is behind it, and returns
+    /// the surface for content on it.
+    pub fn glass_element(&mut self, id: Id, mut g: Glass, adaptive: bool) -> Surface {
         let a = self.ctx.prepare_glass(id, &mut g, adaptive);
         self.painter().glass(&g);
         a.surface()

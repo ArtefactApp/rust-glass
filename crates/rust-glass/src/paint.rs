@@ -968,6 +968,7 @@ impl Painter<'_> {
         }
         if let Some((clear, _, _)) = self.paint.apple
             && g.material.style_response >= 0.5
+            && !g.classic
         {
             let untinted = |m: &Material| Material { tint: None, ..*m };
             let kind = if untinted(&g.material) == untinted(&clear) { AppleGlass::Clear } else { AppleGlass::Regular };

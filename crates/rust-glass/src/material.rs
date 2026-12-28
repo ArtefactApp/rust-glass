@@ -725,6 +725,10 @@ pub struct Glass {
     pub glow: Option<(Vec2, f32)>,
     /// Radius of [`Self::glow`] in points; `None` sizes it to the glass.
     pub glow_radius: Option<f32>,
+    /// Keeps this glass as it is drawn without
+    /// [`Theme::experimental_glass`](crate::Theme::experimental_glass), for
+    /// surfaces an app wants unchanged by it, such as its own cards.
+    pub classic: bool,
     /// Measure the backdrop for this slot.
     pub(crate) stat_key: Option<u64>,
     /// The half size, in points, that limits the depth of the lens, instead
@@ -761,6 +765,7 @@ impl Glass {
             light_bend: 0.0,
             glow: None,
             glow_radius: None,
+            classic: false,
             stat_key: None,
             depth_half: None,
             cast_shadow: false,
@@ -776,6 +781,11 @@ impl Glass {
     /// Sets [`Glass::glow`]: light at `position` with `strength` from 0 to 1.
     pub fn glow(mut self, position: Vec2, strength: f32) -> Self {
         self.glow = (strength > 0.001).then_some((position, strength.min(1.0)));
+        self
+    }
+    /// Sets [`Glass::classic`]: experimental glass leaves this one alone.
+    pub fn classic(mut self) -> Self {
+        self.classic = true;
         self
     }
     /// Sets [`Glass::fuse`].
