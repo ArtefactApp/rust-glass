@@ -95,8 +95,6 @@ const CLOSE_SIZE: Tuning = Tuning::new(0.36, 0.82);
 /// second, before it is drawn back into it.
 const CLOSE_KICK: Vec2 = vec2(220.0, 1450.0);
 const CLOSE_DELAY: f32 = 0.012;
-/// Strength of the fine dark line along the morph's outline.
-const MENU_OUTLINE: f32 = 0.85;
 /// Corner radius of the menu at rest, in points.
 pub(crate) const MENU_RADIUS: f32 = 31.0;
 /// Corner radius the body takes while it folds back.
@@ -606,7 +604,6 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
     }
     let mut g = Glass::group(shapes, mat).fuse(fuse).presence(presence);
     g.cast_shadow = true;
-    g.outline = MENU_OUTLINE * presence * (1.0 - back);
     let a = ctx.prepare_glass(key, &mut g, false);
     // At the button's end it is the button's glass exactly: its material,
     // tint and shade over what is behind it. Without it the button, taking
