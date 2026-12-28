@@ -1497,9 +1497,14 @@ impl Context {
     /// With `adaptive` set, small elements switch between light and dark with the
     /// backdrop. Large surfaces keep the theme appearance.
     pub fn backdrop(&mut self, id: Id, adaptive: bool) -> Backdrop {
+        let apple = self.theme.experimental_glass;
+        self.backdrop_in(id, adaptive, apple)
+    }
+
+    /// [`Self::backdrop`], with Apple's switching levels when `apple` is set.
+    fn backdrop_in(&mut self, id: Id, adaptive: bool, apple: bool) -> Backdrop {
         let dark_theme = self.theme.dark;
         let theme_adaptive = self.theme.adaptive;
-        let apple = self.theme.experimental_glass;
         let f = self.frame;
         let dt = self.dt;
         let now = self.time;
@@ -1585,11 +1590,15 @@ impl Context {
     /// next frame. Call it before painting glass you build yourself.
     pub fn prepare_glass(&mut self, id: Id, glass: &mut Glass, adaptive: bool) -> Backdrop {
         // Apple's large glass keeps the appearance whatever is behind it.
-        let large = self.theme.experimental_glass
+        // Glass that stays classic under experimental glass adapts as classic.
+        let apple = self.theme.experimental_glass
             && !glass.classic
+            && glass.material.style_response >= 0.5
+            && !crate::paint::coloured(glass);
+        let large = apple
             && glass.shapes.iter().map(|s| s.rect.width().min(s.rect.height())).fold(f32::MAX, f32::min)
                 >= crate::material::AppleGlass::LARGE;
-        let a = self.backdrop(id, adaptive && !large);
+        let a = self.backdrop_in(id, adaptive && !large, apple);
         glass.darkness = a.darkness;
         glass.shadow_boost = a.shadow_boost;
         glass.stat_key = Some(id.0);

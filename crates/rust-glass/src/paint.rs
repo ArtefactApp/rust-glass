@@ -971,6 +971,7 @@ impl Painter<'_> {
         if let Some((clear, _, _)) = self.paint.apple
             && g.material.style_response >= 0.5
             && !g.classic
+            && !coloured(g)
         {
             let untinted = |m: &Material| Material { tint: None, ..*m };
             let kind = if untinted(&g.material) == untinted(&clear) { AppleGlass::Clear } else { AppleGlass::Regular };
@@ -1234,6 +1235,14 @@ impl Painter<'_> {
         l.order.push((true, l.glasses.len() as u32, ImageId(0)));
         l.glasses.push((inst, g.stat_key));
     }
+}
+
+/// Whether `g` carries a colour (a tinted chip, a prominent or coloured
+/// button): experimental glass leaves those on the classic glass, where they
+/// stay as bright as without it. White and grey tints are not colours.
+pub(crate) fn coloured(g: &Glass) -> bool {
+    let chroma = |c: Color| c.a >= 0.3 && c.r.max(c.g).max(c.b) - c.r.min(c.g).min(c.b) > 0.12;
+    g.material.tint.is_some_and(chroma) || g.shapes.iter().any(|s| s.tint.is_some_and(chroma))
 }
 
 /// The blur radius in pixels that gives a Gaussian blur of `sigma` pixels,
