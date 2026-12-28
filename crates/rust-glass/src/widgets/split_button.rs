@@ -337,15 +337,7 @@ impl SplitPillResponse {
             body.material.tint = Some(over(navy.alpha(strength * shade), base));
             body.material.tint_follow = lerp(body.material.tint_follow, 0.0, shade);
         }
-        // Experimental liquid glass puts the icons straight on the capsule, as
-        // iOS does: the discs are drawn only once the bar opens, and a press
-        // lights the capsule.
-        let bare = ui.ctx.theme.experimental_glass && t < 0.02;
-        if bare {
-            body.glow = [lead_gel.glow, trail_gel.glow].into_iter().flatten().max_by(|a, b| a.1.total_cmp(&b.1));
-            body.brightness = 0.02 * lead_gel.amount.max(trail_gel.amount).max(0.0);
-        }
-        let body_ink = ui.ctx.prepare_glass(id.with("body"), &mut body, true).surface().text_color();
+        ui.ctx.prepare_glass(id.with("body"), &mut body, true);
         ui.painter().glass(&body);
 
         // The discs, one piece of glass with whatever was added to them.
@@ -355,22 +347,16 @@ impl SplitPillResponse {
         };
         let pale = paper.is_some_and(|p| p.luma() > 0.5);
         let white = Color::WHITE.alpha(0.93);
-        let (lead_idle, trail_idle) = if ui.ctx.theme.experimental_glass {
-            // No discs at rest: they come in clear and whiten as the bar opens.
-            (Color::TRANSPARENT, Color::TRANSPARENT)
-        } else if pale {
+        let (lead_idle, trail_idle) = if pale {
             (Color::black(0.07), Color::black(0.05))
         } else {
             (Color::white(if dark { 0.82 } else { 0.9 }), Color::white(0.16))
         };
         let whiten = smoothstep(0.0, 0.7, t);
         let mut shapes = Vec::with_capacity(2 + self.shapes.len());
-        if !bare {
-            shapes.push(
-                GlassShape::new(lead_gel.rect, Corner::Capsule).tint(Some(disc(lead_idle, white, whiten))),
-            );
-        }
-        if presence > 0.02 && !bare {
+        shapes
+            .push(GlassShape::new(lead_gel.rect, Corner::Capsule).tint(Some(disc(lead_idle, white, whiten))));
+        if presence > 0.02 {
             let idle = trail_idle.fade(presence);
             shapes
                 .push(GlassShape::new(trail_gel.rect, Corner::Capsule).tint(Some(disc(idle, white, whiten))));
@@ -386,7 +372,7 @@ impl SplitPillResponse {
             .max_by(|a, b| a.1.total_cmp(&b.1));
         group.brightness = 0.02 * lead_gel.amount.max(trail_gel.amount).max(0.0);
         ui.painter().glass(&group);
-        let ink = if bare { body_ink } else { adapted.surface().text_color() };
+        let ink = adapted.surface().text_color();
 
         // The plus, which turns into a cross.
         let turn = ui.ctx.animate_bool(id.with("turn"), self.turned || expanded, Tuning::new(0.36, 0.9));
@@ -396,7 +382,7 @@ impl SplitPillResponse {
             for k in 0..2 {
                 let a = turn * FRAC_PI_4 + k as f32 * FRAC_PI_2;
                 let v = vec2(a.cos(), a.sin()) * 9.5 * lead_gel.scale;
-                p.line(c - v, c + v, 2.6, if bare { body_ink } else { Color::gray(0.1) });
+                p.line(c - v, c + v, 2.6, Color::gray(0.1));
             }
         }
 
