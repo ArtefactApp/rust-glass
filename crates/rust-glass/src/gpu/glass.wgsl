@@ -393,10 +393,13 @@ fn shade(g: Glass, p: vec2f) -> vec4f {
         // The end of the glass: a soft band where the surface curves away,
         // a shade darker on light glass and lighter on dark glass, so the
         // edge reads as the body turning rather than a drawn outline.
-        let band_w = max(min(g.inner_height * 0.55, f.half * 0.5), 2.0 * G.ppp);
-        let band = 1.0 - smoothstep(0.0, band_w, depth);
-        let toward = mix(vec3f(0.0), vec3f(1.0), g.tint.z);
-        c = mix(c, toward, band * band * mix(0.05, 0.0, g.tint.z) * op);
+        // Glass that only blurs (no rim, no dark line) has no end to show.
+        if (g.rim > 0.0 || g.dark_edge > 0.0) {
+            let band_w = max(min(g.inner_height * 0.55, f.half * 0.5), 2.0 * G.ppp);
+            let band = 1.0 - smoothstep(0.0, band_w, depth);
+            let toward = mix(vec3f(0.0), vec3f(1.0), g.tint.z);
+            c = mix(c, toward, band * band * mix(0.05, 0.0, g.tint.z) * op);
+        }
 
         // The specular rim: a fine line that fades softly into the body.
         let rw = max(g.rim_width, 0.9);

@@ -24,7 +24,13 @@ struct Page {
     /// Which menu to show: the reference's (`false`) or the context menu of
     /// `tempoo1.png` (`true`).
     context: bool,
+    /// A long labelled pill that opens a list (a combo box), as the curve
+    /// picker of the showcase, instead of the round button.
+    combo: Option<usize>,
 }
+
+/// Where the combo box goes in the `combo` scene.
+const COMBO: Rect = Rect { min: vec2(60.0, 110.0), max: vec2(290.0, 152.0) };
 
 const LOREM: &str = "Diffusion Transformers (DiTs) have demonstrated impressive performance and scalability in \
 image and video generation across diverse visual tasks. However, as demand for higher resolutions and longer video \
@@ -90,6 +96,13 @@ impl App for Page {
         ctx.theme.body_size = 17.0;
         ctx.theme.control_height = 42.0;
         self.background(ctx);
+        if let Some(sel) = self.combo.as_mut() {
+            let names = ["Drawer", "Standard", "Emphasized", "Ease in and out", "Linear"];
+            region(ctx, "combo", COMBO, |ui| {
+                ComboBox::new(sel, &names).width(COMBO.width()).show(ui);
+            });
+            return;
+        }
         let button = Rect::from_center_size(vec2(356.0, 63.0), vec2(42.0, 42.0));
         let mut picked = None;
         let context = self.context;
@@ -214,7 +227,8 @@ fn main() {
     if args.iter().any(|a| a == "low") {
         h.ctx.quality = Quality::Low;
     }
-    let mut app = Page { picked: Vec::new(), context };
+    let combo = args.iter().any(|a| a == "combo").then_some(0);
+    let mut app = Page { picked: Vec::new(), context, combo };
     let dt = 1.0 / fps;
     std::fs::create_dir_all(&dir).expect("create output directory");
     for sub in ["open", "close"] {
@@ -235,7 +249,7 @@ fn main() {
     h.settle(&mut app, 1.5);
     save(&h, w, hh, &format!("{dir}/rest.png"));
     let mut times = String::new();
-    let button = vec2(356.0, 63.0);
+    let button = if combo.is_some() { COMBO.center() } else { vec2(356.0, 63.0) };
     // Press, hold as long as in the reference (165 ms), release: the menu opens.
     let hold: f64 = std::env::var("MORPH_HOLD").ok().and_then(|v| v.parse().ok()).unwrap_or(0.165);
     h.step(&mut app, dt, &[Event::PointerMoved(button)]);

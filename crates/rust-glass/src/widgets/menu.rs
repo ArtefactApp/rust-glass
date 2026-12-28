@@ -446,8 +446,10 @@ impl<'a> MenuButton<'a> {
         let swell =
             ui.ctx.animate(r.id.with("swell"), (r.held && !reduce) as u32 as f32, Tuning::new(0.16, 0.86));
         let grow = SWELL * r.rect.height() * swell;
-        let shape =
-            Rect::from_center_size(gel.rect.center() + morph.offset, r.rect.size() + Vec2::splat(grow));
+        // After a fold it settles back from the lift the fold left, wobbling.
+        let size = r.rect.size() + Vec2::splat(grow);
+        let size = vec2(size.x * morph.scale.x, size.y * morph.scale.y);
+        let shape = Rect::from_center_size(gel.rect.center() + morph.offset, size);
         // Its shape now, swollen by the press as it may be: the drop sets off
         // from it, so the swell flows into the morph instead of snapping back.
         ui.ctx.set(r.id.with("shape"), Some((ui.ctx.frame, shape)));
@@ -476,7 +478,11 @@ impl<'a> MenuButton<'a> {
         // as iOS's does: the menu will take its place. A label is gone early
         // in the morph, a little later on solid glass. Both come back as the
         // fold joins the button.
-        let glyph = if has_text {
+        let glyph = if morph.folding {
+            // Folding back, the label or glyph waits until the fold has
+            // joined the button, then fades in as it comes into focus.
+            morph.glyph
+        } else if has_text {
             let gone = if self.tint.is_some() { 0.4 } else { 0.22 };
             1.0 - crate::geometry::smoothstep(0.0, gone, t)
         } else {
@@ -519,6 +525,12 @@ impl<'a> MenuButton<'a> {
         if self.chevron {
             let cx = if rtl { shape.min.x + 18.0 } else { shape.max.x - 18.0 };
             p.icon(vec2(cx, cy), 15.0, Icon::ChevronsUpDown, sec);
+        }
+        // Coming back into focus after a fold.
+        if morph.blur > 0.3 && glyph > 0.001 {
+            let w = if has_text { (content * k).min(shape.width() - 8.0) } else { 17.0 * k };
+            let br = Rect::from_center_size(vec2(shape.center().x, cy), vec2(w + 10.0, 26.0 * k));
+            p.blur(br, 8.0, morph.blur);
         }
         ui.focus_ring(r.id, shape, Corner::Capsule);
         // The menu grows out of the button at rest, not out of its press.
