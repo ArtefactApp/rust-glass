@@ -614,8 +614,9 @@ impl AppleGlass {
                     ((0.694, 0.98), (0.076, 0.36), 2.2, sigma)
                 } else {
                     // Least squares lines through the measured curves; small dark
-                    // glass is not affine.
-                    ((0.581, 1.015), (0.069, 0.522), lerp(0.9, 1.5, d), 2.6)
+                    // glass is not affine. Saturation fitted to red, green, yellow
+                    // and the two mixed colours with the shader's Rec. 709 model.
+                    ((0.581, 1.015), (0.069, 0.522), lerp(1.3, 1.5, d), 2.6)
                 };
                 let range = if reduce_transparency {
                     mix((0.935, 0.965), (0.07, 0.10))

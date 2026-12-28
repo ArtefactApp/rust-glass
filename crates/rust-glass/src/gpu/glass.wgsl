@@ -370,8 +370,14 @@ fn shade(g: Glass, p: vec2f) -> vec4f {
             }
         }
 
-        // Face: vibrancy, range compression, tint.
-        c = vibrance(c, mix(1.0, g.saturation, op));
+        // Face: vibrancy, range compression, tint. Apple saturates around
+        // Rec. 709 luma and lets a channel go below black before the range
+        // lifts it, which is how its large glass shows green as (103, 255, 103).
+        if (g.apple > 0.5) {
+            c = saturate709(c, mix(1.0, g.saturation, op));
+        } else {
+            c = vibrance(c, mix(1.0, g.saturation, op));
+        }
         let lum = luma(c);
         let lo = mix(0.0, g.face_lo, op);
         let hi = mix(1.0, g.face_hi, op);
