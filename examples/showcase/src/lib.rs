@@ -202,6 +202,8 @@ impl Showcase {
                 if self.wallpaper == art::WALLPAPERS.len() {
                     names.push("Dropped image");
                 }
+                let at = Rect::from_min_size(ui.next_pos(), vec2(width, ui.ctx.theme.control_height));
+                self.pages.marks.set("wallpaper picker", at);
                 ComboBox::new(&mut self.wallpaper, &names).width(width).show(ui);
             });
         });
@@ -303,6 +305,14 @@ pub(crate) fn allocations() -> u64 {
 /// Options of the showcase window.
 pub fn options() -> Options {
     Options { title: "rust-glass showcase".into(), size: (1180.0, 800.0), ..Default::default() }
+}
+
+/// Renders the fold of the sidebar's wallpaper picker frame by frame at
+/// `fps` frames per second into `dir` (PNG crops around the picker and a
+/// `times.txt`), in the motion style `style` (Calm, Normal, Bouncy, Jelly),
+/// for slow motion review. See `src/bin/fold.rs`.
+pub fn fold_capture(dir: &str, fps: f64, style: &str) -> Result<(), String> {
+    capture::fold(dir, fps, style)
 }
 
 /// Runs the showcase with command line `args`: a window, or one of the

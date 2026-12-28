@@ -464,6 +464,53 @@ pub fn preview(dir: &str) -> Result<(), String> {
     std::fs::write(format!("{dir}/crops.txt"), crops).map_err(|e| e.to_string())
 }
 
+/// The fold of the wallpaper picker, frame by frame: see
+/// [`crate::fold_capture`].
+pub(crate) fn fold(dir: &str, fps: f64, style: &str) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let mut rig = Rig::new(1770, 1170, 1.5)?;
+    let m = MotionStyle::PRESETS.iter().find(|p| p.0.eq_ignore_ascii_case(style)).map(|p| p.1);
+    rig.host.ctx.theme.motion = m;
+    rig.open(Page::Menus, PETALS);
+    let picker = rig.rect("wallpaper picker");
+    // Open it, let it land, then dismiss it with a press beside it.
+    rig.click(picker.center());
+    rig.step(&[Event::PointerMoved(vec2(900.0, 300.0))]);
+    rig.settle(1.5);
+    let outside = vec2(picker.max.x + 420.0, picker.center().y + 260.0);
+    let ppp = rig.host.ctx.pixels_per_point;
+    // The picker and the menu above or below it, within the window.
+    let (w, h) = rig.size();
+    let (wp, hp) = (w as f32 / ppp, h as f32 / ppp);
+    let top = (picker.center().y - 300.0).max(0.0);
+    let bottom = (picker.center().y + 300.0).min(hp);
+    let left = (picker.min.x - 20.0).max(0.0);
+    let right = (picker.max.x + 20.0).min(wp);
+    let (x0, y0) = ((left * ppp) as u32, (top * ppp) as u32);
+    let (cw, ch) = (((right - left) * ppp) as u32 & !1, ((bottom - top) * ppp) as u32 & !1);
+    let dt = 1.0 / fps;
+    let mut times = String::new();
+    let frames = (0.9 * fps) as usize;
+    for i in 0..frames {
+        let events = match i {
+            0 => vec![Event::PointerMoved(outside), Event::PointerDown],
+            1 => vec![Event::PointerUp],
+            _ => vec![],
+        };
+        rig.host.step(&mut rig.app, dt, &events);
+        let px = rig.host.pixels();
+        let mut out = Vec::with_capacity((cw * ch * 4) as usize);
+        for y in y0..y0 + ch {
+            let a = ((y * w + x0) * 4) as usize;
+            out.extend_from_slice(&px[a..a + (cw * 4) as usize]);
+        }
+        image::save_buffer(format!("{dir}/{i:04}.png"), &out, cw, ch, image::ColorType::Rgba8)
+            .map_err(|e| e.to_string())?;
+        times += &format!("close {i:04} {:.5}\n", i as f64 * dt);
+    }
+    std::fs::write(format!("{dir}/times.txt"), times).map_err(|e| e.to_string())
+}
+
 /// Renders motion as numbered frames, 60 per second, in `dir/NAME/`: the
 /// drops of the Lists page, button and tab presses in light and dark, and the
 /// album view opening. Frame timings of the album go to `dir/album.txt`.

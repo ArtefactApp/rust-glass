@@ -10,7 +10,7 @@ use crate::animation::{Spring, Spring2d, Tuning};
 use crate::context::{Context, Id, Response};
 use crate::geometry::{Rect, Vec2, vec2};
 use crate::material::Glass;
-use crate::motion::{fluid, glass, spring};
+use crate::motion::{MotionStyle, fluid, glass, spring};
 
 /// Returns how far an elastic edge gives when pulled by `distance`. The
 /// result approaches `limit` but never reaches it.
@@ -103,9 +103,25 @@ impl PressEffect {
     /// Like [`Self::update`]; with `long_press` a finger that rests blooms
     /// the control and plays [`Feel::Bloom`](crate::haptics::Feel::Bloom).
     pub fn update_with(ctx: &mut Context, r: &Response, strength: f32, long_press: bool) -> PressEffect {
+        let m = ctx.motion();
+        Self::update_styled(ctx, r, strength, long_press, m)
+    }
+
+    /// Like [`Self::update`], in the motion style `m` whatever style the user
+    /// chose, for a control that plays one motion in every style.
+    pub(crate) fn update_in(ctx: &mut Context, r: &Response, strength: f32, m: MotionStyle) -> PressEffect {
+        Self::update_styled(ctx, r, strength, false, m)
+    }
+
+    fn update_styled(
+        ctx: &mut Context,
+        r: &Response,
+        strength: f32,
+        long_press: bool,
+        m: MotionStyle,
+    ) -> PressEffect {
         let mut s: PressState = ctx.get(r.id);
         let (dt, now) = (ctx.dt, ctx.time);
-        let m = ctx.motion();
         let rest = r.rect;
         let (w, h) = (rest.width().max(1.0), rest.height().max(1.0));
         let motion = if ctx.theme.reduce_motion { 0.0 } else { strength };

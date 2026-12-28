@@ -5,9 +5,11 @@
 //! menu's and a drop falls out of it towards where the menu goes, hanging
 //! from the button by a neck that drains; the drop grows into the menu
 //! while its corners stay round, overshoots a little and settles. Closing,
-//! the content fades at once, the glass clears, the body sags away from the
-//! button for a moment and is then drawn back into it, joined by a neck as
-//! the button reappears.
+//! the content fades at once and the glass turns back into the button's in
+//! one crossfade over the whole fold; the body sags away from the button for
+//! a moment and is then drawn back into it, joined by a neck as the button
+//! reappears, pushed a little past its place, from where it settles once and
+//! comes to rest exactly. The morph plays the same in every motion style.
 
 use crate::animation::{Spring2d, Tuning};
 use crate::color::Color;
@@ -68,10 +70,9 @@ struct PopupState {
     gone_at: f64,
     /// Frame in which it opened, so the opening click does not close it.
     born: u64,
-    /// When the last fold landed in the button and the way it was going,
-    /// for the button's settle after it, see [`morph_button`].
-    landed_at: f64,
-    landed_dir: Vec2,
+    /// The way the last fold pushed the button, for the button's settle
+    /// after it, see [`morph_button`].
+    fold_dir: Vec2,
     /// When the last fold began, for what the button shows of itself after
     /// it, see [`morph_button`].
     fold_since: f64,
@@ -124,19 +125,14 @@ const HEAD_TO: f32 = 0.26;
 const ABSORB_FROM: f32 = 0.18;
 const ABSORB_TO: f32 = 0.30;
 /// After a fold the button sits this far past its place, in points, and
-/// settles back on this spring.
+/// settles back in this time, once, without a swing, coming to rest exactly.
 const SETTLE_LIFT: f32 = 4.5;
-const SETTLE_RESPONSE: f32 = 0.35;
+const SETTLE_TIME: f32 = 0.30;
 /// The button's glyph or label comes back once the fold has joined it,
 /// fading in and coming into focus as the button settles.
 const GLYPH_FROM: f32 = 0.25;
 const GLYPH_TO: f32 = 0.38;
 const GLYPH_BLUR: f32 = 3.0;
-/// The jelly of the button as the fold lands in it: taller, then squatter,
-/// then round, as a drop that lands.
-const JELLY: f32 = 0.06;
-const JELLY_PERIOD: f32 = 0.13;
-const JELLY_DECAY: f32 = 0.11;
 
 /// A painter above the morph of the popup `id`, for the label of a button
 /// that has handed its glass over (see [`hand_over`]): under the morph's
@@ -173,20 +169,39 @@ pub fn hand_over(ctx: &mut Context, id: Id) -> bool {
 
 /// The look of the glass of a button that has handed it over: its material
 /// and its shade over what is behind it. The morph lands in exactly that, so
-/// the button takes its glass back without a step in color or shade.
+/// the button takes its glass back without a step in color or shade. A
+/// button that is a fill on a glass surface has a material that draws just
+/// that fill.
 #[derive(Clone, Copy)]
 struct Look {
     frame: u64,
     material: Material,
     darkness: f32,
     shadow_boost: f32,
+    fill: bool,
 }
 
 /// Called by a button that has handed its glass over (see [`hand_over`]),
 /// every frame, with the material and the prepared glass it would draw.
 pub fn publish_look(ctx: &mut Context, id: Id, material: Material, glass: &Glass) {
-    let look =
-        Look { frame: ctx.frame, material, darkness: glass.darkness, shadow_boost: glass.shadow_boost };
+    let look = Look {
+        frame: ctx.frame,
+        material,
+        darkness: glass.darkness,
+        shadow_boost: glass.shadow_boost,
+        fill: false,
+    };
+    ctx.set(id.with("look"), Some(look));
+}
+
+/// Like [`publish_look`], for a button that is a fill of `color` on a glass
+/// surface rather than glass of its own. The morph turns into that fill as
+/// it folds, and the button's fill takes over from it as the two meet (see
+/// [`MorphButton::base`]).
+pub(crate) fn publish_fill(ctx: &mut Context, id: Id, color: Color) {
+    let mut material = Material::blur(0.0).tinted(color);
+    material.tint_follow = 0.0;
+    let look = Look { frame: ctx.frame, material, darkness: 0.0, shadow_boost: 0.0, fill: true };
     ctx.set(id.with("look"), Some(look));
 }
 
@@ -210,81 +225,76 @@ pub fn popup_progress(ctx: &mut Context, id: Id) -> f32 {
 }
 
 /// What a button whose popup morphs out of it shows of itself: how much of
-/// its glyph or label, from 0 to 1, and how blurred it is, in points; how far
-/// its glass is pushed from its place and how it is squashed right after a
-/// fold. `folding` is set from the start of a fold until all of that is over.
+/// its glyph or label, from 0 to 1, and how blurred it is, in points; how
+/// much of its fill shows under the morph, from 0 to 1 (see
+/// [`publish_fill`]); and how far the fold pushes it from its place.
+/// `folding` is set from the start of a fold until the glyph is back.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct MorphButton {
     pub glyph: f32,
     pub blur: f32,
+    pub base: f32,
     pub offset: Vec2,
-    pub scale: Vec2,
     pub folding: bool,
 }
 
 /// See [`MorphButton`]. The glyph is gone while the popup is out and comes
 /// back once the fold has joined the button, fading in as it comes into
-/// focus; the button settles back from where the fold pushed it, wobbling
-/// like jelly.
+/// focus. A fill comes back under the morph as the morph, by then in the
+/// fill's look, takes the rest of its body in and fades over it. The button
+/// is pushed a little past its place as the fold joins it and settles back
+/// once, without a swing, coming to rest exactly; nothing of it moves after
+/// that.
 pub(crate) fn morph_button(ctx: &mut Context, id: Id) -> MorphButton {
     let s: PopupState = ctx.get(id.with("popup"));
     let now = ctx.time;
     let open = ctx.popup_open(id);
     let reduce = ctx.theme.reduce_motion;
-    let mut out =
-        MorphButton { glyph: 1.0, blur: 0.0, offset: Vec2::ZERO, scale: Vec2::splat(1.0), folding: false };
+    let mut out = MorphButton { glyph: 1.0, blur: 0.0, base: 1.0, offset: Vec2::ZERO, folding: false };
     if s.live && s.close == Close::Gone {
         out.glyph = ((now - s.gone_at) / 0.150).clamp(0.0, 1.0) as f32;
+        out.base = out.glyph;
         return out;
     }
     if (s.live && s.close == Close::No) || open {
         out.glyph = 0.0;
+        out.base = 0.0;
         return out;
     }
     let t = (now - s.fold_since) as f32;
-    if s.fold_since <= 0.0 || !(0.0..1.2).contains(&t) {
+    if s.fold_since <= 0.0 || !(0.0..=HEAD_TO + SETTLE_TIME).contains(&t) {
         return out;
     }
     let k = smoothstep(GLYPH_FROM, GLYPH_TO, t);
     out.glyph = if reduce { smoothstep(0.1, 0.25, t) } else { k };
     out.blur = if reduce { 0.0 } else { GLYPH_BLUR * (1.0 - k) };
+    out.base = if s.live { smoothstep(ABSORB_FROM, ABSORB_TO, t) } else { 1.0 };
     out.folding = t < GLYPH_TO + 0.02;
-    if !s.live && !reduce {
-        out.offset = s.landed_dir * head_lift(t);
-        let j = jelly(t);
-        out.scale = vec2(1.0 - j, 1.0 + j);
+    if !reduce {
+        out.offset = s.fold_dir * head_lift(t);
     }
-    if t < 1.0 {
-        ctx.request_repaint();
-    }
+    ctx.request_repaint();
     out
 }
 
-/// `size` made taller by `j` of itself and narrower by as much.
-fn squash(size: Vec2, j: f32) -> Vec2 {
-    vec2(size.x * (1.0 - j), size.y * (1.0 + j))
-}
-
-/// How much taller than wide the button is as the fold lands in it, at `t`
-/// seconds into the fold: a swing that dies out in a few tenths.
-fn jelly(t: f32) -> f32 {
-    let u = t - HEAD_TO;
-    if u <= 0.0 {
-        return JELLY * smoothstep(HEAD_FROM, HEAD_TO, t);
-    }
-    JELLY * (-u / JELLY_DECAY).exp() * (std::f32::consts::TAU * u / JELLY_PERIOD).cos()
+/// How far the morph's look has turned from the menu's back into the
+/// button's, from 0 to 1, at `t` seconds into the fold: one smooth crossfade
+/// over the whole fold, which ends with no speed left as the fold lands, so
+/// the button takes over without a step in tint, blur, rim or shadow.
+fn fold_back(t: f32) -> f32 {
+    smoothstep(0.0, ABSORB_TO, t)
 }
 
 /// How far the closing has pushed the button past its place, in points, at
 /// `t` seconds into the fold: nothing until the fold joins it, then the
-/// lift, from which it settles.
+/// lift, from which it settles back once, as a critically damped spring
+/// would, but coming to rest exactly, at a set time, with no speed left.
 fn head_lift(t: f32) -> f32 {
     if t < HEAD_TO {
         SETTLE_LIFT * smoothstep(HEAD_FROM + 0.05, HEAD_TO, t)
     } else {
-        let w = std::f32::consts::TAU / SETTLE_RESPONSE;
-        let u = t - HEAD_TO;
-        SETTLE_LIFT * (1.0 + w * u) * (-w * u).exp()
+        let x = ((t - HEAD_TO) / SETTLE_TIME).min(1.0);
+        SETTLE_LIFT * (1.0 - x).powi(3) * (1.0 + 3.0 * x)
     }
 }
 
@@ -337,8 +347,7 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
                 anchor,
                 screen: ctx.screen.size(),
                 born: ctx.frame,
-                landed_at: s.landed_at,
-                landed_dir: s.landed_dir,
+                fold_dir: s.fold_dir,
                 fold_since: s.fold_since,
                 ..Default::default()
             };
@@ -455,9 +464,7 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
     }
 
     let body = Rect::from_center_size(s.center.value(), s.body.value().max(Vec2::splat(1.0)));
-    let folding = s.close == Close::Dismissed || s.close == Close::Chosen;
-    let j = if folding && !reduce { jelly(t) } else { 0.0 };
-    let joined = Rect::from_center_size(head, squash(anchor.size(), j));
+    let joined = Rect::from_center_size(head, anchor.size());
     let body = if absorb > 0.0 { body.lerp(&joined, absorb) } else { body };
     let body_size = body.size();
     let half_min = body_size.x.min(body_size.y) * 0.5;
@@ -498,12 +505,16 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
     let menu = ctx.theme.menu;
     let mut mat = menu;
     let closing = matches!(s.close, Close::Dismissed | Close::Chosen);
+    // Folding, its look turns back into the button's in one crossfade over
+    // the whole fold: tint, blur, rim, outline and shadow together.
+    let back = if closing { fold_back(t) } else { 0.0 };
     // It starts as the button, in the user's glass style, and becomes a menu
     // that reads in every style: a Lite or Crystal menu would not.
-    mat.style_response = 1.0 - form;
+    mat.style_response = if closing { lerp(1.0 - s.close_form, 1.0, back) } else { 1.0 - form };
     if closing {
-        // Folding, it keeps its frost, so nothing behind it reads through
-        // while it shrinks; it turns into the button's glass as it joins it.
+        // Folding, it keeps its frost as it sets off, so nothing behind it
+        // reads through while it is large, and clears into the button's
+        // glass as it shrinks.
         mat.blur = menu.blur * lerp(0.35, 1.0, s.close_form);
     } else {
         let frost = smoothstep(0.085, 0.245, t);
@@ -522,13 +533,26 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
         let solid = match s.close {
             Close::No if s.drips => 1.0 - smoothstep(0.0, 0.16, t),
             Close::No => 0.0,
-            _ => smoothstep(HEAD_FROM, HEAD_TO, t),
+            _ => back,
         };
         mat = mat.lerp(&crate::widgets::button::tinted(mat, c), solid);
     }
     // Out of a button the morph is the button from the start; out of nothing
-    // (a context menu at the finger) it fades in as it grows.
-    let presence = if from_button { 1.0 } else { popup_presence(t / 0.6) } * gone.clamp(0.0, 1.0);
+    // (a context menu at the finger) it fades in as it grows, and out as it
+    // folds. Folding into a button that is a fill, it is in the fill's look
+    // by the time it takes the rest of its body in, and fades out over the
+    // fill coming back under it.
+    let look = if from_button {
+        ctx.get::<Option<Look>>(id.with("look")).filter(|l| l.frame + 1 >= ctx.frame)
+    } else {
+        None
+    };
+    let presence = match (from_button, closing) {
+        (true, true) if look.is_some_and(|l| l.fill) => 1.0 - absorb,
+        (true, _) => 1.0,
+        (false, false) => popup_presence(t / 0.6),
+        (false, true) => 1.0 - back,
+    } * gone.clamp(0.0, 1.0);
 
     // The shapes: the body; while it drips, what is left of the button, and a
     // smaller drop between the two that makes the body taper towards the
@@ -569,8 +593,7 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
             // A small round drop first, whatever the button's shape, so a long
             // pill does not squash in from nothing.
             let seed = Vec2::splat(anchor.width().min(anchor.height()) * 0.5);
-            let j = jelly(t);
-            let size = squash(seed.lerp(anchor.size(), grow), j);
+            let size = seed.lerp(anchor.size(), grow);
             shapes.push(GlassShape::new(Rect::from_center_size(at, size), Corner::Capsule));
         }
     }
@@ -583,30 +606,22 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
     }
     let mut g = Glass::group(shapes, mat).fuse(fuse).presence(presence);
     g.cast_shadow = true;
-    let button_look = if closing { smoothstep(HEAD_FROM, HEAD_TO, t) } else { 0.0 };
-    g.outline = MENU_OUTLINE * presence * (1.0 - button_look);
+    g.outline = MENU_OUTLINE * presence * (1.0 - back);
     let a = ctx.prepare_glass(key, &mut g, false);
     // At the button's end it is the button's glass exactly: its material,
     // tint and shade over what is behind it. Without it the button, taking
     // its glass back, changed color a moment after the fold landed (a color
-    // swatch went dark, Crystal glass went to Default and back).
-    if from_button
-        && let Some(look) = ctx.get::<Option<Look>>(id.with("look"))
-        && look.frame + 1 >= ctx.frame
+    // swatch went dark, Crystal glass went to Default and back). Opening, it
+    // is the menu's glass from the first frame, as on iOS.
+    if let Some(look) = look
+        && back > 0.0
     {
-        // Opening, it is the menu's glass from the first frame, as on iOS.
-        let k = match s.close {
-            Close::No => 0.0,
-            _ => smoothstep(HEAD_FROM, HEAD_TO, t),
-        };
-        if k > 0.0 {
-            let mut button = look.material;
-            // The menu's shadow goes as the button's glass comes back.
-            button.shadow = mat.shadow * (1.0 - k);
-            g.material = g.material.lerp(&button, k);
-            g.darkness += (look.darkness - g.darkness) * k;
-            g.shadow_boost += (look.shadow_boost - g.shadow_boost) * k;
-        }
+        let mut button = look.material;
+        // The menu's shadow goes as the button's glass comes back.
+        button.shadow = 0.0;
+        g.material = g.material.lerp(&button, back);
+        g.darkness += (look.darkness - g.darkness) * back;
+        g.shadow_boost += (look.shadow_boost - g.shadow_boost) * back;
     }
     ctx.painter(layer, Rect::EVERYTHING).glass(&g);
 
@@ -719,11 +734,12 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
         s.size = used;
         ctx.request_repaint();
     }
+    if closing {
+        // The button goes on settling from where the fold pushes it.
+        s.fold_dir = if reduce { Vec2::ZERO } else { head_dir };
+    }
     if finished {
         s.live = false;
-        // The button goes on settling from where the fold left it.
-        s.landed_at = now - (t - HEAD_TO).max(0.0) as f64;
-        s.landed_dir = if reduce { Vec2::ZERO } else { head_dir };
         if s.close == Close::Chosen {
             s.deliver = s.chosen.take();
         }
@@ -1047,5 +1063,49 @@ mod tests {
         r.tap(vec2(300.0, 300.0));
         r.wait(24);
         assert!(r.shapes().iter().all(|s| s.height() < 80.0), "folded: {:?}", r.shapes());
+    }
+
+    #[test]
+    fn the_fold_settles_once_and_then_nothing_moves() {
+        // In every motion style alike, the button the menu folds back into
+        // keeps its size, comes back towards its place in every frame and
+        // never goes away from it again, and is exactly at rest once the
+        // settle is over, with nothing moving after that.
+        let mut runs = Vec::new();
+        for (name, style) in crate::motion::MotionStyle::PRESETS {
+            let mut r = Rig::new(4);
+            r.ctx.theme.motion = Some(style);
+            r.wait(3);
+            r.tap(r.menu.center());
+            r.wait(60);
+            r.tap(vec2(300.0, 300.0));
+            let rest = r.menu;
+            let mut trail = Vec::new();
+            for _ in 0..60 {
+                r.frame(&[]);
+                let near = |s: &Rect| (s.center() - rest.center()).length();
+                let s = r.shapes().into_iter().min_by(|a, b| near(a).total_cmp(&near(b))).unwrap();
+                trail.push(s);
+            }
+            // The fold has landed by 0.3 s; the settle is over by 0.56 s.
+            let landed = &trail[20..];
+            let lift = (landed[0].center() - rest.center()).length();
+            assert!(lift > 1.0, "{name}: the fold pushed the button past its place: {lift}");
+            for w in landed.windows(2) {
+                let (a, b) = (w[0], w[1]);
+                assert!((b.size() - rest.size()).length() < 1e-3, "{name}: the button keeps its size: {b:?}");
+                let (da, db) = ((a.center() - rest.center()).length(), (b.center() - rest.center()).length());
+                assert!(db <= da + 1e-4, "{name}: never away from its place again: {da} then {db}");
+            }
+            for s in &trail[36..] {
+                assert!((s.center() - rest.center()).length() < 1e-4, "{name}: at rest: {s:?} for {rest:?}");
+            }
+            runs.push(trail);
+        }
+        for run in &runs[1..] {
+            for (a, b) in run.iter().zip(&runs[0]) {
+                assert!((a.center() - b.center()).length() < 1e-4 && (a.size() - b.size()).length() < 1e-4);
+            }
+        }
     }
 }
