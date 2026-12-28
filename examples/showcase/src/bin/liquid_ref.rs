@@ -46,6 +46,15 @@ fn background(name: &str) -> Option<Vec<u8>> {
                     "hstripes" => bw((y / S).is_multiple_of(2)),
                     "split" => bw(x < W / 2),
                     "colorbars" => bars[((x * 8 / W) as usize).min(7)],
+                    // The position code: x and y as a 96 pt triangle wave in
+                    // red and green, coarse x in blue.
+                    "posenc" => {
+                        let tri = |v: u32| {
+                            let t = (v as f32 / S as f32 / 96.0).fract();
+                            (255.0 * (1.0 - (2.0 * t - 1.0).abs())).round() as u8
+                        };
+                        [tri(x), tri(y), (255.0 * x as f32 / (W - 1) as f32).round() as u8]
+                    }
                     "gradient" => {
                         let r = (255.0 * x as f32 / (W - 1) as f32).round() as u8;
                         let g = (255.0 * y as f32 / (H - 1) as f32).round() as u8;

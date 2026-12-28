@@ -590,10 +590,11 @@ impl AppleGlass {
         let d = darkness.clamp(0.0, 1.0);
         let mix = |a: (f32, f32), b: (f32, f32)| (lerp(a.0, b.0, d), lerp(a.1, b.1, d));
         let large = min_dim >= Self::LARGE;
-        // The band is 0.3 of the smaller side, at most 19 pt, and bends about
-        // 2.3 times its width at the outline (43 pt on large glass).
-        let depth = (0.3 * min_dim).min(19.0);
-        let refraction = 2.3 * depth;
+        // The band is a third of the smaller side, at most 20 pt, and bends
+        // about 2.3 times its width at the outline, at most 43 pt (fitted to
+        // the bend decoded through clear glass of 24 to 160 pt).
+        let depth = (0.33 * min_dim).min(20.0);
+        let refraction = (2.3 * depth).min(43.0);
         match self {
             AppleGlass::Clear => {
                 let range = if reduce_transparency {

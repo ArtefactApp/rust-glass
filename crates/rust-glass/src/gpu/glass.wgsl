@@ -63,7 +63,7 @@ struct Glass {
     contrast: f32,      // strength of the Increase Contrast border
     pad0: f32,          // drawn at full resolution throughout (read on the CPU)
     outline: f32,       // strength of a fine outline, weaker towards the light
-    pad2: f32,
+    apple: f32,         // 1: Apple's Liquid Glass profiles (experimental glass)
 };
 
 struct GShape {
@@ -166,9 +166,17 @@ fn bevel(t: f32) -> f32 {
     return 1.0 - sqrt(max(1.0 - u * u, 0.0));
 }
 
+// Apple's bend, measured through clear glass: (1 - t)^2.4 across the band.
+fn apple_profile(t: f32) -> f32 {
+    return pow(1.0 - clamp(t, 0.0, 1.0), 2.4);
+}
+
 // Displacement along the outward normal at `depth` pixels below the outline.
 // `w` widens the curved part for one color.
 fn lens(g: Glass, depth: f32, side: f32, w: f32) -> f32 {
+    if (g.apple > 0.5) {
+        return -g.inner_amount * apple_profile(depth / max(g.inner_height, 0.5));
+    }
     let wide = clamp(1.0 + 1.5 * w, 0.4, 3.0);
     var d = g.outer_amount * bevel(depth / max(g.outer_height, 0.5))
         - g.inner_amount * mix(1.0, side, g.tint.x) * bevel(depth / max(g.inner_height * wide, 0.5));
