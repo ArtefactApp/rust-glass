@@ -234,6 +234,10 @@ pub(crate) struct MorphButton {
     pub base: f32,
     pub offset: Vec2,
     pub folding: bool,
+    /// Opening, how far the morph's body has carried the label from its
+    /// place: the label travels with it as it fades, as it comes back with
+    /// the fold on the close.
+    pub travel: Vec2,
 }
 
 /// See [`MorphButton`]. The glyph is gone while the popup is out and comes
@@ -248,7 +252,8 @@ pub(crate) fn morph_button(ctx: &mut Context, id: Id) -> MorphButton {
     let now = ctx.time;
     let open = ctx.popup_open(id);
     let reduce = ctx.theme.reduce_motion;
-    let mut out = MorphButton { glyph: 1.0, blur: 0.0, base: 1.0, offset: Vec2::ZERO, folding: false };
+    let mut out =
+        MorphButton { glyph: 1.0, blur: 0.0, base: 1.0, offset: Vec2::ZERO, folding: false, travel: Vec2::ZERO };
     if s.live && s.close == Close::Gone {
         out.glyph = ((now - s.gone_at) / 0.150).clamp(0.0, 1.0) as f32;
         out.base = out.glyph;
@@ -257,6 +262,9 @@ pub(crate) fn morph_button(ctx: &mut Context, id: Id) -> MorphButton {
     if (s.live && s.close == Close::No) || open {
         out.glyph = 0.0;
         out.base = 0.0;
+        if s.live && s.close == Close::No && !reduce {
+            out.travel = s.center.value() - s.anchor.center();
+        }
         return out;
     }
     let t = (now - s.fold_since) as f32;

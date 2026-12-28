@@ -315,7 +315,8 @@ impl Widget for Button<'_> {
             _ => 1.0 - crate::geometry::smoothstep(0.0, 0.22, morph),
         };
         let color = color.fade(shown);
-        let c = face.center();
+        // Opening, the label rides on the morph as it fades.
+        let c = face.center() + fold.map_or(Vec2::ZERO, |f| f.travel);
         let total = (tw + gap + iw) * gel.scale;
         let mut x = c.x - total * 0.5;
         // Handed over, the label is drawn over the morph, which is the button.

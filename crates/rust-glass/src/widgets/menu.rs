@@ -458,7 +458,8 @@ impl<'a> MenuButton<'a> {
         // make it hop to and fro as the button comes to rest.
         let ppp = ui.ctx.pixels_per_point;
         let step = vec2((morph.offset.x * ppp).trunc(), (morph.offset.y * ppp).trunc()) / ppp;
-        let face = Rect::from_center_size(gel.rect.center() + step, size);
+        // Opening, the label rides on the morph as it fades.
+        let face = Rect::from_center_size(gel.rect.center() + step + morph.travel, size);
         // Its shape now, swollen by the press as it may be: the drop sets off
         // from it, so the swell flows into the morph instead of snapping back.
         ui.ctx.set(r.id.with("shape"), Some((ui.ctx.frame, shape)));

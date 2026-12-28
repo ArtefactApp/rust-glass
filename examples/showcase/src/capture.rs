@@ -511,6 +511,45 @@ pub(crate) fn fold(dir: &str, fps: f64, style: &str) -> Result<(), String> {
     std::fs::write(format!("{dir}/times.txt"), times).map_err(|e| e.to_string())
 }
 
+/// Renders the opening of the wallpaper picker and of the options menu of
+/// the Menus page, frame by frame at 120 per second, cropped round the
+/// button: `dir/NAME/NNNN.png`.
+pub(crate) fn open(dir: &str) -> Result<(), String> {
+    for name in ["wallpaper picker", "options menu"] {
+        let out_dir = format!("{dir}/{}", name.replace(' ', "_"));
+        std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
+        let mut rig = Rig::new(1770, 1170, 1.5)?;
+        rig.open(Page::Menus, PETALS);
+        let button = rig.rect(name);
+        let ppp = rig.host.ctx.pixels_per_point;
+        let (w, h) = rig.size();
+        let (wp, hp) = (w as f32 / ppp, h as f32 / ppp);
+        let (left, right) = ((button.min.x - 40.0).max(0.0), (button.max.x + 160.0).min(wp));
+        let (top, bottom) = ((button.center().y - 200.0).max(0.0), (button.center().y + 200.0).min(hp));
+        let (x0, y0) = ((left * ppp) as u32, (top * ppp) as u32);
+        let (cw, ch) = (((right - left) * ppp) as u32 & !1, ((bottom - top) * ppp) as u32 & !1);
+        let away = vec2(button.max.x + 420.0, button.max.y + 300.0);
+        rig.press(button.center());
+        for i in 0..36 {
+            let events = match i {
+                0 => vec![Event::PointerUp],
+                1 => vec![Event::PointerMoved(away)],
+                _ => vec![],
+            };
+            rig.host.step(&mut rig.app, 1.0 / 120.0, &events);
+            let px = rig.host.pixels();
+            let mut out = Vec::with_capacity((cw * ch * 4) as usize);
+            for y in y0..y0 + ch {
+                let a = ((y * w + x0) * 4) as usize;
+                out.extend_from_slice(&px[a..a + (cw * 4) as usize]);
+            }
+            image::save_buffer(format!("{out_dir}/{i:04}.png"), &out, cw, ch, image::ColorType::Rgba8)
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
 /// Renders motion as numbered frames, 60 per second, in `dir/NAME/`: the
 /// drops of the Lists page, button and tab presses in light and dark, and the
 /// album view opening. Frame timings of the album go to `dir/album.txt`.

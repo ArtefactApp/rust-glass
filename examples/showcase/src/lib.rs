@@ -315,6 +315,11 @@ pub fn fold_capture(dir: &str, fps: f64, style: &str) -> Result<(), String> {
     capture::fold(dir, fps, style)
 }
 
+/// Renders the opening of two morph buttons frame by frame (see `capture::open`).
+pub fn open_capture(dir: &str) -> Result<(), String> {
+    capture::open(dir)
+}
+
 /// Runs the showcase with command line `args`: a window, or one of the
 /// renders and measurements described at the top of this file.
 pub fn main_with_args(args: Vec<String>) {
