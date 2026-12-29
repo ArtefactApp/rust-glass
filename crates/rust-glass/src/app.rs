@@ -712,6 +712,10 @@ impl<A: App> Host<A> {
         for c in std::mem::take(&mut self.ctx.host_commands) {
             match c {
                 HostCommand::Copy(s) => self.copy(s),
+                HostCommand::Magnify(_at) => {
+                    #[cfg(target_os = "android")]
+                    crate::android::magnify(&self.android, _at);
+                }
                 HostCommand::Haptic(feel) => {
                     let now = Instant::now();
                     let recent =

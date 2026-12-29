@@ -300,6 +300,11 @@ pub(crate) fn set_dark(app: &AndroidApp, dark: bool) {
 }
 
 /// Plays the haptic feel with code `feel` (see `haptics::Feel`).
+pub(crate) fn magnify(app: &AndroidApp, at: Option<(i32, i32)>) {
+    let (x, y) = at.unwrap_or((-1, -1));
+    call_activity_ints(app, "glassMagnify", &[x, y]);
+}
+
 pub(crate) fn haptic(app: &AndroidApp, feel: i32) {
     call_activity_ints(app, "glassFeel", &[feel]);
 }

@@ -273,6 +273,9 @@ pub enum HostCommand {
     Haptic(crate::haptics::Feel),
     /// Play `count` ticks, `gap` milliseconds apart, rising in strength: a
     /// fan of items spilling out.
+    /// Shows the system's text magnifier over a point in window pixels, or
+    /// puts it away.
+    Magnify(Option<(i32, i32)>),
     HapticCascade {
         /// Number of ticks.
         count: u32,
@@ -1910,6 +1913,14 @@ impl Context {
     }
 
     /// Puts `text` on the clipboard.
+    /// Shows the system's text magnifier over `at`, in points, while a
+    /// selection is dragged, and puts it away on `None`. Android has one;
+    /// elsewhere this does nothing.
+    pub fn magnify(&mut self, at: Option<Vec2>) {
+        let px = at.map(|p| ((p.x * self.pixels_per_point) as i32, (p.y * self.pixels_per_point) as i32));
+        self.host_commands.push(HostCommand::Magnify(px));
+    }
+
     pub fn copy_text(&mut self, text: impl Into<String>) {
         self.host_commands.push(HostCommand::Copy(text.into()));
     }

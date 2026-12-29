@@ -628,6 +628,27 @@ public class GlassActivity extends GameActivity {
         playConstant(HapticFeedbackConstants.CLOCK_TICK, false);
     }
 
+    private android.widget.Magnifier magnifier;
+
+    /** The system's text magnifier over (x, y) of the surface; a negative x puts it away. */
+    public void glassMagnify(final int x, final int y) {
+        runOnUiThread(() -> {
+            if (android.os.Build.VERSION.SDK_INT < 28) {
+                return;
+            }
+            if (x < 0) {
+                if (magnifier != null) {
+                    magnifier.dismiss();
+                }
+                return;
+            }
+            if (magnifier == null) {
+                magnifier = new android.widget.Magnifier(mSurfaceView);
+            }
+            magnifier.show(x, y);
+        });
+    }
+
     /** The view's haptic constant, at most one per 90 ms unless {@code always}. */
     private void playConstant(int constant, boolean always) {
         long now = android.os.SystemClock.uptimeMillis();

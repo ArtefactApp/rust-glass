@@ -222,6 +222,12 @@ pub fn popup_progress(ctx: &mut Context, id: Id) -> f32 {
     }
 }
 
+/// How opaque a button that is a flat fill draws it while its menu is out or
+/// folding: it crosses over with the morph, as the library's own buttons do.
+pub fn fill_alpha(ctx: &mut Context, id: Id) -> f32 {
+    if hand_over(ctx, id) { morph_button(ctx, id).base } else { 1.0 }
+}
+
 /// How opaque a button that morphs into its menu draws its own symbol: it
 /// fades as the menu opens (gone by `gone` of the way), and on the close it
 /// waits for the glass to land, so symbol and glass come back together.
