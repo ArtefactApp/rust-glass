@@ -176,7 +176,13 @@ impl PressEffect {
         let settle = spring(1.0, 1400.0);
         let (settling, reduce) = (s.settling, ctx.theme.reduce_motion);
         let calm = |tu: Tuning| if reduce { Tuning::new(tu.response.min(0.25), 1.0) } else { tu };
-        let t = |d: f32, k: f32| if settling { settle } else { calm(m.spring(d, k)) };
+        let theirs = ctx.theme.legacy_glass;
+        let t = |d: f32, k: f32| match (settling, theirs) {
+            (true, _) => settle,
+            // Legacy glass springs as theirs: damping 0.5, stiffness 300.
+            (false, true) => calm(spring(0.5, 300.0)),
+            (false, false) => calm(m.spring(d, k)),
+        };
         let fixed = |k: f32| if settling { settle } else { calm(m.spring_fixed(1.0, k)) };
         let mut moving =
             s.press.step(held as u32 as f32, if held { t(0.66, 620.0) } else { t(0.50, 380.0) }, dt);
@@ -206,6 +212,7 @@ impl PressEffect {
         }
         ctx.set(r.id, s);
 
+        let legacy = ctx.theme.legacy_glass && h <= 72.0;
         // The swell, the lean towards a dragging finger and the jelly.
         let (press_k, stretch_k) = (m.press() * motion, m.stretch() * motion);
         let press = s.press.value;
@@ -235,26 +242,39 @@ impl PressEffect {
         // springing back past it and the jelly dip are cut at rest size,
         // their swell above it stays.
         let (scale_x, scale_y) = if held { (scale_x, scale_y) } else { (scale_x.max(1.0), scale_y.max(1.0)) };
+        let (lean, scale_x, scale_y) = if legacy {
+            let lean = vec2(side * (0.05 * o.x / side).tanh(), side * (0.05 * o.y / side).tanh());
+            let grow = 1.0 + 4.0 / h * press;
+            let x = grow + 4.0 / h * (angle.cos() * o.x / long_side).abs() * (w / h).min(1.0);
+            let y = grow + 4.0 / h * (angle.sin() * o.y / long_side).abs() * (h / w).min(1.0);
+            (lean, x, y)
+        } else {
+            (lean, scale_x, scale_y)
+        };
         let rect = Rect::from_center_size(rest.center() + lean, vec2(w * scale_x, h * scale_y));
         let active = moving || held || s.press.value.abs() > 1e-4;
 
         let bloom_glow = s.bloom_glow.value.clamp(0.0, 1.0);
         let glow = s.glow.value.clamp(0.0, 1.0);
-        let light = 0.15 * glow + 0.10 * bloom_glow;
+        let light = if legacy { 0.15 * press.clamp(0.0, 1.0) } else { 0.15 * glow + 0.10 * bloom_glow };
         let stretch_at = vec2(rect.width() / w, rect.height() / h);
         PressEffect {
             // Exact at rest, so edges stay on whole pixels.
             rect: if active { rect } else { rest },
             // Content follows the swell, not the jelly.
-            scale: 1.0 + (scale - 1.0).max(0.0) * 0.6,
+            scale: if legacy { 1.0 + 4.0 / h * press.max(0.0) } else { 1.0 + (scale - 1.0).max(0.0) * 0.6 },
             amount: press,
             hover: s.hover.value,
             bend: (lean.x * 0.018).clamp(-0.4, 0.4),
             glow: (light > 0.002 && strength > 0.0).then(|| {
                 (rect.center() + vec2(s.glow_at.x * stretch_at.x, s.glow_at.y * stretch_at.y), light)
             }),
-            glow_radius: side * (1.5 + 0.5 * bloom_glow),
-            wash: if strength > 0.0 { 0.08 * glow + 0.05 * bloom_glow } else { 0.0 },
+            glow_radius: side * if legacy { 1.5 } else { 1.5 + 0.5 * bloom_glow },
+            wash: match (strength > 0.0, legacy) {
+                (false, _) => 0.0,
+                (true, true) => 0.08 * press.clamp(0.0, 1.0),
+                (true, false) => 0.08 * glow + 0.05 * bloom_glow,
+            },
             bloom: s.expand.value,
             bloomed: s.bloomed && s.expand.value >= 0.5,
         }

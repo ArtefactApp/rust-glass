@@ -56,6 +56,13 @@ pub struct Theme {
     /// Lifted thumbs, the tab bar's blob and plain blurs do not change. Off
     /// by default; with it off nothing changes.
     pub experimental_glass: bool,
+    /// Legacy liquid glass: the transparent and surface buttons of
+    /// Kyant0/AndroidLiquidGlass, in place of the materials. Coloured glass
+    /// keeps its own look.
+    pub legacy_glass: bool,
+    /// How much white (black in dark) legacy glass lays over what is behind:
+    /// 0 is their transparent button, 0.3 their surface button.
+    pub legacy_surface: f32,
     /// Clear to tinted, from 0 to 1, as iOS 27's Liquid Glass setting: read
     /// only while [`Self::experimental_glass`] is on. 0.5, the default, is
     /// Apple's glass as measured; 0 is clearer than Apple's clear glass, 1 a
@@ -118,6 +125,8 @@ impl Default for Theme {
             haptics: true,
             rtl: false,
             experimental_glass: false,
+            legacy_glass: false,
+            legacy_surface: 0.3,
             experimental_tint: 0.5,
             experimental_refraction: 1.0,
             experimental_depth: 1.0,

@@ -238,6 +238,8 @@ pub(crate) struct Paint {
     /// the theme's clear material, which turns into Apple's clear glass,
     /// whether the theme is dark, and the clear-to-tinted setting.
     pub apple: Option<(crate::material::Material, bool, f32)>,
+    /// Legacy glass, when on: its surface, and whether it is dark.
+    pub legacy: Option<(f32, bool)>,
     /// Experimental glass's refraction and depth multipliers.
     pub apple_bend: (f32, f32),
     /// The cached layers of the frame.
@@ -968,6 +970,15 @@ impl Painter<'_> {
         if self.hidden || g.presence <= 0.001 || g.shapes.is_empty() || self.opacity <= 0.001 {
             return;
         }
+        if let Some((surface, dark)) = self.paint.legacy
+            && g.material.style_response >= 0.5
+            && !g.classic
+            && !coloured(g)
+            && is_button(g)
+        {
+            self.legacy_glass(g, surface, dark);
+            return;
+        }
         if let Some((clear, _, _)) = self.paint.apple
             && g.material.style_response >= 0.5
             && !g.classic
@@ -1129,6 +1140,83 @@ impl Painter<'_> {
         l.glasses.push((inst, g.stat_key));
     }
 
+    /// Paints `g` as legacy glass (see
+    /// [`Theme::legacy_glass`](crate::Theme::legacy_glass)): the shader has its
+    /// numbers, so only the shape, the surface and the press go along.
+    fn legacy_glass(&mut self, g: &Glass, surface: f32, dark: bool) {
+        let s = self.paint.ppp;
+        let presence = g.presence * self.opacity;
+        let start = self.paint.data.gshapes.len() as u32;
+        for sh in &g.shapes {
+            let size = sh.rect.size().max(Vec2::splat(0.5));
+            let (rad, n) = sh.corner.resolve(size);
+            let c = sh.rect.center();
+            self.paint.data.gshapes.push(GShapeInst {
+                center: [c.x * s, c.y * s],
+                half: [size.x * 0.5 * s, size.y * 0.5 * s],
+                radius: [rad.x * s, rad.y * s],
+                power: n,
+                pad: 0.0,
+                tint: [0.0; 4],
+            });
+        }
+        let bounds = g.bounds();
+        // Three sigmas of the 24 point shadow, and its drop.
+        let grow = 48.0;
+        let c = bounds.center();
+        let (glow_at, glow) = g.glow.unwrap_or((c, 0.0));
+        let glow_radius = g.glow_radius.unwrap_or_else(|| bounds.height() * 1.5);
+        // Android's blur of 2 points, as the deviation it draws.
+        let sigma = 0.57735 * 2.0 * s + 0.5;
+        let inst = GlassInst {
+            bounds: self.px(bounds.expand(grow)),
+            clip: self.px(self.clip),
+            tint: [0.0, 0.0, if dark { 1.0 } else { 0.0 }, 0.0],
+            shape_start: start,
+            shape_count: g.shapes.len() as u32,
+            mask: self.mask,
+            fuse: g.fuse * s,
+            inner_amount: 24.0 * s,
+            inner_height: 12.0 * s,
+            outer_amount: 0.0,
+            outer_height: 0.0,
+            dispersion: 0.0,
+            blur: apple_blur_px(sigma),
+            magnify: 1.0,
+            opacity: presence,
+            face_lo: surface,
+            face_hi: 1.0,
+            saturation: 1.5,
+            light_bend: 0.0,
+            rim: 0.5,
+            rim_width: s,
+            dark_edge: 0.0,
+            light_spill: 0.0,
+            inner_glow: 0.0,
+            inner_shadow: 0.0,
+            brightness: g.brightness,
+            rim_base: 0.0,
+            pinch: 0.0,
+            pinch_width: 0.0,
+            origin: [c.x * s, c.y * s],
+            // Theirs always casts one.
+            shadow: 0.1 * presence,
+            shadow_radius: 24.0 * s,
+            shadow_y: 4.0 * s,
+            shadow_tint: 0.0,
+            glow_pos: [glow_at.x * s, glow_at.y * s],
+            glow: glow * presence,
+            glow_radius: glow_radius * s,
+            interior: [0.0; 4],
+            contrast: 0.0,
+            // Full resolution; the last number picks the legacy shading.
+            pad: [1.0, 0.0, 2.0],
+        };
+        let l = &mut self.paint.layers[self.layer];
+        l.order.push((true, l.glasses.len() as u32, ImageId(0)));
+        l.glasses.push((inst, g.stat_key));
+    }
+
     /// Paints `g` as Apple's glass of `kind`, for its size and darkness (see
     /// [`Theme::experimental_glass`](crate::Theme::experimental_glass)). The
     /// material gives only its tint and its shadow.
@@ -1235,6 +1323,15 @@ impl Painter<'_> {
         l.order.push((true, l.glasses.len() as u32, ImageId(0)));
         l.glasses.push((inst, g.stat_key));
     }
+}
+
+/// Whether `g` is button shaped: one capsule or disc no taller than a bar.
+/// Legacy glass is their button; cards, sheets and menus keep their own.
+fn is_button(g: &Glass) -> bool {
+    let [sh] = g.shapes.as_slice() else { return false };
+    let size = sh.rect.size();
+    let radius = sh.corner.resolve(size).0;
+    size.y <= 72.0 && radius.y >= size.y * 0.5 - 0.5
 }
 
 /// Whether `g` carries a colour (a tinted chip, a prominent or coloured

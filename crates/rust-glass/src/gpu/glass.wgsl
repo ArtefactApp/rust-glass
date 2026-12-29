@@ -288,8 +288,96 @@ fn fs(in: VOut) -> @location(0) vec4f {
     return shade(g, p) * mask_coverage(g.mask, p) * clip_coverage(g.clip, p);
 }
 
+// Legacy liquid glass: the buttons of Kyant0/AndroidLiquidGlass (Apache-2.0),
+// their numbers in points: saturation 1.5, blur 2, lens 12 by 24, a half point
+// rim lit from two corners, and a 24 point shadow 4 down at 10 %.
+fn erf_step(x: f32) -> f32 {
+    // The normal distribution's cumulative, by Abramowitz and Stegun 7.1.25.
+    let z = abs(x) * 0.70710678;
+    let t = 1.0 / (1.0 + 0.47047 * z);
+    let e = 1.0 - t * (0.3480242 - t * (0.0958798 - t * 0.7478556)) * exp(-z * z);
+    return select(0.5 - 0.5 * e, 0.5 + 0.5 * e, x >= 0.0);
+}
+
+fn sd_rounded(c: vec2f, half: vec2f, r: f32) -> f32 {
+    let q = abs(c) - (half - vec2f(r));
+    return length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - r;
+}
+
+fn grad_rounded(c: vec2f, half: vec2f, r: f32) -> vec2f {
+    let q = abs(c) - (half - vec2f(r));
+    if (q.x >= 0.0 || q.y >= 0.0) {
+        return sign(c) * normalize(max(q, vec2f(0.0)) + vec2f(1e-6, 0.0));
+    }
+    let x = step(q.y, q.x);
+    return sign(c) * vec2f(x, 1.0 - x);
+}
+
+fn legacy(g: Glass, p: vec2f) -> vec4f {
+    let s = gshapes[g.shape_start];
+    let half = s.half;
+    let radius = min(s.radius.x, min(half.x, half.y));
+    let centred = p - s.center;
+    let d = sd_rounded(centred, half, radius);
+    let cov = edge_aa(d);
+
+    var under = vec4f(0.0);
+    if (cov < 1.0 && g.shadow > 0.0) {
+        let sigma = 0.57735 * 24.0 * G.ppp + 0.5;
+        let c = centred - vec2f(0.0, 4.0 * G.ppp);
+        // The blur of the capsule, as the rounded box's across times down.
+        let wide = half.x - radius * 0.11;
+        let ax = erf_step((c.x + wide) / sigma) - erf_step((c.x - wide) / sigma);
+        let ay = erf_step((c.y + half.y) / sigma) - erf_step((c.y - half.y) / sigma);
+        under = vec4f(0.0, 0.0, 0.0, 0.1 * clamp(ax * ay, 0.0, 1.0) * g.opacity);
+    }
+    if (cov <= 0.0) {
+        return under;
+    }
+
+    let grad_radius = min(radius * 1.5, min(half.x, half.y));
+    let grad = grad_rounded(centred, half, grad_radius);
+
+    // The lens: the outer 12 points show the backdrop from up to 24 further in.
+    let height = 12.0 * G.ppp;
+    var q = p;
+    if (-d < height) {
+        let x = 1.0 - max(-d, 0.0) / height;
+        let bend = 1.0 - sqrt(max(1.0 - x * x, 0.0));
+        q = p - bend * 24.0 * G.ppp * g.opacity * normalize(grad + vec2f(1e-6, 0.0));
+    }
+    var c = sample_bg(q, g.blur);
+    let grey = dot(c, vec3f(0.213, 0.715, 0.072));
+    c = clamp(mix(vec3f(grey), c, 1.5), vec3f(0.0), vec3f(1.0));
+
+    // The surface: `face_lo` of white, or of black in dark glass.
+    c = mix(c, vec3f(1.0 - g.tint.z), g.face_lo);
+
+    // The press: an even wash and a soft light under the finger.
+    c = c + vec3f(g.brightness);
+    if (g.glow > 0.001) {
+        let r = max(g.glow_radius, 1.0);
+        c = c + vec3f(g.glow * smoothstep(r, r * 0.5, length(p - g.glow_pos)));
+    }
+    c = min(c, vec3f(1.0));
+
+    // The rim: a stroke inside the outline, softened by a quarter point.
+    let w = ceil(0.5 * G.ppp);
+    let soft = 0.57735 * 0.25 * G.ppp + 0.5;
+    let depth = max(-d, 0.0);
+    let band = erf_step((w - depth) / soft) - erf_step((-w - depth) / soft);
+    let lit = abs(dot(grad, vec2f(0.70710678, 0.70710678)));
+    c = min(c + vec3f(0.5 * lit * band), vec3f(1.0));
+
+    let a = cov * smoothstep(0.0, 0.25, g.opacity);
+    return vec4f(c * a, a) + under * (1.0 - a);
+}
+
 // The glass at pixel `p`, premultiplied, before masks and clip.
 fn shade(g: Glass, p: vec2f) -> vec4f {
+    if (g.apple > 1.5) {
+        return legacy(g, p);
+    }
     let f = field(g.shape_start, g.shape_count, g.fuse, p);
     let d = f.d;
     let n = f.n;
