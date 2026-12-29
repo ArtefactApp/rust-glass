@@ -970,8 +970,10 @@ impl Painter<'_> {
         if self.hidden || g.presence <= 0.001 || g.shapes.is_empty() || self.opacity <= 0.001 {
             return;
         }
+        // Every glass, menus and morphs included, so nothing changes material
+        // half way through a motion. A flat fill (no blur) stays a fill.
         if let Some((surface, dark)) = self.paint.legacy
-            && g.material.style_response >= 0.5
+            && g.material.blur > 0.05
             && !g.classic
             && !coloured(g)
         {
