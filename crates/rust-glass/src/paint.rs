@@ -971,9 +971,10 @@ impl Painter<'_> {
             return;
         }
         // Every glass, menus and morphs included, so nothing changes material
-        // half way through a motion. A flat fill (no blur) stays a fill.
+        // half way through a motion. A plain blur or fill, with no bend and no
+        // rim, is not glass and stays as it is.
         if let Some((surface, dark)) = self.paint.legacy
-            && g.material.blur > 0.05
+            && (g.material.refraction > 0.01 || g.material.rim > 0.001)
             && !g.classic
             && !coloured(g)
         {
