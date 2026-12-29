@@ -196,7 +196,7 @@ pub fn publish_look(ctx: &mut Context, id: Id, material: Material, glass: &Glass
 /// surface rather than glass of its own. The morph turns into that fill as
 /// it folds, and the button's fill takes over from it as the two meet (see
 /// [`MorphButton::base`]).
-pub(crate) fn publish_fill(ctx: &mut Context, id: Id, color: Color) {
+pub fn publish_fill(ctx: &mut Context, id: Id, color: Color) {
     let mut material = Material::blur(0.0).tinted(color);
     material.tint_follow = 0.0;
     let look = Look { frame: ctx.frame, material, darkness: 0.0, shadow_boost: 0.0, fill: true };
