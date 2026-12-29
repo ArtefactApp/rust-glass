@@ -1271,6 +1271,11 @@ impl Painter<'_> {
         let (glow_at, glow) = g.glow.unwrap_or((c, 0.0));
         let glow_radius =
             g.glow_radius.unwrap_or_else(|| (bounds.width().max(bounds.height()) * 0.5).clamp(22.0, 70.0));
+        // Light regular glass over light content shows a dark hairline round
+        // it (the bar buttons on the owner's iPhone): the rim, a screen
+        // blend, cannot show there.
+        let hairline = if kind == AppleGlass::Regular { APPLE_HAIRLINE * (1.0 - d.clamp(0.0, 1.0)) } else { 0.0 };
+        let outline = g.outline.max(hairline);
         let inst = GlassInst {
             bounds: self.px(bounds.expand(grow + g.fuse * 0.3)),
             clip: self.px(self.clip),
@@ -1317,7 +1322,7 @@ impl Painter<'_> {
             interior: [0.0; 4],
             contrast: 0.0,
             // The last flag asks the shader for Apple's profiles.
-            pad: [if g.full_resolution { 1.0 } else { 0.0 }, 0.0, 1.0],
+            pad: [if g.full_resolution { 1.0 } else { 0.0 }, outline.clamp(0.0, 1.0), 1.0],
         };
         let l = &mut self.paint.layers[self.layer];
         l.order.push((true, l.glasses.len() as u32, ImageId(0)));
@@ -1341,6 +1346,11 @@ pub(crate) fn coloured(g: &Glass) -> bool {
     let chroma = |c: Color| c.a >= 0.3 && c.r.max(c.g).max(c.b) - c.r.min(c.g).min(c.b) > 0.12;
     g.material.tint.is_some_and(chroma) || g.shapes.iter().any(|s| s.tint.is_some_and(chroma))
 }
+
+/// Strength of the hairline round light regular Apple glass, fitted to the
+/// owner's iPhone (Preview's bar buttons over a page): about a fifth darker
+/// than the glass at the edge turned from the light.
+const APPLE_HAIRLINE: f32 = 0.4;
 
 /// The blur radius in pixels that gives a Gaussian blur of `sigma` pixels,
 /// as measured from rendered edges.

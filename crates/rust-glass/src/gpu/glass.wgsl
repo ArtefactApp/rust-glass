@@ -566,7 +566,8 @@ fn shade(g: Glass, p: vec2f) -> vec4f {
         // on light glass and light on dark, fading where the edge faces the
         // light and the rim catches it.
         if (g.outline > 0.0) {
-            let w = max(G.ppp, 1.0);
+            // Apple's is a hairline, a device pixel or so.
+            let w = select(max(G.ppp, 1.0), max(0.4 * G.ppp, 1.0), g.apple > 0.5);
             let line_a = 1.0 - smoothstep(w - 0.6, w + 0.6, sd);
             let tone = vec3f(smoothstep(0.3, 0.7, g.tint.z));
             c = mix(c, tone, line_a * 0.55 * g.outline * (1.0 - 0.8 * near) * op);

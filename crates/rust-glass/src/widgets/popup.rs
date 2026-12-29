@@ -390,6 +390,10 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
         s.from = s.from.translate(moved);
     }
     s.anchor = anchor;
+    // Where the morph leaves from and folds back into: the anchor, or the
+    // control a menu placed elsewhere grows out of (see [`popup_from`]).
+    let home: Option<(u64, Rect)> = ctx.get(id.with("home"));
+    let home = home.filter(|h| h.0 + 1 >= ctx.frame).map_or(anchor, |h| h.1);
     let size = if s.size == Vec2::ZERO { vec2(width, 60.0) } else { s.size };
     // Below the button if it fits, otherwise above, clear of system bars and
     // of the keyboard. A menu taller than that shows as much as fits, and
@@ -410,9 +414,9 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
     // Folding back, the body comes from the menu's side and pushes the
     // button a little past its place, from where the two settle together.
     // Pushed straight up or down, the way the menu lies from the button.
-    let head_dir = vec2(0.0, if anchor.center().y <= full.center().y { -1.0 } else { 1.0 });
+    let head_dir = vec2(0.0, if home.center().y <= full.center().y { -1.0 } else { 1.0 });
     let lift = if reduce { 0.0 } else { head_lift(t) };
-    let head = anchor.center() + head_dir * lift;
+    let head = home.center() + head_dir * lift;
     let moving = match s.close {
         Close::No => {
             s.kick = false;
@@ -432,10 +436,10 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
             let run = if reduce { dt } else { (t - CLOSE_DELAY).clamp(0.0, dt) };
             if run > 0.0 {
                 if std::mem::take(&mut s.kick) && !reduce {
-                    kick_towards(&mut s.center, anchor.center(), CLOSE_KICK, -1.0, tc);
+                    kick_towards(&mut s.center, home.center(), CLOSE_KICK, -1.0, tc);
                 }
                 let a = s.center.step_within(head, tc, run, BODY_REST);
-                let b = s.body.step_within(anchor.size(), ts, run, BODY_REST);
+                let b = s.body.step_within(home.size(), ts, run, BODY_REST);
                 a | b
             } else {
                 true
@@ -470,7 +474,7 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
     }
 
     let body = Rect::from_center_size(s.center.value(), s.body.value().max(Vec2::splat(1.0)));
-    let joined = Rect::from_center_size(head, anchor.size());
+    let joined = Rect::from_center_size(head, home.size());
     let body = if absorb > 0.0 { body.lerp(&joined, absorb) } else { body };
     let body_size = body.size();
     let half_min = body_size.x.min(body_size.y) * 0.5;
@@ -502,7 +506,7 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
     if open && !young && s.close == Close::No {
         ctx.interact(key.with("catch"), Rect::EVERYTHING, Rect::EVERYTHING, layer, Sense::Hover);
     }
-    ctx.interact(key.with("block"), body.union(anchor), Rect::EVERYTHING, layer, Sense::Hover);
+    ctx.interact(key.with("block"), body.union(home), Rect::EVERYTHING, layer, Sense::Hover);
 
     // The glass: the menu's from the first frame, white over what is behind
     // it; it frosts as it forms. Closing, the frost goes at once and the
@@ -598,8 +602,8 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
             let at = tip.lerp(head, smoothstep(HEAD_FROM, HEAD_FROM + 0.05, t));
             // A small round drop first, whatever the button's shape, so a long
             // pill does not squash in from nothing.
-            let seed = Vec2::splat(anchor.width().min(anchor.height()) * 0.5);
-            let size = seed.lerp(anchor.size(), grow);
+            let seed = Vec2::splat(home.width().min(home.height()) * 0.5);
+            let size = seed.lerp(home.size(), grow);
             shapes.push(GlassShape::new(Rect::from_center_size(at, size), Corner::Capsule));
         }
     }
@@ -752,11 +756,27 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
     }
     ctx.set(key, s);
     if open && !young && s.close == Close::No {
-        let outside = ctx.pressed_outside(body.union(anchor));
+        let outside = ctx.pressed_outside(body.union(home));
         if outside || ctx.input.take_key(Key::Escape) {
             ctx.set_popup(id, false);
         }
     }
+}
+
+/// [`popup`] for a control whose menu is placed by `anchor` but grows out of
+/// `home` and folds back into it, as a title's menu drops from beside the
+/// title. The control publishes `home` as its shape, and calls
+/// [`hand_over`] and, having no glass of its own, [`publish_plain`].
+pub fn popup_from(ctx: &mut Context, id: Id, anchor: Rect, home: Rect, width: f32, f: impl FnOnce(&mut Ui)) {
+    ctx.set(id.with("home"), Some((ctx.frame, home)));
+    popup(ctx, id, anchor, width, f);
+}
+
+/// Called every frame, while its menu is out, by a control that has no glass
+/// of its own (a title) and has handed its morph over: the fold clears and
+/// fades as it lands rather than turning into glass that is not there.
+pub fn publish_plain(ctx: &mut Context, id: Id) {
+    publish_fill(ctx, id, Color::TRANSPARENT);
 }
 
 /// Space above the first row and below the last, in points.
