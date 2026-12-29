@@ -222,6 +222,12 @@ pub fn popup_progress(ctx: &mut Context, id: Id) -> f32 {
     }
 }
 
+/// How far the folding menu has nudged its button past its place: a button
+/// drawn by hand moves by this, as the library's own do, or the two part.
+pub fn fold_offset(ctx: &mut Context, id: Id) -> Vec2 {
+    morph_button(ctx, id).offset
+}
+
 /// How opaque a button that is a flat fill draws it while its menu is out or
 /// folding: it crosses over with the morph, as the library's own buttons do.
 pub fn fill_alpha(ctx: &mut Context, id: Id) -> f32 {
