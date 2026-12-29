@@ -94,6 +94,7 @@ pub struct MenuItem<'a> {
     destructive: bool,
     chevron: bool,
     disabled: bool,
+    expands: Option<bool>,
 }
 
 impl<'a> MenuItem<'a> {
@@ -107,7 +108,15 @@ impl<'a> MenuItem<'a> {
             destructive: false,
             chevron: false,
             disabled: false,
+            expands: None,
         }
+    }
+    /// A row that opens its group of rows in place, as iOS's submenus do:
+    /// its chevron turns down while `open`, and a tap on it reports at once
+    /// and keeps the menu out.
+    pub fn expands(mut self, open: bool) -> Self {
+        self.expands = Some(open);
+        self
     }
     /// Shows `icon` before the label, in a column of its own.
     pub fn icon(mut self, icon: Icon) -> Self {
@@ -160,9 +169,16 @@ impl Widget for MenuItem<'_> {
             if self.checked {
                 n.selected(true);
             }
+            if let Some(open) = self.expands {
+                n.expanded(open);
+            }
         }
         if self.disabled {
             r.clicked = false;
+        } else if self.expands.is_some() {
+            if r.clicked {
+                ui.ctx.haptic(crate::haptics::Feel::Tap);
+            }
         } else {
             menu_click(ui, &mut r, self.destructive);
         }
@@ -171,7 +187,7 @@ impl Widget for MenuItem<'_> {
         let full = ui.layout_text(self.label, &st);
         let s = ui.layout_text(self.shortcut, &TextStyle::new(ui.ctx.theme.caption_size));
         let start = if self.icon.is_some() { LABEL_X } else { LABEL_X_PLAIN } * k;
-        let trail = self.chevron || self.checked;
+        let trail = self.chevron || self.checked || self.expands.is_some();
         // What the row needs besides its label: the icon column, the
         // shortcut, the chevron or check, and the room at the far edge.
         let end = if trail { TRAIL_X * k + 10.0 } else { END_PAD * k }
@@ -212,6 +228,8 @@ impl Widget for MenuItem<'_> {
         if trail {
             let icon = if self.checked {
                 Icon::Check
+            } else if self.expands == Some(true) {
+                Icon::ChevronDown
             } else if rtl {
                 Icon::ChevronLeft
             } else {
