@@ -19,14 +19,15 @@ use crate::widgets::popup::{
 };
 use crate::widgets::press::PressEffect;
 
-/// Height of a row at the iOS body size, in points.
-const ROW_HEIGHT: f32 = 37.5;
+/// Height of a row at the iOS body size, in points (iOS 26 on an iPhone,
+/// measured: 40 between rows).
+const ROW_HEIGHT: f32 = 40.0;
 /// Middle of the leading icon, from the menu's edge, in points.
-const ICON_X: f32 = 35.0;
+const ICON_X: f32 = 39.3;
 /// Size of a row's icon, in points.
 const ICON_SIZE: f32 = 20.0;
 /// Where labels start after an icon, and without one, from the menu's edge.
-const LABEL_X: f32 = 57.0;
+const LABEL_X: f32 = 64.2;
 const LABEL_X_PLAIN: f32 = 20.0;
 /// Middle of a trailing chevron or check, from the menu's far edge.
 const TRAIL_X: f32 = 27.0;
@@ -34,8 +35,8 @@ const TRAIL_X: f32 = 27.0;
 const END_PAD: f32 = 20.0;
 /// A divider: room above and below its line, and how far the line stays
 /// from the menu's edges, in points.
-const DIVIDER_GAP: f32 = 9.6;
-const DIVIDER_INSET: f32 = 22.0;
+const DIVIDER_GAP: f32 = 10.7;
+const DIVIDER_INSET: f32 = 24.3;
 /// Quick actions: the height of a cell, the room at the menu's edges, and
 /// where the icon and the label sit from the top of the cell, in points.
 const ACTION_HEIGHT: f32 = 49.0;
