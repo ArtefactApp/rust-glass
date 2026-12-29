@@ -337,11 +337,11 @@ fn legacy(g: Glass, p: vec2f) -> vec4f {
         let wide = half.x - radius * 0.11;
         let ax = erf_step((c.x + wide) / sigma) - erf_step((c.x - wide) / sigma);
         let ay = erf_step((c.y + half.y) / sigma) - erf_step((c.y - half.y) / sigma);
-        var cast = ax * ay;
+        var fall = ax * ay;
         if (!one_shape) {
-            cast = erf_step(-field_d(g.shape_start, g.shape_count, g.fuse, p - vec2f(0.0, 4.0 * G.ppp)) / sigma);
+            fall = erf_step(-field_d(g.shape_start, g.shape_count, g.fuse, p - vec2f(0.0, 4.0 * G.ppp)) / sigma);
         }
-        under = vec4f(0.0, 0.0, 0.0, 0.1 * clamp(cast, 0.0, 1.0) * g.opacity);
+        under = vec4f(0.0, 0.0, 0.0, 0.1 * clamp(fall, 0.0, 1.0) * g.opacity);
     }
     if (cov <= 0.0) {
         return under;
