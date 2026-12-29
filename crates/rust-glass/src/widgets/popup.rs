@@ -222,6 +222,15 @@ pub fn popup_progress(ctx: &mut Context, id: Id) -> f32 {
     }
 }
 
+/// How opaque a button that morphs into its menu draws its own symbol: it
+/// fades as the menu opens (gone by `gone` of the way), and on the close it
+/// waits for the glass to land, so symbol and glass come back together.
+pub fn glyph_alpha(ctx: &mut Context, id: Id, gone: f32) -> f32 {
+    let t = popup_progress(ctx, id);
+    let m = morph_button(ctx, id);
+    if m.folding { m.glyph } else { (1.0 - crate::geometry::smoothstep(0.0, gone, t)).min(m.glyph) }
+}
+
 /// What a button whose popup morphs out of it shows of itself: how much of
 /// its glyph or label, from 0 to 1, and how blurred it is, in points; how
 /// much of its fill shows under the morph, from 0 to 1 (see
