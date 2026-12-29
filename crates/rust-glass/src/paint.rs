@@ -974,7 +974,6 @@ impl Painter<'_> {
             && g.material.style_response >= 0.5
             && !g.classic
             && !coloured(g)
-            && is_button(g)
         {
             self.legacy_glass(g, surface, dark);
             return;
@@ -1147,8 +1146,10 @@ impl Painter<'_> {
         let s = self.paint.ppp;
         let presence = g.presence * self.opacity;
         let start = self.paint.data.gshapes.len() as u32;
+        let mut side = 0.0f32;
         for sh in &g.shapes {
             let size = sh.rect.size().max(Vec2::splat(0.5));
+            side = side.max(size.x.min(size.y));
             let (rad, n) = sh.corner.resolve(size);
             let c = sh.rect.center();
             self.paint.data.gshapes.push(GShapeInst {
@@ -1160,14 +1161,19 @@ impl Painter<'_> {
                 tint: [0.0; 4],
             });
         }
+        // From their button to their dialog as the glass grows, continuously,
+        // so a button morphing into a menu never changes material at a step.
+        let t = crate::geometry::smoothstep(56.0, 180.0, side);
+        let mix = |a: f32, b: f32| a + (b - a) * t;
+        let surface = mix(surface, if dark { 0.4 } else { 0.6 });
         let bounds = g.bounds();
         // Three sigmas of the 24 point shadow, and its drop.
         let grow = 48.0;
         let c = bounds.center();
         let (glow_at, glow) = g.glow.unwrap_or((c, 0.0));
         let glow_radius = g.glow_radius.unwrap_or_else(|| bounds.height() * 1.5);
-        // Android's blur of 2 points, as the deviation it draws.
-        let sigma = 0.57735 * 2.0 * s + 0.5;
+        // Android's blur of 2 points (16 in their dialog), as the deviation it draws.
+        let sigma = 0.57735 * mix(2.0, 16.0) * s + 0.5;
         let inst = GlassInst {
             bounds: self.px(bounds.expand(grow)),
             clip: self.px(self.clip),
@@ -1176,8 +1182,8 @@ impl Painter<'_> {
             shape_count: g.shapes.len() as u32,
             mask: self.mask,
             fuse: g.fuse * s,
-            inner_amount: 24.0 * s,
-            inner_height: 12.0 * s,
+            inner_amount: mix(24.0, 48.0) * s,
+            inner_height: mix(12.0, 24.0) * s,
             outer_amount: 0.0,
             outer_height: 0.0,
             dispersion: 0.0,
@@ -1194,7 +1200,7 @@ impl Painter<'_> {
             light_spill: 0.0,
             inner_glow: 0.0,
             inner_shadow: 0.0,
-            brightness: g.brightness,
+            brightness: g.brightness + if dark { 0.0 } else { 0.08 * t },
             rim_base: 0.0,
             pinch: 0.0,
             pinch_width: 0.0,
@@ -1328,15 +1334,6 @@ impl Painter<'_> {
         l.order.push((true, l.glasses.len() as u32, ImageId(0)));
         l.glasses.push((inst, g.stat_key));
     }
-}
-
-/// Whether `g` is button shaped: one capsule or disc no taller than a bar.
-/// Legacy glass is their button; cards, sheets and menus keep their own.
-fn is_button(g: &Glass) -> bool {
-    let [sh] = g.shapes.as_slice() else { return false };
-    let size = sh.rect.size();
-    let radius = sh.corner.resolve(size).0;
-    size.y <= 72.0 && radius.y >= size.y * 0.5 - 0.5
 }
 
 /// Whether `g` carries a colour (a tinted chip, a prominent or coloured

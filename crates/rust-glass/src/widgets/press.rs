@@ -245,8 +245,9 @@ impl PressEffect {
         let (lean, scale_x, scale_y) = if legacy {
             let lean = vec2(side * (0.05 * o.x / side).tanh(), side * (0.05 * o.y / side).tanh());
             let grow = 1.0 + 4.0 / h * press;
-            let x = grow + 4.0 / h * (angle.cos() * o.x / long_side).abs() * (w / h).min(1.0);
-            let y = grow + 4.0 / h * (angle.sin() * o.y / long_side).abs() * (h / w).min(1.0);
+            // Bounded: a long drag (or a scroll begun here) must not pull it into a tall pill.
+            let x = grow + 4.0 / h * (angle.cos() * o.x / long_side).abs().min(1.0) * (w / h).min(1.0);
+            let y = grow + 4.0 / h * (angle.sin() * o.y / long_side).abs().min(1.0) * (h / w).min(1.0);
             (lean, x, y)
         } else {
             (lean, scale_x, scale_y)

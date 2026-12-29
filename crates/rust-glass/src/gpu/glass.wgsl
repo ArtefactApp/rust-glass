@@ -318,7 +318,15 @@ fn legacy(g: Glass, p: vec2f) -> vec4f {
     let half = s.half;
     let radius = min(s.radius.x, min(half.x, half.y));
     let centred = p - s.center;
-    let d = sd_rounded(centred, half, radius);
+    // Fused or split shapes take the field's distance and normal.
+    let one_shape = g.shape_count == 1u;
+    var d = sd_rounded(centred, half, radius);
+    var normal = vec2f(0.0);
+    if (!one_shape) {
+        let f = field(g.shape_start, g.shape_count, g.fuse, p);
+        d = f.d;
+        normal = f.n;
+    }
     let cov = edge_aa(d);
 
     var under = vec4f(0.0);
@@ -329,22 +337,29 @@ fn legacy(g: Glass, p: vec2f) -> vec4f {
         let wide = half.x - radius * 0.11;
         let ax = erf_step((c.x + wide) / sigma) - erf_step((c.x - wide) / sigma);
         let ay = erf_step((c.y + half.y) / sigma) - erf_step((c.y - half.y) / sigma);
-        under = vec4f(0.0, 0.0, 0.0, 0.1 * clamp(ax * ay, 0.0, 1.0) * g.opacity);
+        var cast = ax * ay;
+        if (!one_shape) {
+            cast = erf_step(-field_d(g.shape_start, g.shape_count, g.fuse, p - vec2f(0.0, 4.0 * G.ppp)) / sigma);
+        }
+        under = vec4f(0.0, 0.0, 0.0, 0.1 * clamp(cast, 0.0, 1.0) * g.opacity);
     }
     if (cov <= 0.0) {
         return under;
     }
 
     let grad_radius = min(radius * 1.5, min(half.x, half.y));
-    let grad = grad_rounded(centred, half, grad_radius);
+    var grad = normal;
+    if (one_shape) {
+        grad = grad_rounded(centred, half, grad_radius);
+    }
 
     // The lens: the outer 12 points show the backdrop from up to 24 further in.
-    let height = 12.0 * G.ppp;
+    let height = g.inner_height;
     var q = p;
     if (-d < height) {
         let x = 1.0 - max(-d, 0.0) / height;
         let bend = 1.0 - sqrt(max(1.0 - x * x, 0.0));
-        q = p - bend * 24.0 * G.ppp * g.opacity * normalize(grad + vec2f(1e-6, 0.0));
+        q = p - bend * g.inner_amount * g.opacity * normalize(grad + vec2f(1e-6, 0.0));
     }
     var c = sample_bg(q, g.blur);
     let grey = dot(c, vec3f(0.213, 0.715, 0.072));
