@@ -509,21 +509,16 @@ impl<'a> MenuButton<'a> {
             g.presence = fade;
             ui.painter().glass(&g);
         }
-        // An icon only button lets go of its glyph as soon as it is pressed,
-        // as iOS's does: the menu will take its place. A label is gone early
-        // in the morph, a little later on solid glass. Both come back as the
-        // fold joins the button.
+        // A button keeps its glyph or label while pressed and lets go only as
+        // the morph opens: an empty disc under a held finger reads as broken.
+        // Both come back as the fold joins the button.
         let glyph = if morph.folding {
             // Folding back, the label or glyph waits until the fold has
             // joined the button, then fades in as it comes into focus.
             morph.glyph
-        } else if has_text {
-            let gone = if self.tint.is_some() { 0.4 } else { 0.22 };
-            1.0 - crate::geometry::smoothstep(0.0, gone, t)
         } else {
-            let press =
-                ui.ctx.animate(r.id.with("glyph"), (!r.held || reduce) as u32 as f32, Tuning::new(0.05, 1.0));
-            press.min(morph.glyph)
+            let gone = if self.tint.is_some() { 0.4 } else { 0.22 };
+            (1.0 - crate::geometry::smoothstep(0.0, gone, t)).min(morph.glyph)
         };
         let ink = if self.tint.is_some() { Color::WHITE } else { s.text_color() };
         let c = ink.fade(glyph);
