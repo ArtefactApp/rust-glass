@@ -1224,7 +1224,7 @@ impl Painter<'_> {
             interior: [0.0; 4],
             contrast: 0.0,
             // Full resolution; the last number picks the legacy shading.
-            pad: [1.0, 0.0, 2.0],
+            pad: [0.0, 0.0, 2.0],
         };
         let l = &mut self.paint.layers[self.layer];
         l.order.push((true, l.glasses.len() as u32, ImageId(0)));
