@@ -67,6 +67,17 @@ pub mod guide {}
 #[cfg(target_os = "android")]
 pub use android_activity;
 pub use app::{App, FrameInfo, FrameStats, FrameTimes, Options, Quality, WindowIcon, run};
+pub use gpu::set_pipeline_cache_dir;
+
+/// Call first in a thread the app starts from its UI code (rendering pages,
+/// decoding pictures, file work). On Android the window's thread runs at the
+/// priority of the system's own drawing, and a thread takes the priority of
+/// the thread that starts it: without this, such workers took cores from the
+/// frames. Does nothing elsewhere.
+pub fn worker_thread() {
+    #[cfg(target_os = "android")]
+    android::normal_priority();
+}
 pub use color::Color;
 pub use context::{Context, Id, Order, Response, Sense, Waker};
 pub use geometry::{Rect, Vec2, rect, vec2};

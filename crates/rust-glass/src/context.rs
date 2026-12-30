@@ -373,6 +373,14 @@ pub struct Context {
     states: HashMap<(Id, TypeId), Stored>,
     retention: f64,
     hidden: u32,
+    /// Inside [`Self::hidden`], text and icons are still rasterized.
+    pub(crate) warm_text: bool,
+    /// Glass whose light or dark tone or shadow eased this frame, as it
+    /// follows what is behind it; for the frame log.
+    pub(crate) adapting: u32,
+    /// Measurements of backdrops applied this frame and how many of them
+    /// changed a tone; for the frame log.
+    pub(crate) measured: (u32, u32),
     repaint_at: Option<f64>,
     waker: Option<Waker>,
     layers: Vec<Layer>,
@@ -497,6 +505,9 @@ impl Context {
             states: HashMap::new(),
             retention: 300.0,
             hidden: 0,
+            warm_text: false,
+            adapting: 0,
+            measured: (0, 0),
             repaint_at: None,
             waker: None,
             layers: Vec::new(),
@@ -1031,7 +1042,7 @@ impl Context {
         opacity: f32,
         f: impl FnOnce(&mut Context) -> R,
     ) -> R {
-        self.cached_layer_inner(id, offset, opacity, None, (1.0, 0.0), f)
+        self.cached_layer_inner(id, offset, opacity, None, (1.0, 0.0), false, f)
     }
 
     /// [`Self::cached_layer`] whose glass reads `image` stretched over
@@ -1049,13 +1060,52 @@ impl Context {
         backdrop: (ImageId, Rect),
         f: impl FnOnce(&mut Context) -> R,
     ) -> R {
-        self.cached_layer_inner(id, offset, opacity, Some(backdrop), (1.0, 0.0), f)
+        self.cached_layer_inner(id, offset, opacity, Some(backdrop), (1.0, 0.0), false, f)
+    }
+
+    /// A screen that stays where it is while another moves over it, cached
+    /// like [`Self::cached_layer_over`] though it does not move: its glass
+    /// reads `backdrop`, so a wallpaper fading behind it does not make its
+    /// glass read again on every frame. It looks as at rest, except that its
+    /// glass shows `backdrop` rather than what fades under it.
+    pub fn held_layer_over<R>(
+        &mut self,
+        id: impl Hash,
+        backdrop: (ImageId, Rect),
+        f: impl FnOnce(&mut Context) -> R,
+    ) -> R {
+        self.cached_layer_inner(id, Vec2::ZERO, 1.0, Some(backdrop), (1.0, 0.0), true, f)
     }
 
     /// A cached layer pouring into `to` (points): `k` is 0 at rest and 1
     /// once it has gone. The screen narrows toward the rectangle and slides
     /// into it, from whichever side it lies. Taps are not mapped meanwhile.
     pub fn cached_layer_genie<R>(&mut self, id: impl Hash, to: Rect, k: f32, f: impl FnOnce(&mut Context) -> R) -> R {
+        self.genie_inner(id, to, k, None, f)
+    }
+
+    /// [`Self::cached_layer_genie`] whose glass reads `backdrop` under it, as
+    /// [`Self::cached_layer_over`] does: a wallpaper fading behind the screen
+    /// as it pours does not make it draw again.
+    pub fn cached_layer_genie_over<R>(
+        &mut self,
+        id: impl Hash,
+        to: Rect,
+        k: f32,
+        backdrop: (ImageId, Rect),
+        f: impl FnOnce(&mut Context) -> R,
+    ) -> R {
+        self.genie_inner(id, to, k, Some(backdrop), f)
+    }
+
+    fn genie_inner<R>(
+        &mut self,
+        id: impl Hash,
+        to: Rect,
+        k: f32,
+        backdrop: Option<(ImageId, Rect)>,
+        f: impl FnOnce(&mut Context) -> R,
+    ) -> R {
         // A layer from the very first frame, even at rest: drawn directly, what
         // it uncovers would lie over it for that frame.
         let k = k.clamp(0.0, 1.0);
@@ -1063,7 +1113,7 @@ impl Context {
         let px = |r: Rect| [r.min.x * ppp, r.min.y * ppp, r.max.x * ppp, r.max.y * ppp];
         let (page, to) = (px(self.screen), px(to));
         // Just off rest, so that it gets a texture of its own.
-        self.cached_layer_inner(id, Vec2::ZERO, 1.0, None, (0.998, 0.0), |ctx| {
+        self.cached_layer_inner(id, Vec2::ZERO, 1.0, backdrop, (0.998, 0.0), false, |ctx| {
             if let Some(g) = ctx.paint.groups.last_mut() {
                 g.genie = Some((page, to, k));
             }
@@ -1087,7 +1137,26 @@ impl Context {
     ) -> R {
         let k = scale.clamp(0.01, 1.0);
         let offset = origin * (1.0 - k);
-        self.cached_layer_inner(id, offset, opacity, None, (k, radius), f)
+        self.cached_layer_inner(id, offset, opacity, None, (k, radius), false, f)
+    }
+
+    /// [`Self::cached_layer_scaled`] whose glass reads `backdrop` under it,
+    /// as [`Self::cached_layer_over`] does: give the picture the screen shows
+    /// at rest, and a wallpaper fading behind it while it grows costs nothing.
+    #[allow(clippy::too_many_arguments)]
+    pub fn cached_layer_scaled_over<R>(
+        &mut self,
+        id: impl Hash,
+        scale: f32,
+        origin: Vec2,
+        radius: f32,
+        opacity: f32,
+        backdrop: (ImageId, Rect),
+        f: impl FnOnce(&mut Context) -> R,
+    ) -> R {
+        let k = scale.clamp(0.01, 1.0);
+        let offset = origin * (1.0 - k);
+        self.cached_layer_inner(id, offset, opacity, Some(backdrop), (k, radius), false, f)
     }
 
     fn cached_layer_inner<R>(
@@ -1097,11 +1166,13 @@ impl Context {
         opacity: f32,
         backdrop: Option<(ImageId, Rect)>,
         scaled: (f32, f32),
+        hold: bool,
         f: impl FnOnce(&mut Context) -> R,
     ) -> R {
         let (outer_offset, outer_opacity) =
             self.cache_stack.last().map_or((Vec2::ZERO, 1.0), |&(_, o, a)| (o, a));
-        let moving = offset.x.abs() > 1e-3 || offset.y.abs() > 1e-3 || opacity < 0.999 || scaled.0 < 0.999;
+        let moving =
+            hold || offset.x.abs() > 1e-3 || offset.y.abs() > 1e-3 || opacity < 0.999 || scaled.0 < 0.999;
         if !moving || self.hidden > 0 || self.paint.groups.len() >= 64 {
             return f(self);
         }
@@ -1155,6 +1226,7 @@ impl Context {
             mask: 0,
             opacity: 1.0,
             hidden: self.hidden > 0,
+            warm: self.hidden > 0 && self.warm_text,
         }
     }
 
@@ -1568,6 +1640,7 @@ impl Context {
             Backdrop { darkness: a.dark.value.clamp(0.0, 1.0), shadow_boost: a.boost.value.clamp(0.0, 1.0) };
         if moving {
             self.repaint = true;
+            self.adapting = self.adapting.saturating_add(1);
         }
         out
     }
@@ -1576,6 +1649,7 @@ impl Context {
     /// look different.
     pub(crate) fn apply_stats(&mut self, stats: &[(u64, f32, f32)]) -> bool {
         let mut changed = false;
+        self.measured.0 = self.measured.0.saturating_add(stats.len() as u32);
         for &(k, mean, dev) in stats {
             if let Some(a) = self.adapt.get_mut(&k) {
                 if !a.known {
@@ -1602,6 +1676,7 @@ impl Context {
                 if (a.mean - mean).abs() > 0.012 {
                     a.mean = mean;
                     changed = true;
+                    self.measured.1 = self.measured.1.saturating_add(1);
                 }
                 if (a.dev - dev).abs() > 0.02 {
                     a.dev = dev;

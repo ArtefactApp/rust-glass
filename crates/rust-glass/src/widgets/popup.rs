@@ -76,6 +76,9 @@ struct PopupState {
     /// When the last fold began, for what the button shows of itself after
     /// it, see [`morph_button`].
     fold_since: f64,
+    /// The last frame the menu was prepared while its button was held, and
+    /// how many frames of this press did it.
+    prepared: (u64, u8),
 }
 
 /// The opening, measured: the body's center falls towards the menu's on
@@ -87,6 +90,9 @@ const OPEN_ACROSS: Tuning = Tuning::new(0.361, 0.711);
 /// button before it swells.
 const OPEN_SIZE: Tuning = Tuning::new(0.338, 0.689);
 const SIZE_DELAY: f32 = 0.025;
+/// The drop sets off with the speed its springs have this long after
+/// leaving the button from rest, in seconds: one frame at 120 Hz.
+const OPEN_LEAD: f32 = 1.0 / 120.0;
 /// The closing: the body's center goes back on this spring...
 const CLOSE_CENTER: Tuning = Tuning::new(0.38, 0.8);
 /// ...and it shrinks on this one, without a swing.
@@ -354,6 +360,23 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
         return;
     }
     if !open && !s.live {
+        // While its button is held the menu is made ready out of sight where
+        // it will open: its text shaped and rasterized and its size measured.
+        // The opening's first frames then cost no more than the rest, and the
+        // drop sets off towards the menu's real size. It still opens on the
+        // release.
+        // Twice a press: the second lays out at the size the first measured.
+        if ctx.active == Some(id) {
+            if s.prepared.0 + 1 != ctx.frame {
+                s.prepared.1 = 0;
+            }
+            if s.prepared.1 < 2 {
+                prepare(ctx, key, &mut s, anchor, width, f);
+                s.prepared.1 += 1;
+            }
+            s.prepared.0 = ctx.frame;
+            ctx.set(key, s);
+        }
         return;
     }
     let now = ctx.time;
@@ -440,13 +463,21 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
     let head = home.center() + head_dir * lift;
     let moving = match s.close {
         Close::No => {
-            s.kick = false;
             let (fall, across, ts) = (ctx.tuning(OPEN_FALL), ctx.tuning(OPEN_ACROSS), ctx.tuning(OPEN_SIZE));
+            // The drop leaves already moving, at the speed its springs reach
+            // a frame after setting off from rest: from rest it barely moved
+            // in the first frames after the press, which read as a stop.
+            if std::mem::take(&mut s.kick) && s.drips && !reduce {
+                let lead = |tuning: Tuning, d: f32| (std::f32::consts::TAU / tuning.response).powi(2) * d * OPEN_LEAD;
+                s.center.x.velocity = lead(across, full.center().x - s.center.x.value);
+                s.center.y.velocity = lead(fall, full.center().y - s.center.y.value);
+            }
             let a = s.center.x.step_within(full.center().x, across, dt, BODY_REST);
             let b = s.center.y.step_within(full.center().y, fall, dt, BODY_REST);
             // Out of the button the drop swells a moment after it sets off:
-            // only the part of this frame after that grows it.
-            let run = if s.drips && !reduce { (t - SIZE_DELAY).clamp(0.0, dt) } else { dt };
+            // its size eases in over twice that time, so on average it lags by
+            // as much, with no frame where it holds still.
+            let run = if s.drips && !reduce { dt * smoothstep(0.0, 2.0 * SIZE_DELAY, t + dt) } else { dt };
             let c = if run > 0.0 { s.body.step_within(full.size(), ts, run, BODY_REST) } else { true };
             a | b | c
         }
@@ -639,6 +670,10 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
     }
     let mut g = Glass::group(shapes, mat).fuse(fuse).presence(presence);
     g.cast_shadow = true;
+    // Its backdrop is captured once over the whole way it travels, from its
+    // button to the menu and a swing past it, and kept while what is under it
+    // holds still: it captured on every frame as it grew.
+    g.capture_hint = Some(full.union(home).union(body).expand(24.0));
     // Glass grows thicker and more solid with size; a two row menu takes what
     // a long one has, so every menu looks alike.
     let own = g.shapes.iter().map(|s| s.rect.width().min(s.rect.height()) * 0.5).fold(f32::MAX, f32::min);
@@ -820,6 +855,34 @@ pub(crate) const MENU_PAD: f32 = 9.0;
 /// The rows of a menu are laid out this far in from its sides, in points;
 /// menu rows draw and take presses out to the edges.
 pub(crate) const MENU_INSET: f32 = 8.0;
+
+/// Lays the menu out where it will open, hidden, while its button is held:
+/// see [`popup`]. Text and icons go into the atlas, and the measured size
+/// is kept for the opening.
+fn prepare(ctx: &mut Context, key: Id, s: &mut PopupState, anchor: Rect, width: f32, f: impl FnOnce(&mut Ui)) {
+    let size = if s.size == Vec2::ZERO { vec2(width, 60.0) } else { s.size };
+    let area = ctx.usable_area();
+    let most = (area.height() - 16.0).max(60.0);
+    let full = place(anchor, vec2(size.x, size.y.min(most)), area);
+    let saved = ctx.enter_hidden();
+    let layer = ctx.layer(key, Order::Popup);
+    let warm = std::mem::replace(&mut ctx.warm_text, size.y <= most);
+    let inner = Rect { min: full.min + vec2(MENU_INSET, MENU_PAD), max: full.max - vec2(MENU_INSET, 0.0) };
+    let mut ui = Ui::new(ctx, layer, key, inner);
+    ui.max_rect.max.y = 1.0e5;
+    ui.clip = full;
+    ui.spacing = 0.0;
+    ui.ctx.popup_stack.push(key);
+    let outer_fit = std::mem::replace(&mut ui.ctx.menu_fit, 0.0);
+    f(&mut ui);
+    let rows = ui.used().height();
+    let fit = std::mem::replace(&mut ui.ctx.menu_fit, outer_fit);
+    ui.ctx.popup_stack.pop();
+    let widest = (ui.ctx.safe_area.width() - 16.0).max(width);
+    s.size = vec2(width.max(fit).min(widest), rows + 2.0 * MENU_PAD);
+    ctx.warm_text = warm;
+    ctx.leave_hidden(saved);
+}
 
 /// Starts the fold of `s` from wherever the opening got to.
 fn start_close(s: &mut PopupState, how: Close, now: f64) {

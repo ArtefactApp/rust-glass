@@ -745,6 +745,11 @@ pub struct Glass {
     /// glass, from 0 to 1: the outline of iOS's menus. Increase Contrast
     /// draws the same line at full strength on all glass.
     pub(crate) outline: f32,
+    /// Where the glass will be while it moves or grows, in points: its
+    /// backdrop is captured over all of it at once and kept while what is
+    /// under it holds still, so a growing menu does not capture on every
+    /// frame. It does not change how the glass looks.
+    pub(crate) capture_hint: Option<Rect>,
 }
 
 impl Glass {
@@ -771,6 +776,7 @@ impl Glass {
             cast_shadow: false,
             full_resolution: false,
             outline: 0.0,
+            capture_hint: None,
         }
     }
     /// Sets [`Glass::presence`].
