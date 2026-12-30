@@ -37,6 +37,10 @@ const MAX_PASSES: u64 = 64;
 /// Passes with glass whose backdrops are made with the targets: a screen of
 /// glass with labels on it, and menus or sheets over that, needs three.
 const READY_LEVELS: usize = 3;
+/// Passes with glass whose backdrops are made while the window is idle,
+/// one at a time: a menu over a screen needs five, and the first menu made
+/// its own in the middle of opening.
+const WARM_LEVELS: usize = 5;
 /// Format of the half resolution target. It needs a real alpha channel.
 const HALF_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// Glass blurred by at least this many pixels has a smooth inside, drawn at
@@ -58,6 +62,63 @@ pub struct Gpu {
     pub adapter: wgpu::Adapter,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
+}
+
+/// Where the compiled pipelines are kept between runs, see
+/// [`set_pipeline_cache_dir`].
+static PIPELINE_CACHE_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Keeps the GPU's compiled shaders in `dir`, so the next start does not
+/// compile them again. Android's drivers leave this to the app: without it a
+/// first start, or one after the app's cache was cleared, compiles every
+/// pipeline before the first frame. Only Vulkan keeps one. Set it before the
+/// window opens; the Android host sets it to the app's files.
+pub fn set_pipeline_cache_dir(dir: std::path::PathBuf) {
+    let _ = PIPELINE_CACHE_DIR.set(dir);
+}
+
+/// The pipeline cache of `gpu`, with what an earlier run kept, and the file
+/// it is kept in.
+fn open_pipeline_cache(gpu: &Gpu) -> Option<(wgpu::PipelineCache, std::path::PathBuf, usize)> {
+    if !gpu.device.features().contains(wgpu::Features::PIPELINE_CACHE) {
+        return None;
+    }
+    let dir = PIPELINE_CACHE_DIR
+        .get()
+        .cloned()
+        .or_else(|| std::env::var_os("RUST_GLASS_PIPELINE_CACHE").map(std::path::PathBuf::from))?;
+    let key = wgpu::util::pipeline_cache_key(&gpu.adapter.get_info())?;
+    let file = dir.join(key);
+    let data = std::fs::read(&file).ok();
+    let len = data.as_ref().map_or(0, Vec::len);
+    // SAFETY: the data is what `get_data` returned in an earlier run, for an
+    // adapter with the same key; with `fallback` a stale or damaged file only
+    // starts an empty cache.
+    let cache = unsafe {
+        gpu.device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
+            label: Some("rust-glass"),
+            data: data.as_deref(),
+            fallback: true,
+        })
+    };
+    Some((cache, file, len))
+}
+
+/// Writes what `cache` holds to `file` when it grew, off the drawing thread.
+fn save_pipeline_cache(cache: &wgpu::PipelineCache, file: std::path::PathBuf, had: usize) {
+    let Some(data) = cache.get_data() else { return };
+    if data.len() == had {
+        return;
+    }
+    std::thread::spawn(move || {
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let temp = file.with_extension("temp");
+        if std::fs::write(&temp, &data).and_then(|_| std::fs::rename(&temp, &file)).is_err() {
+            log::warn!("could not keep the pipeline cache in {}", file.display());
+        }
+    });
 }
 
 impl Gpu {
@@ -96,7 +157,8 @@ impl Gpu {
             ..Default::default()
         }))
         .map_err(|e| format!("no graphics adapter: {e}"))?;
-        let features = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
+        let features =
+            adapter.features() & (wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::PIPELINE_CACHE);
         let adapter_limits = adapter.limits();
         let required_limits = if cfg!(target_os = "android") {
             // GLES devices do not all meet WebGPU's defaults for buffer
@@ -281,6 +343,8 @@ impl Px {
 struct Capture {
     rect: Px,
     first: u32,
+    /// The last level of the blur chain its glass reads.
+    lod: u32,
 }
 
 /// Adds `c` to a list of captures, merged with the ones it touches. Glass far
@@ -290,7 +354,7 @@ fn add_capture(list: &mut Vec<Capture>, c: Capture) {
     let mut c = c;
     while let Some(i) = list.iter().position(|o| o.rect.grow(PAD as f32).intersects(&c.rect)) {
         let o = list.swap_remove(i);
-        c = Capture { rect: c.rect.union(&o.rect), first: c.first.min(o.first) };
+        c = Capture { rect: c.rect.union(&o.rect), first: c.first.min(o.first), lod: c.lod.max(o.lod) };
     }
     list.push(c);
 }
@@ -403,6 +467,24 @@ fn shape_extent(s: &ShapeInst) -> Px {
     }
 }
 
+/// Where a shape replaces what is under it, pixel for pixel: the inside of
+/// a solid fill (alpha exactly 1, no mask, no stroke or softness), away from
+/// its corners and its antialiased edge, within its clip.
+fn opaque_inside(s: &ShapeInst) -> Option<Px> {
+    if s.kind != 0 || s.mask != 0 || s.stroke != 0.0 || s.soft != 0.0 || s.color[3] != 1.0 || s.color2[3] != 1.0 {
+        return None;
+    }
+    let inset = s.radius[0].max(s.radius[1]).max(0.0) + 1.0;
+    let r = Px {
+        x0: s.rect[0].min(s.rect[2]) + inset,
+        y0: s.rect[1].min(s.rect[3]) + inset,
+        x1: s.rect[0].max(s.rect[2]) - inset,
+        y1: s.rect[1].max(s.rect[3]) - inset,
+    }
+    .intersect(&Px::new(s.clip));
+    (!r.empty()).then_some(r)
+}
+
 /// FNV-1a over 32 bit words.
 fn hash_bytes(h: u64, bytes: &[u8]) -> u64 {
     let mut h = h;
@@ -415,6 +497,22 @@ fn hash_bytes(h: u64, bytes: &[u8]) -> u64 {
 }
 
 const DAMAGE_TILE: f32 = 32.0;
+
+/// `RUST_GLASS_PASSES=1`: each canvas's passes, captures and the reason each
+/// glass reads its backdrop again go to stderr, to see where a frame's work goes.
+fn pass_log_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("RUST_GLASS_PASSES").is_some_and(|v| v != "0"))
+}
+
+/// Still glass may keep a backdrop one frame old ([`HOLD_BLUR`]): on Android,
+/// and elsewhere with `RUST_GLASS_HOLD=1`, to measure the phone's frames.
+fn hold_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        cfg!(target_os = "android") || std::env::var_os("RUST_GLASS_HOLD").is_some_and(|v| v != "0")
+    })
+}
 
 /// Finds the part of the window that changed since the last frame, and the
 /// glass that has to read its backdrop again.
@@ -448,6 +546,10 @@ struct Damage {
     held: Vec<bool>,
     /// Per glass in plan order: what its backdrop was captured from.
     kept: Vec<Kept>,
+    /// Per glass in plan order: where it reads and how it bends, without
+    /// its shading, see [`reach_key`].
+    reaches: Vec<u64>,
+    prev_reaches: Vec<u64>,
     /// Per pass: counts the times its backdrop was cleared.
     cleared: Vec<u32>,
 }
@@ -462,6 +564,24 @@ struct Kept {
     lod: u32,
     level: u32,
     cleared: u32,
+}
+
+/// What decides which backdrop pixels a glass element reads: its shapes, its
+/// lens, its blur and the rectangle and level it reads, but not how it
+/// shades them. Glass whose darkness or shadow eases over moving content (as
+/// small adaptive glass does over a scrolling page in the dark theme) may
+/// hold its backdrop like glass that does not change at all.
+fn reach_key(g: &GlassInst, shapes: &[GShapeInst], mask: u64, u: &GlassUse) -> u64 {
+    let mut k = *g;
+    k.tint[2] = 0.0;
+    k.tint[3] = 0.0;
+    (k.face_lo, k.face_hi, k.saturation, k.light_bend) = (0.0, 0.0, 0.0, 0.0);
+    (k.rim, k.rim_base, k.inner_glow, k.inner_shadow, k.brightness) = (0.0, 0.0, 0.0, 0.0, 0.0);
+    (k.shadow, k.glow, k.glow_pos, k.glow_radius, k.contrast, k.pad[1]) = (0.0, 0.0, [0.0; 2], 0.0, 0.0, 0.0);
+    let h = hash_bytes(mask, bytemuck::bytes_of(&k));
+    let h = hash_bytes(h, bytemuck::cast_slice(shapes));
+    let r = [u.reads.x0, u.reads.y0, u.reads.x1, u.reads.y1, u.lod as f32];
+    hash_bytes(h, bytemuck::bytes_of(&r))
 }
 
 /// The result of [`Damage::find`].
@@ -483,6 +603,29 @@ impl Damage {
         for y in y0..y1 {
             for t in &mut self.tiles[y * self.w + x0..y * self.w + x1] {
                 *t = (t.rotate_left(7) ^ item).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            }
+        }
+    }
+
+    /// Marks a shape that is opaque over `inner`: the tiles it covers whole
+    /// show only it, whatever was drawn there before, so they forget what
+    /// that was. A page's opaque background then hides a wallpaper that fades
+    /// behind it, and what changes under it changes no tile.
+    fn mark_opaque(&mut self, r: &Px, inner: &Px, item: u64) {
+        let (x0, y0, x1, y1) = self.span(r);
+        let cx0 = (inner.x0 / DAMAGE_TILE).ceil().max(0.0) as usize;
+        let cy0 = (inner.y0 / DAMAGE_TILE).ceil().max(0.0) as usize;
+        let cx1 = ((inner.x1 / DAMAGE_TILE).floor().max(0.0) as usize).min(self.w);
+        let cy1 = ((inner.y1 / DAMAGE_TILE).floor().max(0.0) as usize).min(self.h);
+        let covered = (item ^ 0x5bd1_e995_c3a5_c85c).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let t = &mut self.tiles[y * self.w + x];
+                *t = if (cx0..cx1).contains(&x) && (cy0..cy1).contains(&y) {
+                    covered
+                } else {
+                    (t.rotate_left(7) ^ item).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                };
             }
         }
     }
@@ -512,13 +655,17 @@ impl Damage {
             (self.w, self.h) = (w, h);
             self.valid = false;
         }
+        // The light is not here: it shades only glass, so it goes into the
+        // look of each glass it lights. A scroll moves the light a little on
+        // every frame, and here it drew the whole window and made every glass
+        // read its backdrop again for as long as it moved.
         let mut gh = hash_bytes(0, bytemuck::cast_slice(&data.clear));
-        gh = hash_bytes(gh, bytemuck::cast_slice(&data.light));
         gh = hash_bytes(gh, bytemuck::bytes_of(&data.ppp));
-        for (s, image) in &data.under {
-            gh = hash_bytes(gh ^ image.0 as u64, bytemuck::bytes_of(s));
-        }
+        let lighting = hash_bytes(0x6c69_6768_74, bytemuck::cast_slice(&data.light));
         if gh != self.globals {
+            if pass_log_enabled() {
+                eprintln!("  drawn in full: the clear colour or the scale changed");
+            }
             self.globals = gh;
             self.valid = false;
         }
@@ -532,6 +679,7 @@ impl Damage {
         let mask =
             |masks: &[u64], i: u32| if i == 0 { 0 } else { masks.get(i as usize - 1).copied().unwrap_or(1) };
         self.inputs.clear();
+        self.reaches.clear();
         let mut dirty = std::mem::take(&mut self.dirty);
         let mut looks = std::mem::take(&mut self.looks);
         // Glass that reads again may look different, which glass in later
@@ -539,16 +687,28 @@ impl Damage {
         let mut moved = std::mem::take(&mut self.moved);
         dirty.clear();
         moved.clear();
+        // What a cached layer's glass sees under it, the wallpaper, comes
+        // first. A change there reaches only the tiles where it shows.
+        for (s, image) in &data.under {
+            let r = shape_extent(s).intersect(&Px::new(s.clip)).intersect(&screen);
+            if !r.empty() {
+                self.mark(&r, hash_bytes(image.0 as u64 ^ 0x75, bytemuck::bytes_of(s)));
+            }
+        }
         for (level, pass) in plan.passes.iter().enumerate() {
             // What the glass of this pass reads: the passes before it.
             looks.clear();
             for u in &pass.glass {
                 let g = &data.glasses[u.index as usize];
                 let shapes = &data.gshapes[g.shape_start as usize..(g.shape_start + g.shape_count) as usize];
-                let look = hash_bytes(mask(&self.masks, g.mask), bytemuck::bytes_of(g));
+                // Legacy glass (pad[2] = 2) is lit from fixed corners.
+                let lit = if g.pad[2] < 1.5 { lighting } else { 0 };
+                let look = hash_bytes(mask(&self.masks, g.mask) ^ lit, bytemuck::bytes_of(g));
                 let look = hash_bytes(look, bytemuck::cast_slice(shapes));
                 let key = (look, self.read(&u.reads), level as u32);
                 let i = self.inputs.len();
+                let reach = reach_key(g, shapes, mask(&self.masks, g.mask), u);
+                self.reaches.push(reach);
                 let forced = !self.valid
                     || stale.get(level).copied().unwrap_or(false)
                     || moved.iter().any(|m| m.intersects(&u.reads));
@@ -570,13 +730,28 @@ impl Damage {
                         })
                 });
                 let again = forced || !good;
+                if again && pass_log_enabled() {
+                    let why = if !self.valid {
+                        "invalid"
+                    } else if stale.get(level).copied().unwrap_or(false) {
+                        "stale"
+                    } else if moved.iter().any(|m| m.intersects(&u.reads)) {
+                        "moved"
+                    } else if self.kept.get(i).is_none() {
+                        "new"
+                    } else {
+                        "input"
+                    };
+                    eprintln!("    glass {i} pass {level} {why} body {:?}", Px::new(g.bounds));
+                }
                 // Still glass over moving content captures every other frame.
-                let hold = cfg!(target_os = "android")
+                let hold = hold_enabled()
                     && again
                     && !forced
                     && g.blur >= HOLD_BLUR
                     && !self.held.get(i).copied().unwrap_or(false)
-                    && prev.is_some_and(|p| p.0 == key.0 && p.2 == key.2);
+                    && self.prev_reaches.get(i) == Some(&reach)
+                    && prev.is_some_and(|p| p.2 == key.2);
                 if self.held.len() <= i {
                     self.held.resize(i + 1, false);
                 }
@@ -625,7 +800,10 @@ impl Damage {
                                     mask(&self.masks, s.mask) ^ image.0 as u64,
                                     bytemuck::bytes_of(s),
                                 );
-                                self.mark(&r, item);
+                                match opaque_inside(s) {
+                                    Some(inner) => self.mark_opaque(&r, &inner.intersect(&screen), item),
+                                    None => self.mark(&r, item),
+                                }
                             }
                         }
                     }
@@ -639,6 +817,7 @@ impl Damage {
         self.held.truncate(self.inputs.len());
         self.kept.truncate(self.inputs.len());
         std::mem::swap(&mut self.inputs, &mut self.prev_inputs);
+        std::mem::swap(&mut self.reaches, &mut self.prev_reaches);
         std::mem::swap(&mut self.tiles, &mut self.prev);
         self.looks = looks;
         self.moved = moved;
@@ -655,6 +834,10 @@ impl Damage {
                     area = area.union(&Px { x0: fx, y0: fy, x1: fx + DAMAGE_TILE, y1: fy + DAMAGE_TILE });
                 }
             }
+        }
+        if pass_log_enabled() {
+            let forced: Vec<usize> = (0..dirty.len()).filter(|&i| dirty[i]).collect();
+            eprintln!("  changed tiles {:?} dirty glass {:?}", area, forced);
         }
         // Glass that reads again needs everything it reads drawn this frame.
         let mut i = 0;
@@ -769,6 +952,9 @@ impl Grid {
 pub struct FrameStats {
     /// Render passes. Glass needs a pass to read what is below it.
     pub passes: u32,
+    /// GPU render passes of every kind: scene, capture, blur levels, half
+    /// resolution insides and the copy to the screen.
+    pub render_passes: u32,
     /// Pixels copied for glass to read, in total.
     pub captured_px: u64,
     /// Shapes, glyphs and images drawn.
@@ -784,6 +970,8 @@ pub struct FrameStats {
     pub redrawn_px: u64,
     /// The quality step the frame was drawn with: `Full`, `Reduced` or `Low`.
     pub quality: Quality,
+    /// The window was drawn in full, every glass capturing again.
+    pub whole: bool,
 }
 
 /// Lists a frame fills, kept from frame to frame.
@@ -798,7 +986,7 @@ struct Scratch {
     probe_ranges: Vec<std::ops::Range<u32>>,
     rects: Vec<[f32; 4]>,
     infos: Vec<u8>,
-    copied: Vec<(u32, u32, u32, u32, u32)>,
+    copied: Vec<(u32, u32, u32, u32, u32, u32)>,
     /// For each pass: all its glass captures this frame, so nothing else in
     /// its backdrop is read and the backdrop need not be loaded.
     fresh: Vec<bool>,
@@ -999,6 +1187,9 @@ pub struct Renderer {
     grid: Grid,
     damage: Damage,
     full_redraw: bool,
+    /// Writes each canvas's passes and captures to stderr
+    /// (`RUST_GLASS_PASSES=1`), to see where a frame's work goes.
+    pass_log: bool,
     /// Draws the inside of large blurred glass at half resolution.
     half: bool,
     /// The quality asked for, and the automatic step.
@@ -1020,6 +1211,9 @@ impl Renderer {
     pub fn new(gpu: &Gpu, output: wgpu::TextureFormat) -> Self {
         let device = gpu.device.clone();
         let queue = gpu.queue.clone();
+        let started = std::time::Instant::now();
+        let pipeline_cache = open_pipeline_cache(gpu);
+        let cache = pipeline_cache.as_ref().map(|c| &c.0);
 
         let common = include_str!("common.wgsl");
         let module = |label: &str, src: String| {
@@ -1153,7 +1347,7 @@ impl Renderer {
                     })],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache,
             })
         };
         use wgpu::PrimitiveTopology::{TriangleList, TriangleStrip};
@@ -1258,8 +1452,20 @@ impl Renderer {
             module: &stats_mod,
             entry_point: Some("main"),
             compilation_options: Default::default(),
-            cache: None,
+            cache,
         });
+        log::info!(
+            "pipelines made in {:.0} ms{}",
+            started.elapsed().as_secs_f64() * 1000.0,
+            match &pipeline_cache {
+                Some((_, _, 0)) => ", the pipeline cache was empty",
+                Some(_) => ", from the pipeline cache",
+                None => "",
+            }
+        );
+        if let Some((c, file, had)) = pipeline_cache {
+            save_pipeline_cache(&c, file, had);
+        }
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("linear"),
@@ -1408,6 +1614,7 @@ impl Renderer {
             grid: Grid::default(),
             damage: Damage::default(),
             full_redraw: std::env::var_os("RUST_GLASS_FULL_REDRAW").is_some_and(|v| v != "0"),
+            pass_log: pass_log_enabled(),
             half: !std::env::var_os("RUST_GLASS_NO_HALF").is_some_and(|v| v != "0"),
             glass_scratch: Vec::new(),
             half_shapes: Vec::new(),
@@ -2046,6 +2253,17 @@ impl Renderer {
         std::mem::take(&mut self.held)
     }
 
+    /// Makes one backdrop the window will want, while nothing is drawn.
+    /// Returns `true` when it made one, so the host calls it again later.
+    pub(crate) fn warm_up(&mut self) -> bool {
+        let Some(t) = &self.targets else { return false };
+        let Some(pass) = (1..=WARM_LEVELS).find(|&p| t.levels.get(p).is_none_or(Option::is_none)) else {
+            return false;
+        };
+        self.ensure_level(None, pass);
+        true
+    }
+
     /// Makes every canvas draw its next frame in full.
     fn invalidate(&mut self) {
         self.damage.valid = false;
@@ -2198,6 +2416,14 @@ impl Renderer {
         if self.full_redraw {
             damage.valid = false;
         }
+        if self.pass_log {
+            eprintln!(
+                "{} valid {} slot-id {:x}",
+                canvas.map_or("window".to_string(), |c| format!("layer{c}")),
+                damage.valid,
+                canvas.map_or(0, |c| self.layer_canvases[c].id)
+            );
+        }
         // A backdrop made since the last frame holds nothing: its glass
         // captures.
         let mut stale = std::mem::take(&mut self.stale);
@@ -2328,7 +2554,7 @@ impl Renderer {
                 // A cached layer's capture is put together with its
                 // wallpaper, so its glass reads from the full size level.
                 let first = if layer { 0 } else { u.first.min(u.lod) };
-                add_capture(caps, Capture { rect: u.reads.intersect(&area), first });
+                add_capture(caps, Capture { rect: u.reads.intersect(&area), first, lod: u.lod });
                 lod = lod.max(u.lod);
                 if u.probe != u32::MAX && probe_list.len() < MAX_PROBES as usize {
                     probe_list.push(u.probe);
@@ -2343,6 +2569,27 @@ impl Renderer {
             probe_ranges.push(first..probe_list.len() as u32);
         }
 
+        if self.pass_log && !nothing {
+            let mut line = format!(
+                "{} area {:.0}x{:.0}+{:.0}+{:.0}:",
+                canvas.map_or("window".to_string(), |c| format!("layer{c}")),
+                area.x1 - area.x0,
+                area.y1 - area.y0,
+                area.x0,
+                area.y0
+            );
+            let mut gi = 0;
+            for (pi, p) in plan.passes.iter().enumerate() {
+                let n = p.glass.len();
+                let again = dirty.get(gi..gi + n).map_or(0, |d| d.iter().filter(|&&x| x).count());
+                gi += n;
+                line += &format!(" | p{pi} g{n} d{again} lod{}", lods[pi]);
+                for c in &captures[capture_ranges[pi].clone()] {
+                    line += &format!(" c{:.0}x{:.0}@{}", c.rect.x1 - c.rect.x0, c.rect.y1 - c.rect.y0, c.first);
+                }
+            }
+            eprintln!("{line}");
+        }
         let masks_new = self.masks.write(&dev, &q, &data.masks);
         if self.shapes.write(&dev, &q, &plan.shapes) | masks_new {
             self.shape_group = Self::group4(
@@ -2440,6 +2687,7 @@ impl Renderer {
         fs.shapes += if nothing { 0 } else { plan.shapes.len() as u32 };
         fs.redrawn_px += if nothing { 0 } else { area.area() as u64 };
         run.large |= area.area() >= screen.area() * 0.25;
+        fs.whole |= whole && !layer;
         // Everything is drawn inside the changed area only.
         let scissor = {
             let x0 = (area.x0.max(0.0) as u32).min(t.tex.0);
@@ -2490,16 +2738,17 @@ impl Renderer {
                     if x1 > x0 && y1 > y0 && cap.first > 0 {
                         // Filtered from the scene in the first blur step.
                         fs.captured_px += ((x1 - x0) as u64 * (y1 - y0) as u64) >> (2 * cap.first);
-                        copied.push((x0, y0, x1, y1, cap.first));
+                        copied.push((x0, y0, x1, y1, cap.first, cap.lod));
                     } else if x1 > x0 && y1 > y0 {
                         fs.captured_px += (x1 - x0) as u64 * (y1 - y0) as u64;
-                        copied.push((x0, y0, x1, y1, 0));
+                        copied.push((x0, y0, x1, y1, 0, cap.lod));
                     }
                 }
                 // The sharp captures, drawn from the scene in one pass. A
                 // texture copy per capture costs far more on tiled mobile
                 // GPUs, where it breaks the work into separate passes.
                 if copied.iter().any(|c| c.4 == 0) {
+                    fs.render_passes += 1;
                     let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("capture"),
                         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -2514,14 +2763,14 @@ impl Renderer {
                         None => {
                             rp.set_pipeline(&self.copy_pipe);
                             rp.set_bind_group(0, &t.present_group, &[]);
-                            for &(x0, y0, x1, y1, _) in copied.iter().filter(|c| c.4 == 0) {
+                            for &(x0, y0, x1, y1, ..) in copied.iter().filter(|c| c.4 == 0) {
                                 rp.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
                                 rp.draw(0..3, 0..1);
                             }
                         }
                         Some(c) => {
                             // The wallpaper, then the layer over it.
-                            for &(x0, y0, x1, y1, _) in copied.iter().filter(|c| c.4 == 0) {
+                            for &(x0, y0, x1, y1, ..) in copied.iter().filter(|c| c.4 == 0) {
                                 rp.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
                                 rp.set_pipeline(&self.shape_pipe);
                                 rp.set_bind_group(0, &self.shape_group, &[]);
@@ -2543,7 +2792,8 @@ impl Renderer {
                 }
                 if !copied.is_empty() {
                     for lod in 1..=lods[pi] {
-                        let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        fs.render_passes += 1;
+                    let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                             label: Some("blur"),
                             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                                 view: &lv.mip_views[lod as usize],
@@ -2555,7 +2805,8 @@ impl Renderer {
                         });
                         rp.set_pipeline(&self.blur_pipe);
                         let mut from_scene = None;
-                        for &(x0, y0, x1, y1, first) in copied.iter() {
+                        // Each capture only as far as its own glass reads.
+                        for &(x0, y0, x1, y1, first, _) in copied.iter().filter(|c| c.5 >= lod) {
                             // A capture without the full size copy reads the
                             // scene for its first level.
                             let scene = lod == 1 && first == 1;
@@ -2593,6 +2844,7 @@ impl Renderer {
                 let x1 = ((area.x1 + 6.0).max(0.0) as u32).div_ceil(2).min(hw);
                 let y1 = ((area.y1 + 6.0).max(0.0) as u32).div_ceil(2).min(hh);
                 if x1 > x0 && y1 > y0 {
+                    fs.render_passes += 1;
                     let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("half"),
                         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -2636,7 +2888,8 @@ impl Renderer {
             // The frame's time starts with its first pass.
             let begin = time_this.filter(|_| run.first);
             run.first = false;
-            let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            fs.render_passes += 1;
+                    let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some(if layer { "cached layer" } else { "scene" }),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: scene_view,
@@ -2731,6 +2984,7 @@ impl Renderer {
             // Without scene passes the frame starts here.
             let begin = time_this.filter(|_| run.first);
             run.first = false;
+            run.stats.render_passes += 1;
             let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("present"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -3003,7 +3257,7 @@ mod tests {
         let p = plan(&d);
         let mut caps = Vec::new();
         for u in &p.passes[1].glass {
-            add_capture(&mut caps, Capture { rect: u.reads, first: u.first });
+            add_capture(&mut caps, Capture { rect: u.reads, first: u.first, lod: u.lod });
         }
         assert_eq!(caps.len(), 2);
     }
@@ -3047,6 +3301,32 @@ mod tests {
     }
 
     #[test]
+    fn what_an_opaque_fill_covers_changes_nothing() {
+        let screen = Px { x0: 0.0, y0: 0.0, x1: 512.0, y1: 512.0 };
+        let frame = |x: f32, alpha: f32| {
+            let mut d = DrawData { ppp: 1.0, ..Default::default() };
+            shape_at(&mut d, x, 10.0);
+            let mut s: ShapeInst = Zeroable::zeroed();
+            s.rect = [0.0, 0.0, 512.0, 512.0];
+            s.clip = [-1e6, -1e6, 1e6, 1e6];
+            s.color = [1.0, 1.0, 1.0, alpha];
+            s.color2 = s.color;
+            let at = d.shapes.len() as u32;
+            d.shapes.push(s);
+            d.cmds.push(Cmd::Shapes { start: at, end: at + 1, image: ImageId(0) });
+            d
+        };
+        let mut damage = Damage::default();
+        let mut find = |d: &DrawData| damage.find(d, &Renderer::plan(d, screen, &mut Grid::default()), screen, &[]);
+        assert!(find(&frame(100.0, 1.0)).is_some());
+        // Under an opaque fill the shape moves unseen.
+        assert!(find(&frame(140.0, 1.0)).is_none());
+        // Under a translucent one it shows.
+        find(&frame(100.0, 0.9));
+        assert!(find(&frame(140.0, 0.9)).is_some());
+    }
+
+    #[test]
     fn a_label_on_glass_does_not_make_it_read_again() {
         let screen = Px { x0: 0.0, y0: 0.0, x1: 1024.0, y1: 512.0 };
         // Glass with a label drawn over it, in a later pass.
@@ -3084,8 +3364,8 @@ mod tests {
         assert_eq!(first_level(&g, Some([0.0, 0.0, 10.0, 10.0])), 0);
         // A capture shared with clear glass keeps the copy.
         let mut caps = Vec::new();
-        add_capture(&mut caps, Capture { rect: Px::new([0.0, 0.0, 100.0, 100.0]), first: 1 });
-        add_capture(&mut caps, Capture { rect: Px::new([90.0, 0.0, 200.0, 100.0]), first: 0 });
+        add_capture(&mut caps, Capture { rect: Px::new([0.0, 0.0, 100.0, 100.0]), first: 1, lod: 3 });
+        add_capture(&mut caps, Capture { rect: Px::new([90.0, 0.0, 200.0, 100.0]), first: 0, lod: 3 });
         assert_eq!(caps.len(), 1);
         assert_eq!(caps[0].first, 0);
     }

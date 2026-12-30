@@ -185,7 +185,7 @@ impl From<accesskit_winit::Event> for HostEvent {
 
 /// One line to the log every second or so of drawing: how long frames took.
 #[cfg(target_os = "android")]
-fn perf_log(f: &FrameTimes, g: &crate::gpu::FrameStats, split: [f32; 3]) {
+fn perf_log(f: &FrameTimes, g: &crate::gpu::FrameStats, split: [f32; 3], theme: &crate::Theme) {
     use std::cell::RefCell;
     #[derive(Default)]
     struct Sum {
@@ -197,9 +197,11 @@ fn perf_log(f: &FrameTimes, g: &crate::gpu::FrameStats, split: [f32; 3]) {
         worst_gpu: f32,
         late: u32,
         passes: u32,
+        render_passes: u32,
         redrawn: u64,
         captured: u64,
         glasses: u32,
+        whole: u32,
         split: [f32; 3],
     }
     thread_local!(static SUM: RefCell<Sum> = RefCell::default());
@@ -214,19 +216,28 @@ fn perf_log(f: &FrameTimes, g: &crate::gpu::FrameStats, split: [f32; 3]) {
         // Past a 120 Hz frame, short of an idle gap.
         s.late += u32::from(f.interval_ms > 10.0 && f.interval_ms < 100.0);
         s.passes += g.passes;
+        s.render_passes += g.render_passes;
         s.redrawn += g.redrawn_px;
         s.captured += g.captured_px;
         s.glasses += g.glasses;
+        s.whole += u32::from(g.whole);
         for (sum, ms) in s.split.iter_mut().zip(split) {
             *sum += ms;
         }
         let secs = since.elapsed().as_secs_f32();
         if secs >= 1.0 && s.n >= 20 {
             let n = s.n as f32;
+            let glass = if theme.legacy_glass {
+                "legacy"
+            } else if theme.experimental_glass {
+                "experimental"
+            } else {
+                "plain"
+            };
             log::info!(
-                "perf frames={} late={} ui={:.1} encode={:.1} wait={:.1} draw={:.1} show={:.1} gpu={:.1} worst_gpu={:.1} passes={:.0} redrawn_kpx={} captured_kpx={} glasses={:.0}",
-                s.n, s.late, s.ui / n, s.encode / n, s.split[0] / n, s.split[1] / n, s.split[2] / n, s.gpu / n, s.worst_gpu,
-                s.passes as f32 / n, s.redrawn / s.n as u64 / 1000, s.captured / s.n as u64 / 1000, s.glasses as f32 / n,
+                "perf theme={} glass={glass} quality={:?} frames={} late={} ui={:.1} encode={:.1} wait={:.1} draw={:.1} show={:.1} gpu={:.1} worst_gpu={:.1} passes={:.0} gpu_passes={:.0} redrawn_kpx={} captured_kpx={} glasses={:.0} whole={}",
+                if theme.dark { "dark" } else { "light" }, g.quality, s.n, s.late, s.ui / n, s.encode / n, s.split[0] / n, s.split[1] / n, s.split[2] / n, s.gpu / n, s.worst_gpu,
+                s.passes as f32 / n, s.render_passes as f32 / n, s.redrawn / s.n as u64 / 1000, s.captured / s.n as u64 / 1000, s.glasses as f32 / n, s.whole,
             );
             *s = Sum::default();
         }
@@ -364,6 +375,11 @@ pub fn run(
     android_logger::init_once(
         android_logger::Config::default().with_max_level(log::LevelFilter::Info).with_tag("rust-glass"),
     );
+    // Compiled shaders are kept with the app's files, which clearing its
+    // cache leaves alone.
+    if let Some(dir) = android.internal_data_path() {
+        crate::gpu::set_pipeline_cache_dir(dir.join("rust-glass-pipelines"));
+    }
     let el = EventLoop::<HostEvent>::with_user_event()
         .with_android_app(android.clone())
         .build()
@@ -689,7 +705,7 @@ impl<A: App> Host<A> {
         self.info.last = last;
         self.info.peak = self.peaks.add(time, last);
         #[cfg(target_os = "android")]
-        perf_log(&last, &self.info.gpu, split);
+        perf_log(&last, &self.info.gpu, split, &self.ctx.theme);
         if let Some(t) = &mut self.trace {
             let g = &self.info.gpu;
             let gpu = g.gpu_ms_last.map_or("-".into(), |ms| format!("{ms:.2}"));
@@ -1158,6 +1174,11 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
         self.pacing.idle(&self.android);
         // Nothing to draw, but measurements may still be on their way.
         let mut until = self.wake_at;
+        // Idle: make what the first menu would otherwise make as it opens.
+        if live.renderer.warm_up() {
+            let soon = now + Duration::from_millis(50);
+            until = Some(until.map_or(soon, |at| at.min(soon)));
+        }
         if live.renderer.stats_pending() {
             let stats = live.renderer.poll_stats();
             if self.ctx.apply_stats(stats) {

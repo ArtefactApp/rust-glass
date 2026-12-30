@@ -1031,7 +1031,7 @@ impl Context {
         opacity: f32,
         f: impl FnOnce(&mut Context) -> R,
     ) -> R {
-        self.cached_layer_inner(id, offset, opacity, None, (1.0, 0.0), f)
+        self.cached_layer_inner(id, offset, opacity, None, (1.0, 0.0), false, f)
     }
 
     /// [`Self::cached_layer`] whose glass reads `image` stretched over
@@ -1049,7 +1049,21 @@ impl Context {
         backdrop: (ImageId, Rect),
         f: impl FnOnce(&mut Context) -> R,
     ) -> R {
-        self.cached_layer_inner(id, offset, opacity, Some(backdrop), (1.0, 0.0), f)
+        self.cached_layer_inner(id, offset, opacity, Some(backdrop), (1.0, 0.0), false, f)
+    }
+
+    /// A screen that stays where it is while another moves over it, cached
+    /// like [`Self::cached_layer_over`] though it does not move: its glass
+    /// reads `backdrop`, so a wallpaper fading behind it does not make its
+    /// glass read again on every frame. It looks as at rest, except that its
+    /// glass shows `backdrop` rather than what fades under it.
+    pub fn held_layer_over<R>(
+        &mut self,
+        id: impl Hash,
+        backdrop: (ImageId, Rect),
+        f: impl FnOnce(&mut Context) -> R,
+    ) -> R {
+        self.cached_layer_inner(id, Vec2::ZERO, 1.0, Some(backdrop), (1.0, 0.0), true, f)
     }
 
     /// A cached layer drawn smaller: `scale` (1 = at rest) about `origin`
@@ -1068,7 +1082,26 @@ impl Context {
     ) -> R {
         let k = scale.clamp(0.01, 1.0);
         let offset = origin * (1.0 - k);
-        self.cached_layer_inner(id, offset, opacity, None, (k, radius), f)
+        self.cached_layer_inner(id, offset, opacity, None, (k, radius), false, f)
+    }
+
+    /// [`Self::cached_layer_scaled`] whose glass reads `backdrop` under it,
+    /// as [`Self::cached_layer_over`] does: give the picture the screen shows
+    /// at rest, and a wallpaper fading behind it while it grows costs nothing.
+    #[allow(clippy::too_many_arguments)]
+    pub fn cached_layer_scaled_over<R>(
+        &mut self,
+        id: impl Hash,
+        scale: f32,
+        origin: Vec2,
+        radius: f32,
+        opacity: f32,
+        backdrop: (ImageId, Rect),
+        f: impl FnOnce(&mut Context) -> R,
+    ) -> R {
+        let k = scale.clamp(0.01, 1.0);
+        let offset = origin * (1.0 - k);
+        self.cached_layer_inner(id, offset, opacity, Some(backdrop), (k, radius), false, f)
     }
 
     fn cached_layer_inner<R>(
@@ -1078,11 +1111,13 @@ impl Context {
         opacity: f32,
         backdrop: Option<(ImageId, Rect)>,
         scaled: (f32, f32),
+        hold: bool,
         f: impl FnOnce(&mut Context) -> R,
     ) -> R {
         let (outer_offset, outer_opacity) =
             self.cache_stack.last().map_or((Vec2::ZERO, 1.0), |&(_, o, a)| (o, a));
-        let moving = offset.x.abs() > 1e-3 || offset.y.abs() > 1e-3 || opacity < 0.999 || scaled.0 < 0.999;
+        let moving =
+            hold || offset.x.abs() > 1e-3 || offset.y.abs() > 1e-3 || opacity < 0.999 || scaled.0 < 0.999;
         if !moving || self.hidden > 0 || self.paint.groups.len() >= 64 {
             return f(self);
         }

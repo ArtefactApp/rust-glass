@@ -110,6 +110,14 @@ pub(crate) fn raise_render_priority() {
     }
 }
 
+/// Gives the calling thread the normal priority again. Threads take the
+/// priority of the thread that starts them, so a worker started from the
+/// drawing thread ran at urgent display priority and took cores from it.
+pub(crate) fn normal_priority() {
+    // SAFETY: plain system calls on the calling thread.
+    unsafe { libc::setpriority(libc::PRIO_PROCESS, libc::gettid() as libc::id_t, 0) };
+}
+
 /// Frames on the display's refresh, as Android's own UI draws them. While
 /// the app animates, a frame is drawn once per refresh, for the time it will
 /// show; drawn as fast as the GPU allowed, frames came 3 to 14 ms apart and
