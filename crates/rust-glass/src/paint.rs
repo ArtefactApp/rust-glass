@@ -1164,12 +1164,12 @@ impl Painter<'_> {
                 radius: [rad.x * s, rad.y * s],
                 power: n,
                 pad: 0.0,
-                tint: [0.0; 4],
+                tint: sh.tint.unwrap_or(Color::WHITE.alpha(0.0)).to_array(),
             });
         }
         // From their button to their dialog as the glass grows, continuously,
         // so a button morphing into a menu never changes material at a step.
-        let t = crate::geometry::smoothstep(56.0, 180.0, side);
+        let t = crate::geometry::smoothstep(56.0, 180.0, g.depth_half.map_or(side, |h| side.max(h * 2.0)));
         let mix = |a: f32, b: f32| a + (b - a) * t;
         let surface = mix(surface, if dark { 0.4 } else { 0.6 });
         let bounds = g.bounds();

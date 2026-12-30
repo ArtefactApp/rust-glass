@@ -124,7 +124,7 @@ impl<'a> SearchButton<'a> {
         // button, so the fold is one motion with no pause in it. It cannot
         // fold past the button, so it lands without a bounce.
         let pace = (std::f32::consts::TAU / 0.40).powi(2);
-        let tuning = if s.open { m.spring(0.72, pace) } else { Tuning::new(0.40, 0.72) };
+        let tuning = if s.open { m.spring(0.72, pace) } else { Tuning::new(0.34, 1.0) };
         let tuning = ui.ctx.tuning(tuning);
         let target = s.open as u32 as f32;
         if s.p.step_within(target, tuning, ui.ctx.dt, motion::glass::REST) {
@@ -134,7 +134,7 @@ impl<'a> SearchButton<'a> {
         // split button's spring, and folds back with the bar. Once it has set
         // off it keeps going, though the bar's swing dips under full again.
         let drop_target = (s.open && (s.p.value >= 0.99 || s.drop.value > 0.0)) as u32 as f32;
-        let drop_tuning = ui.ctx.tuning(Tuning::new(0.40, 0.72));
+        let drop_tuning = ui.ctx.tuning(if s.open { Tuning::new(0.40, 0.72) } else { Tuning::new(0.26, 1.0) });
         if s.drop.step_within(drop_target, drop_tuning, ui.ctx.dt, 0.002) {
             ui.ctx.request_repaint();
         }

@@ -368,6 +368,13 @@ fn legacy(g: Glass, p: vec2f) -> vec4f {
     // The surface: `face_lo` of white, or of black in dark glass.
     c = mix(c, vec3f(1.0 - g.tint.z), g.face_lo);
 
+    // A button's own tint over it.
+    var own = s.tint;
+    if (!one_shape) {
+        own = field(g.shape_start, g.shape_count, g.fuse, p).tint;
+    }
+    c = mix(c, own.rgb, own.a);
+
     // The press: an even wash and a soft light under the finger.
     c = c + vec3f(g.brightness);
     if (g.glow > 0.001) {

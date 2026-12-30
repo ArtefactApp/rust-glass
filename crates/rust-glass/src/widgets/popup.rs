@@ -639,6 +639,10 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
     }
     let mut g = Glass::group(shapes, mat).fuse(fuse).presence(presence);
     g.cast_shadow = true;
+    // Glass grows thicker and more solid with size; a two row menu takes what
+    // a long one has, so every menu looks alike.
+    let own = g.shapes.iter().map(|s| s.rect.width().min(s.rect.height()) * 0.5).fold(f32::MAX, f32::min);
+    g.depth_half = Some(own.max(lerp(own, MENU_LOOK_HALF, form * (1.0 - back))));
     let a = ctx.prepare_glass(key, &mut g, false);
     // At the button's end it is the button's glass exactly: its material,
     // tint and shade over what is behind it. Without it the button, taking
@@ -804,6 +808,8 @@ pub fn publish_plain(ctx: &mut Context, id: Id) {
     publish_fill(ctx, id, Color::TRANSPARENT);
 }
 
+/// Half the short side of the menu whose glass every menu wears, in points.
+const MENU_LOOK_HALF: f32 = 90.0;
 /// Space above the first row and below the last, in points.
 pub(crate) const MENU_PAD: f32 = 9.0;
 /// The rows of a menu are laid out this far in from its sides, in points;
