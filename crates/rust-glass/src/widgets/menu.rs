@@ -666,7 +666,7 @@ pub fn context_menu(ctx: &mut Context, target: &Response, width: f32, f: impl Fn
         (target.rect, width.max(target.rect.width()))
     } else {
         let at: Vec2 = ctx.get(id);
-        (Rect::from_center_size(at, Vec2::splat(18.0)), width)
+        (Rect::from_center_size(at, Vec2::splat(44.0)), width)
     };
     popup(ctx, id, anchor, width, f);
 }
