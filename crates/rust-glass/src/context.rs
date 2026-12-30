@@ -373,6 +373,8 @@ pub struct Context {
     states: HashMap<(Id, TypeId), Stored>,
     retention: f64,
     hidden: u32,
+    /// Inside [`Self::hidden`], text and icons are still rasterized.
+    pub(crate) warm_text: bool,
     repaint_at: Option<f64>,
     waker: Option<Waker>,
     layers: Vec<Layer>,
@@ -497,6 +499,7 @@ impl Context {
             states: HashMap::new(),
             retention: 300.0,
             hidden: 0,
+            warm_text: false,
             repaint_at: None,
             waker: None,
             layers: Vec::new(),
@@ -1170,6 +1173,7 @@ impl Context {
             mask: 0,
             opacity: 1.0,
             hidden: self.hidden > 0,
+            warm: self.hidden > 0 && self.warm_text,
         }
     }
 

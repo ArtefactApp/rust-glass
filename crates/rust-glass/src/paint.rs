@@ -493,6 +493,9 @@ pub struct Painter<'a> {
     pub opacity: f32,
     /// Inside [`Context::hidden`](crate::Context::hidden): nothing is painted.
     pub(crate) hidden: bool,
+    /// Hidden, but text and icons are rasterized into the atlas, so they
+    /// cost nothing more when they show (see `Context::warm_text`).
+    pub(crate) warm: bool,
 }
 
 /// How far the edges of a mask fade out, in points. 0 is a hard edge.
@@ -717,7 +720,7 @@ impl Painter<'_> {
         origin: Vec2,
     ) {
         let (pos, l, c, about) = (position, layout, color, origin);
-        if self.hidden || c.a * self.opacity <= 0.002 {
+        if (self.hidden && !self.warm) || c.a * self.opacity <= 0.002 {
             return;
         }
         let ppp = self.paint.ppp;
@@ -759,6 +762,9 @@ impl Painter<'_> {
             // passes through; it is still drawn exactly at `at`.
             let key = if moving { vec2(at.x.round(), at.y.round()) } else { at };
             let Some((e, o)) = self.text.glyph(g, px, key) else { continue };
+            if self.hidden {
+                continue;
+            }
             let min = if moving { at + (o - key + e.offset) * residual } else { o + e.offset };
             let max = min + e.size * residual;
             let mut s = self.base(Rect::default(), c);
@@ -828,7 +834,7 @@ impl Painter<'_> {
 
     /// Draws an icon `size` points wide, centered on `center`.
     pub fn icon(&mut self, center: Vec2, size: f32, icon: Icon, color: Color) {
-        if self.hidden || !Rect::from_center_size(center, Vec2::splat(size)).intersects(&self.clip) {
+        if (self.hidden && !self.warm) || !Rect::from_center_size(center, Vec2::splat(size)).intersects(&self.clip) {
             return;
         }
         let c = color;
@@ -836,6 +842,9 @@ impl Painter<'_> {
         // Even pixel sizes; small residual scale while animating.
         let px = ((want / 2.0).round() * 2.0).max(4.0);
         let Some(e) = self.text.icon(icon, px as u32) else { return };
+        if self.hidden {
+            return;
+        }
         let at = center * self.paint.ppp;
         let mut min = at - Vec2::splat(want * 0.5);
         if (want - px).abs() < 0.51 {
