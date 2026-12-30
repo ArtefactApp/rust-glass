@@ -240,6 +240,9 @@ pub(crate) struct Paint {
     pub apple: Option<(crate::material::Material, bool, f32)>,
     /// Legacy glass, when on: its surface, and whether it is dark.
     pub legacy: Option<(f32, bool)>,
+    /// Shadows in legacy and in experimental glass.
+    pub legacy_shadows: bool,
+    pub experimental_shadows: bool,
     /// Experimental glass's refraction and depth multipliers.
     pub apple_bend: (f32, f32),
     /// The cached layers of the frame.
@@ -1171,7 +1174,9 @@ impl Painter<'_> {
         let surface = mix(surface, if dark { 0.4 } else { 0.6 });
         let bounds = g.bounds();
         // Three sigmas of the 24 point shadow, and its drop.
-        let grow = 48.0;
+        let cast = self.paint.legacy_shadows;
+        // Three sigmas of the shadow and its drop, only while it is drawn.
+        let grow = if cast { 48.0 } else { 2.0 };
         let c = bounds.center();
         let (glow_at, glow) = g.glow.unwrap_or((c, 0.0));
         let glow_radius = g.glow_radius.unwrap_or_else(|| bounds.height() * 1.5);
@@ -1209,7 +1214,7 @@ impl Painter<'_> {
             pinch_width: 0.0,
             origin: [c.x * s, c.y * s],
             // Theirs always casts one.
-            shadow: 0.1 * presence,
+            shadow: if cast { 0.1 * presence } else { 0.0 },
             shadow_radius: 24.0 * s,
             shadow_y: 4.0 * s,
             shadow_tint: 0.0,
@@ -1273,7 +1278,7 @@ impl Painter<'_> {
         let depth = wanted.min(max_half * 0.98).max(0.1);
         let refraction = band.refraction * kr * depth / wanted.max(0.1) * presence;
         let bounds = g.bounds();
-        let shadow: f32 = if g.cast_shadow { (m.shadow * (1.0 + g.shadow_boost)).min(0.6) } else { 0.0 };
+        let shadow: f32 = if g.cast_shadow && self.paint.experimental_shadows { (m.shadow * (1.0 + g.shadow_boost)).min(0.6) } else { 0.0 };
         let cast = shadow > 0.0;
         let grow = if cast { m.shadow_radius * 2.0 + m.shadow_y.abs() + 3.0 } else { 2.0 };
         let c = bounds.center();

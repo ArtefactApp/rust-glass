@@ -63,6 +63,10 @@ pub struct Theme {
     /// How much white (black in dark) legacy glass lays over what is behind:
     /// 0 is their transparent button, 0.3 their surface button.
     pub legacy_surface: f32,
+    /// Whether legacy glass casts its shadow.
+    pub legacy_shadows: bool,
+    /// Whether experimental glass casts the shadows it has, under menus and sheets.
+    pub experimental_shadows: bool,
     /// Clear to tinted, from 0 to 1, as iOS 27's Liquid Glass setting: read
     /// only while [`Self::experimental_glass`] is on. 0.5, the default, is
     /// Apple's glass as measured; 0 is clearer than Apple's clear glass, 1 a
@@ -127,6 +131,8 @@ impl Default for Theme {
             experimental_glass: false,
             legacy_glass: false,
             legacy_surface: 0.3,
+            legacy_shadows: true,
+            experimental_shadows: true,
             experimental_tint: 0.5,
             experimental_refraction: 1.0,
             experimental_depth: 1.0,

@@ -583,6 +583,8 @@ impl Context {
         self.paint.reduce_transparency = self.theme.reduce_transparency;
         self.paint.increase_contrast = self.theme.increase_contrast;
         self.paint.legacy = self.theme.legacy_glass.then_some((self.theme.legacy_surface, self.theme.dark));
+        self.paint.legacy_shadows = self.theme.legacy_shadows;
+        self.paint.experimental_shadows = self.theme.experimental_shadows;
         self.paint.apple = (self.theme.experimental_glass && !self.theme.legacy_glass).then_some((
             self.theme.clear,
             self.theme.dark,
