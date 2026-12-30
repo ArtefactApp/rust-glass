@@ -185,7 +185,7 @@ impl From<accesskit_winit::Event> for HostEvent {
 
 /// One line to the log every second or so of drawing: how long frames took.
 #[cfg(target_os = "android")]
-fn perf_log(f: &FrameTimes, g: &crate::gpu::FrameStats) {
+fn perf_log(f: &FrameTimes, g: &crate::gpu::FrameStats, split: [f32; 3]) {
     use std::cell::RefCell;
     #[derive(Default)]
     struct Sum {
@@ -200,6 +200,7 @@ fn perf_log(f: &FrameTimes, g: &crate::gpu::FrameStats) {
         redrawn: u64,
         captured: u64,
         glasses: u32,
+        split: [f32; 3],
     }
     thread_local!(static SUM: RefCell<Sum> = RefCell::default());
     SUM.with_borrow_mut(|s| {
@@ -216,12 +217,15 @@ fn perf_log(f: &FrameTimes, g: &crate::gpu::FrameStats) {
         s.redrawn += g.redrawn_px;
         s.captured += g.captured_px;
         s.glasses += g.glasses;
+        for (sum, ms) in s.split.iter_mut().zip(split) {
+            *sum += ms;
+        }
         let secs = since.elapsed().as_secs_f32();
         if secs >= 1.0 && s.n >= 20 {
             let n = s.n as f32;
             log::info!(
-                "perf frames={} late={} ui={:.1} encode={:.1} gpu={:.1} worst_gpu={:.1} passes={:.0} redrawn_kpx={} captured_kpx={} glasses={:.0}",
-                s.n, s.late, s.ui / n, s.encode / n, s.gpu / n, s.worst_gpu,
+                "perf frames={} late={} ui={:.1} encode={:.1} wait={:.1} draw={:.1} show={:.1} gpu={:.1} worst_gpu={:.1} passes={:.0} redrawn_kpx={} captured_kpx={} glasses={:.0}",
+                s.n, s.late, s.ui / n, s.encode / n, s.split[0] / n, s.split[1] / n, s.split[2] / n, s.gpu / n, s.worst_gpu,
                 s.passes as f32 / n, s.redrawn / s.n as u64 / 1000, s.captured / s.n as u64 / 1000, s.glasses as f32 / n,
             );
             *s = Sum::default();
@@ -629,6 +633,8 @@ impl<A: App> Host<A> {
 
         use wgpu::CurrentSurfaceTexture as C;
         let Some((surface, config)) = &mut live.surface else { return };
+        #[cfg(target_os = "android")]
+        let acquire = Instant::now();
         let frame = match surface.get_current_texture() {
             C::Success(t) => t,
             C::Suboptimal(t) => {
@@ -656,7 +662,16 @@ impl<A: App> Host<A> {
         let view = frame.texture.create_view(&Default::default());
         live.renderer.render(&mut self.ctx.paint.data, &view, width, height);
         live.window.pre_present_notify();
+        #[cfg(target_os = "android")]
+        let shown = Instant::now();
         live.gpu.queue.present(frame);
+        // Waiting for a buffer, drawing, and handing it to the screen.
+        #[cfg(target_os = "android")]
+        let split = [
+            (enc - acquire).as_secs_f32() * 1000.0,
+            (shown - enc).as_secs_f32() * 1000.0,
+            shown.elapsed().as_secs_f32() * 1000.0,
+        ];
         let encode_ms = enc.elapsed().as_secs_f32() * 1000.0;
         self.info.encode_ms = smooth(self.info.encode_ms, encode_ms);
         #[cfg(target_os = "android")]
@@ -674,7 +689,7 @@ impl<A: App> Host<A> {
         self.info.last = last;
         self.info.peak = self.peaks.add(time, last);
         #[cfg(target_os = "android")]
-        perf_log(&last, &self.info.gpu);
+        perf_log(&last, &self.info.gpu, split);
         if let Some(t) = &mut self.trace {
             let g = &self.info.gpu;
             let gpu = g.gpu_ms_last.map_or("-".into(), |ms| format!("{ms:.2}"));

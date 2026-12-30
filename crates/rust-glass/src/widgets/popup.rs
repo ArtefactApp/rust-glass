@@ -777,7 +777,9 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
     }
     ctx.set(key, s);
     if open && !young && s.close == Close::No {
-        let outside = ctx.pressed_outside(body.union(home));
+        // Outside the menu and outside its button, each by itself: the box
+        // round the two would swallow taps on whatever lies between them.
+        let outside = ctx.pressed_outside(body) && ctx.pressed_outside(home.expand(8.0));
         if outside || ctx.input.take_key(Key::Escape) {
             ctx.set_popup(id, false);
         }
