@@ -1073,6 +1073,31 @@ impl Context {
     /// once it has gone. The screen narrows toward the rectangle and slides
     /// into it, from whichever side it lies. Taps are not mapped meanwhile.
     pub fn cached_layer_genie<R>(&mut self, id: impl Hash, to: Rect, k: f32, f: impl FnOnce(&mut Context) -> R) -> R {
+        self.genie_inner(id, to, k, None, f)
+    }
+
+    /// [`Self::cached_layer_genie`] whose glass reads `backdrop` under it, as
+    /// [`Self::cached_layer_over`] does: a wallpaper fading behind the screen
+    /// as it pours does not make it draw again.
+    pub fn cached_layer_genie_over<R>(
+        &mut self,
+        id: impl Hash,
+        to: Rect,
+        k: f32,
+        backdrop: (ImageId, Rect),
+        f: impl FnOnce(&mut Context) -> R,
+    ) -> R {
+        self.genie_inner(id, to, k, Some(backdrop), f)
+    }
+
+    fn genie_inner<R>(
+        &mut self,
+        id: impl Hash,
+        to: Rect,
+        k: f32,
+        backdrop: Option<(ImageId, Rect)>,
+        f: impl FnOnce(&mut Context) -> R,
+    ) -> R {
         let k = k.clamp(0.0, 1.0);
         if k <= 0.0005 {
             return f(self);
@@ -1081,7 +1106,7 @@ impl Context {
         let px = |r: Rect| [r.min.x * ppp, r.min.y * ppp, r.max.x * ppp, r.max.y * ppp];
         let (page, to) = (px(self.screen), px(to));
         // Just off rest, so that it gets a texture of its own.
-        self.cached_layer_inner(id, Vec2::ZERO, 1.0, None, (0.998, 0.0), |ctx| {
+        self.cached_layer_inner(id, Vec2::ZERO, 1.0, backdrop, (0.998, 0.0), false, |ctx| {
             if let Some(g) = ctx.paint.groups.last_mut() {
                 g.genie = Some((page, to, k));
             }
