@@ -1,7 +1,7 @@
 //! Toasts: short messages at the top of the window.
 
 use crate::animation::{POINTS, Spring, Tuning};
-use crate::context::{Context, Id, Order};
+use crate::context::{Context, Id, Order, Sense};
 use crate::geometry::{Rect, Vec2, lerp, smoothstep, vec2};
 use crate::icon::Icon;
 use crate::material::{Corner, Glass, GlassShape};
@@ -97,17 +97,28 @@ pub(crate) fn show_toasts(ctx: &mut Context) {
     g.material.blur = 6.0;
     let a = ctx.prepare_glass(Id::new("toasts"), &mut g, false);
     let c = a.surface().text_color();
-    let (up, at, accent) = (ctx.input.released, ctx.input.pointer, ctx.theme.accent);
+    let accent = ctx.theme.accent;
+    // A toast takes the taps on it, so nothing under it hears them.
+    let mut pressed = Vec::new();
+    for (i, f) in faces.iter().enumerate() {
+        let (r, a, id) = (f.0, &f.5, &f.6);
+        ctx.interact(Id::new(("toast", i)), r, Rect::EVERYTHING, layer, Sense::Click);
+        if let (Some(a), Some(_)) = (a, id) {
+            let ar = Rect::from_min_size(vec2(r.max.x - 20.0 - a.size.x - 8.0, r.min.y), vec2(a.size.x + 24.0, r.height()));
+            if ctx.interact(Id::new(("toast action", i)), ar, Rect::EVERYTHING, layer, Sense::Click).clicked {
+                pressed.push(i);
+            }
+        }
+    }
     let mut p = ctx.painter(layer, Rect::EVERYTHING);
     p.glass(&g);
     let mut taken = Vec::new();
-    for (r, l, icon, t, iw, act, id, aw) in faces {
+    for (i, (r, l, icon, t, iw, act, id, aw)) in faces.into_iter().enumerate() {
         let k = smoothstep(0.45, 0.95, t);
         let x = r.center().x - (l.size.x + iw + aw) * 0.5;
         if let (Some(a), Some(id)) = (act, id) {
-            let ar = Rect::from_min_size(vec2(r.max.x - 20.0 - a.size.x - 8.0, r.min.y), vec2(a.size.x + 24.0, r.height()));
             p.text(vec2(r.max.x - 20.0 - a.size.x, r.center().y - a.size.y * 0.5), &a, accent.fade(k));
-            if t > 0.9 && up && at.is_some_and(|q| ar.contains(q)) {
+            if t > 0.9 && pressed.contains(&i) {
                 taken.push(id);
             }
         }

@@ -44,6 +44,9 @@ const HALF_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const HALF_BLUR: f32 = 6.0;
 /// The inside must be at least this large in pixels on both axes.
 const HALF_MIN: f32 = 64.0;
+/// The least blur, in pixels, at which still glass may show a backdrop one
+/// frame old while what is behind it moves: too soft for the lag to show.
+const HOLD_BLUR: f32 = 12.0;
 /// Shape kind of the inside of glass drawn at half resolution.
 const HALF_SHAPE: u32 = 6;
 
@@ -440,6 +443,9 @@ struct Damage {
     dirty: Vec<bool>,
     looks: Vec<u64>,
     moved: Vec<Px>,
+    /// Per glass in plan order: it kept last frame's backdrop though what is
+    /// behind it had changed, so it captures again in this one.
+    held: Vec<bool>,
 }
 
 /// The result of [`Damage::find`].
@@ -523,12 +529,25 @@ impl Damage {
                 let look = hash_bytes(look, bytemuck::cast_slice(shapes));
                 let key = (look, self.read(&u.reads), level as u32);
                 let i = self.inputs.len();
-                let again = !self.valid
+                let forced = !self.valid
                     || stale.get(level).copied().unwrap_or(false)
-                    || self.prev_inputs.get(i) != Some(&key)
                     || moved.iter().any(|m| m.intersects(&u.reads));
-                dirty.push(again);
-                self.inputs.push(key);
+                let prev = self.prev_inputs.get(i).copied();
+                let again = forced || prev != Some(key);
+                // Still glass over moving content captures every other frame.
+                let hold = cfg!(target_os = "android")
+                    && again
+                    && !forced
+                    && g.blur >= HOLD_BLUR
+                    && !self.held.get(i).copied().unwrap_or(false)
+                    && prev.is_some_and(|p| p.0 == key.0 && p.2 == key.2);
+                if self.held.len() <= i {
+                    self.held.resize(i + 1, false);
+                }
+                self.held[i] = hold;
+                dirty.push(again && !hold);
+                // A held glass keeps the old input, so it still differs next frame.
+                self.inputs.push(if hold { prev.unwrap_or(key) } else { key });
                 looks.push(look);
             }
             let first = dirty.len() - pass.glass.len();
@@ -559,6 +578,7 @@ impl Damage {
                 }
             }
         }
+        self.held.truncate(self.inputs.len());
         std::mem::swap(&mut self.inputs, &mut self.prev_inputs);
         std::mem::swap(&mut self.tiles, &mut self.prev);
         self.looks = looks;
@@ -870,6 +890,8 @@ pub struct Renderer {
     scene_stale: bool,
     /// The next frame goes through the scene, to make it current again.
     refresh: bool,
+    /// Some glass kept an old backdrop in the last frame.
+    held: bool,
     /// The cached layers, kept while not used for the next ones.
     layer_canvases: Vec<LayerCanvas>,
     /// The canvas of each cached layer of the frame.
@@ -1286,6 +1308,7 @@ impl Renderer {
             shape_pipe_out,
             scene_stale: false,
             refresh: false,
+            held: false,
             layer_canvases: Vec::new(),
             group_slots: Vec::new(),
             stale: Vec::new(),
@@ -1959,6 +1982,11 @@ impl Renderer {
         self.render_frame(data, target, w, h);
     }
 
+    /// Whether the last frame left a backdrop to be captured in another.
+    pub(crate) fn take_held(&mut self) -> bool {
+        std::mem::take(&mut self.held)
+    }
+
     /// Makes every canvas draw its next frame in full.
     fn invalidate(&mut self) {
         self.damage.valid = false;
@@ -2131,6 +2159,7 @@ impl Renderer {
         };
         self.stale = stale;
         let dirty = std::mem::take(&mut damage.dirty);
+        self.held |= damage.held.iter().any(|&h| h);
         let nothing = area.empty();
         // A cached layer where nothing changed keeps its texture as it is.
         if nothing && layer {

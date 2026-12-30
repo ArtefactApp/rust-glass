@@ -527,7 +527,9 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
     if open && !young && s.close == Close::No {
         ctx.interact(key.with("catch"), Rect::EVERYTHING, Rect::EVERYTHING, layer, Sense::Hover);
     }
-    ctx.interact(key.with("block"), body.union(home), Rect::EVERYTHING, layer, Sense::Hover);
+    // Each by itself, not the box round both.
+    ctx.interact(key.with("block"), body, Rect::EVERYTHING, layer, Sense::Hover);
+    ctx.interact(key.with("block home"), home, Rect::EVERYTHING, layer, Sense::Hover);
 
     // The glass: the menu's from the first frame, white over what is behind
     // it; it frosts as it forms. Closing, the frost goes at once and the
@@ -777,9 +779,9 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
     }
     ctx.set(key, s);
     if open && !young && s.close == Close::No {
-        // Outside the menu and outside its button, each by itself: the box
-        // round the two would swallow taps on whatever lies between them.
-        let outside = ctx.pressed_outside(body) && ctx.pressed_outside(home.expand(8.0));
+        // Anywhere off the menu, its own button's place included: a second
+        // tap where the menu came from shuts it.
+        let outside = ctx.pressed_outside(body);
         if outside || ctx.input.take_key(Key::Escape) {
             ctx.set_popup(id, false);
         }

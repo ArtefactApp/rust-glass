@@ -732,6 +732,7 @@ impl<A: App> Host<A> {
             }
         }
         self.redraw |= self.was_animating;
+        self.redraw |= live.renderer.take_held();
         // Motion has ended on a frame drawn straight to the surface: one more,
         // through the scene, while the GPU is still warm, so the next tap
         // starts from a current scene and redraws only what it changes.
