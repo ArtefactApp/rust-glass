@@ -192,6 +192,9 @@ impl Widget for Segmented<'_> {
         // The face is painted as a separate platter below the labels, so the
         // labels stay sharp on top of it and both bend in the lens.
         let mut glass = thumb_glass(ui.ctx, thumb, &f, knob, k);
+        // A sliding highlight, like a thumb, keeps the plain glass: the
+        // other modes' deeper lens bends its own label into copies.
+        glass.classic = true;
         glass.material.tint = None;
         glass.material.blur = 0.0;
         glass.material.refraction *= 0.72;

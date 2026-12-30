@@ -183,6 +183,52 @@ impl From<accesskit_winit::Event> for HostEvent {
     }
 }
 
+/// One line to the log every second or so of drawing: how long frames took.
+#[cfg(target_os = "android")]
+fn perf_log(f: &FrameTimes, g: &crate::gpu::FrameStats) {
+    use std::cell::RefCell;
+    #[derive(Default)]
+    struct Sum {
+        since: Option<Instant>,
+        n: u32,
+        ui: f32,
+        encode: f32,
+        gpu: f32,
+        worst_gpu: f32,
+        late: u32,
+        passes: u32,
+        redrawn: u64,
+        captured: u64,
+        glasses: u32,
+    }
+    thread_local!(static SUM: RefCell<Sum> = RefCell::default());
+    SUM.with_borrow_mut(|s| {
+        let since = *s.since.get_or_insert_with(Instant::now);
+        s.n += 1;
+        s.ui += f.ui_ms;
+        s.encode += f.encode_ms;
+        let gpu = f.gpu_ms.unwrap_or(0.0);
+        s.gpu += gpu;
+        s.worst_gpu = s.worst_gpu.max(gpu);
+        // Past a 120 Hz frame, short of an idle gap.
+        s.late += u32::from(f.interval_ms > 10.0 && f.interval_ms < 100.0);
+        s.passes += g.passes;
+        s.redrawn += g.redrawn_px;
+        s.captured += g.captured_px;
+        s.glasses += g.glasses;
+        let secs = since.elapsed().as_secs_f32();
+        if secs >= 1.0 && s.n >= 20 {
+            let n = s.n as f32;
+            log::info!(
+                "perf frames={} late={} ui={:.1} encode={:.1} gpu={:.1} worst_gpu={:.1} passes={:.0} redrawn_kpx={} captured_kpx={} glasses={:.0}",
+                s.n, s.late, s.ui / n, s.encode / n, s.gpu / n, s.worst_gpu,
+                s.passes as f32 / n, s.redrawn / s.n as u64 / 1000, s.captured / s.n as u64 / 1000, s.glasses as f32 / n,
+            );
+            *s = Sum::default();
+        }
+    });
+}
+
 /// Writes frames to the file named by `RUST_GLASS_TRACE`.
 struct Trace {
     out: std::io::BufWriter<std::fs::File>,
@@ -627,6 +673,8 @@ impl<A: App> Host<A> {
         let last = FrameTimes { ui_ms, encode_ms, gpu_ms: self.info.gpu.gpu_ms_last, interval_ms: interval };
         self.info.last = last;
         self.info.peak = self.peaks.add(time, last);
+        #[cfg(target_os = "android")]
+        perf_log(&last, &self.info.gpu);
         if let Some(t) = &mut self.trace {
             let g = &self.info.gpu;
             let gpu = g.gpu_ms_last.map_or("-".into(), |ms| format!("{ms:.2}"));
