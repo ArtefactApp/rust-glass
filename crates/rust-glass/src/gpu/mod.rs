@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use bytemuck::{Pod, Zeroable};
 
-use crate::paint::{Cmd, DrawData, GShapeInst, GlassInst, ImageId, LAYER, LAYER_IMAGE, MaskInst, ShapeInst};
+use crate::paint::{Cmd, DrawData, GENIE, GShapeInst, GlassInst, ImageId, LAYER, LAYER_IMAGE, MaskInst, ShapeInst};
 use crate::text::{ATLAS_SIZE, SPRITE_ATLAS_SIZE, TextEngine};
 
 const SCENE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgb10a2Unorm;
@@ -2368,8 +2368,12 @@ impl Renderer {
         }
         // Each is composited by one shape the size of its texture. The shape
         // changes with what the layer holds, so the window sees it change.
-        for s in data.shapes.iter_mut().filter(|s| s.kind == LAYER) {
+        for s in data.shapes.iter_mut().filter(|s| s.kind == LAYER || s.kind == GENIE) {
             let Some(&slot) = slots.get(s.stroke as usize) else { continue };
+            if s.kind == GENIE {
+                s.pad = (self.layer_canvases[slot].generation % 1_000_000) as f32;
+                continue;
+            }
             let (x, y) = (s.rect[0], s.rect[1]);
             let k = if s.radius[0] > 0.0 { s.radius[0] } else { 1.0 };
             s.rect = [x, y, x + tex.0 as f32 * k, y + tex.1 as f32 * k];
