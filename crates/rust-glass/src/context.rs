@@ -1056,10 +1056,9 @@ impl Context {
     /// once it has gone. The screen narrows toward the rectangle and slides
     /// into it, from whichever side it lies. Taps are not mapped meanwhile.
     pub fn cached_layer_genie<R>(&mut self, id: impl Hash, to: Rect, k: f32, f: impl FnOnce(&mut Context) -> R) -> R {
+        // A layer from the very first frame, even at rest: drawn directly, what
+        // it uncovers would lie over it for that frame.
         let k = k.clamp(0.0, 1.0);
-        if k <= 0.0005 {
-            return f(self);
-        }
         let ppp = self.pixels_per_point;
         let px = |r: Rect| [r.min.x * ppp, r.min.y * ppp, r.max.x * ppp, r.max.y * ppp];
         let (page, to) = (px(self.screen), px(to));
