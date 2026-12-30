@@ -307,6 +307,9 @@ impl Paint {
         let mut placed = 0u64;
         let mut wallpaper = std::mem::take(&mut self.wallpaper);
         wallpaper.clear();
+        // A page pouring into its thumbnail lies over everything else,
+        // whatever is being uncovered beneath it.
+        let mut pouring = Vec::new();
         for &li in order {
             let l = &self.layers[li];
             let (group, background) = self.layer_roles.get(li).copied().unwrap_or((None, false));
@@ -344,14 +347,18 @@ impl Paint {
                             },
                             None => s,
                         };
-                        let d = &mut self.data;
-                        let at = d.shapes.len() as u32;
-                        d.shapes.push(s);
-                        d.cmds.push(Cmd::Shapes {
-                            start: at,
-                            end: at + 1,
-                            image: ImageId(LAYER_IMAGE | g as u32),
-                        });
+                        if c.genie.is_some() {
+                            pouring.push((s, g));
+                        } else {
+                            let d = &mut self.data;
+                            let at = d.shapes.len() as u32;
+                            d.shapes.push(s);
+                            d.cmds.push(Cmd::Shapes {
+                                start: at,
+                                end: at + 1,
+                                image: ImageId(LAYER_IMAGE | g as u32),
+                            });
+                        }
                     }
                     flatten_layer(&mut groups[g].data, l, &gshapes);
                 }
@@ -396,6 +403,12 @@ impl Paint {
         }
         self.data.gshapes = gshapes;
         self.data.groups = groups;
+        for (s, g) in pouring {
+            let d = &mut self.data;
+            let at = d.shapes.len() as u32;
+            d.shapes.push(s);
+            d.cmds.push(Cmd::Shapes { start: at, end: at + 1, image: ImageId(LAYER_IMAGE | g as u32) });
+        }
         self.wallpaper = wallpaper;
     }
 }
