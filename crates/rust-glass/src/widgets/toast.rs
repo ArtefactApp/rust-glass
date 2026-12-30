@@ -61,7 +61,7 @@ pub(crate) fn show_toasts(ctx: &mut Context) {
         if show {
             next_hide = next_hide.min(life - age);
         }
-        let style = TextStyle::new(14.0).weight(Weight::Semibold);
+        let style = TextStyle::new(ctx.theme.body_size).weight(Weight::Semibold);
         let iw = if t.icon.is_some() { 28.0 } else { 0.0 };
         let mut l = ctx.text.layout(&t.text, &style);
         if l.size.x + iw + 40.0 > side {
@@ -72,7 +72,7 @@ pub(crate) fn show_toasts(ctx: &mut Context) {
             let fit = style.wrap(wrapped.size.x.ceil() + 1.0).max_lines(2).align(TextAlign::Center);
             l = ctx.text.layout(&t.text, &fit);
         }
-        let act = t.action.as_ref().map(|(label, _)| ctx.text.layout(label, &TextStyle::new(14.0).weight(Weight::Bold)));
+        let act = t.action.as_ref().map(|(label, _)| ctx.text.layout(label, &TextStyle::new(ctx.theme.body_size).weight(Weight::Bold)));
         let aw = act.as_ref().map_or(0.0, |a| a.size.x + 18.0);
         let full = vec2(l.size.x + iw + 40.0 + aw, (l.size.y + 24.0).max(46.0));
         // Starts as a small drop at the top edge.
