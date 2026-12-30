@@ -172,6 +172,8 @@ pub(crate) enum Cmd {
 pub(crate) struct LayerList {
     pub shapes: Vec<ShapeInst>,
     pub glasses: Vec<(GlassInst, Option<u64>)>,
+    /// For each glass: where it will be while it moves, in pixels, or empty.
+    pub hints: Vec<[f32; 4]>,
     /// (is_glass, index, image)
     order: Vec<(bool, u32, ImageId)>,
 }
@@ -181,6 +183,9 @@ pub(crate) struct LayerList {
 pub(crate) struct DrawData {
     pub shapes: Vec<ShapeInst>,
     pub glasses: Vec<GlassInst>,
+    /// For each glass: where it will be while it moves (see
+    /// `Glass::capture_hint`), in pixels, or empty.
+    pub hints: Vec<[f32; 4]>,
     pub gshapes: Vec<GShapeInst>,
     pub masks: Vec<MaskInst>,
     pub cmds: Vec<Cmd>,
@@ -201,6 +206,9 @@ pub(crate) struct DrawData {
     /// In the list of a cached layer: what lies under it, the wallpaper,
     /// which its glass reads but its texture leaves out.
     pub under: Vec<(ShapeInst, ImageId)>,
+    /// In the list of the window: the first `background` shapes are its
+    /// wallpaper, drawn before anything else and holding no glass.
+    pub background: u32,
 }
 
 /// A cached layer: its id and what it draws, at rest.
@@ -267,11 +275,13 @@ impl Paint {
         for l in &mut self.layers {
             l.shapes.clear();
             l.glasses.clear();
+            l.hints.clear();
             l.order.clear();
         }
         let d = &mut self.data;
         d.shapes.clear();
         d.glasses.clear();
+        d.hints.clear();
         d.gshapes.clear();
         d.masks.clear();
         d.cmds.clear();
@@ -300,6 +310,7 @@ impl Paint {
             let d = &mut out.data;
             d.shapes.clear();
             d.glasses.clear();
+            d.hints.clear();
             d.cmds.clear();
             d.probes.clear();
             d.under.clear();
@@ -307,11 +318,15 @@ impl Paint {
         let mut placed = 0u64;
         let mut wallpaper = std::mem::take(&mut self.wallpaper);
         wallpaper.clear();
+        // The window's wallpaper: the backgrounds drawn before anything else.
+        let mut leading = true;
+        self.data.background = 0;
         for &li in order {
             let l = &self.layers[li];
             let (group, background) = self.layer_roles.get(li).copied().unwrap_or((None, false));
             match group.map(|g| g as usize).filter(|&g| g < groups.len()) {
                 Some(g) => {
+                    leading = false;
                     if g < 64 && placed & (1 << g) == 0 {
                         placed |= 1 << g;
                         let c = self.groups[g];
@@ -365,6 +380,10 @@ impl Paint {
                         }
                     }
                     flatten_layer(&mut self.data, l, &gshapes);
+                    leading &= background && l.glasses.is_empty();
+                    if leading {
+                        self.data.background = self.data.shapes.len() as u32;
+                    }
                 }
             }
         }
@@ -456,6 +475,7 @@ fn flatten_layer(d: &mut DrawData, l: &LayerList, gshapes: &[GShapeInst]) {
             let (g, key) = l.glasses[idx as usize];
             let index = d.glasses.len() as u32;
             d.glasses.push(g);
+            d.hints.push(l.hints.get(idx as usize).copied().unwrap_or([0.0; 4]));
             let probe = match key {
                 Some(k) => {
                     let s = gshapes[g.shape_start as usize];
@@ -991,6 +1011,7 @@ impl Painter<'_> {
         let l = &mut self.paint.layers[self.layer];
         l.order.push((true, l.glasses.len() as u32, ImageId(0)));
         l.glasses.push((inst, None));
+        l.hints.push([0.0; 4]);
     }
 
     /// Paints a glass element. It bends and blurs everything painted before
@@ -1169,6 +1190,8 @@ impl Painter<'_> {
         let l = &mut self.paint.layers[self.layer];
         l.order.push((true, l.glasses.len() as u32, ImageId(0)));
         l.glasses.push((inst, g.stat_key));
+        let hint = g.capture_hint.map_or([0.0; 4], |r| [r.min.x * s, r.min.y * s, r.max.x * s, r.max.y * s]);
+        self.paint.layers[self.layer].hints.push(hint);
     }
 
     /// Paints `g` as legacy glass (see
@@ -1255,6 +1278,8 @@ impl Painter<'_> {
         let l = &mut self.paint.layers[self.layer];
         l.order.push((true, l.glasses.len() as u32, ImageId(0)));
         l.glasses.push((inst, g.stat_key));
+        let hint = g.capture_hint.map_or([0.0; 4], |r| [r.min.x * s, r.min.y * s, r.max.x * s, r.max.y * s]);
+        self.paint.layers[self.layer].hints.push(hint);
     }
 
     /// Paints `g` as Apple's glass of `kind`, for its size and darkness (see
@@ -1367,6 +1392,8 @@ impl Painter<'_> {
         let l = &mut self.paint.layers[self.layer];
         l.order.push((true, l.glasses.len() as u32, ImageId(0)));
         l.glasses.push((inst, g.stat_key));
+        let hint = g.capture_hint.map_or([0.0; 4], |r| [r.min.x * s, r.min.y * s, r.max.x * s, r.max.y * s]);
+        self.paint.layers[self.layer].hints.push(hint);
     }
 }
 

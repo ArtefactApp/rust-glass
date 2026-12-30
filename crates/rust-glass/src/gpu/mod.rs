@@ -505,6 +505,13 @@ fn pass_log_enabled() -> bool {
     *ON.get_or_init(|| std::env::var_os("RUST_GLASS_PASSES").is_some_and(|v| v != "0"))
 }
 
+/// `RUST_GLASS_NO_HINT=1`: glass captures only what it reads now, to compare
+/// with captures over the whole way a menu travels.
+fn hints_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| !std::env::var_os("RUST_GLASS_NO_HINT").is_some_and(|v| v != "0"))
+}
+
 /// Still glass may keep a backdrop one frame old ([`HOLD_BLUR`]): on Android,
 /// and elsewhere with `RUST_GLASS_HOLD=1`, to measure the phone's frames.
 fn hold_enabled() -> bool {
@@ -552,6 +559,37 @@ struct Damage {
     prev_reaches: Vec<u64>,
     /// Per pass: counts the times its backdrop was cleared.
     cleared: Vec<u32>,
+    /// Probes of glass that reads the blurred wallpaper and whose input
+    /// changed: measured from the wallpaper's own backdrop.
+    wall_probes: Vec<u32>,
+    /// Per glass in plan order: it keeps its backdrop but its look changed,
+    /// so it is measured from the backdrop it kept.
+    measure: Vec<bool>,
+    /// With the trace on: the large shapes of this frame and the last.
+    big: Vec<(u64, Px)>,
+    prev_big: Vec<(u64, Px)>,
+    cur_g: Vec<GlassInst>,
+    prev_g: Vec<GlassInst>,
+    /// Per glass: its look with the numbers of its shapes and mask, this
+    /// frame and the last.
+    numbered: Vec<u64>,
+    next_numbered: Vec<u64>,
+}
+
+/// Whether every glass of `pass` that captures does so this frame, `dirty`
+/// being its glass's flags: its backdrop is then cleared, not loaded. Glass
+/// that reads the blurred wallpaper captures nothing and does not count.
+fn fresh_pass(pass: &Pass, dirty: &[bool]) -> bool {
+    let mut any = false;
+    for (u, &d) in pass.glass.iter().zip(dirty) {
+        if !u.wall {
+            if !d {
+                return false;
+            }
+            any = true;
+        }
+    }
+    any
 }
 
 /// What a glass element's backdrop holds: the tiles it was captured from. The
@@ -573,6 +611,7 @@ struct Kept {
 /// hold its backdrop like glass that does not change at all.
 fn reach_key(g: &GlassInst, shapes: &[GShapeInst], mask: u64, u: &GlassUse) -> u64 {
     let mut k = *g;
+    (k.shape_start, k.mask) = (0, 0);
     k.tint[2] = 0.0;
     k.tint[3] = 0.0;
     (k.face_lo, k.face_hi, k.saturation, k.light_bend) = (0.0, 0.0, 0.0, 0.0);
@@ -674,12 +713,15 @@ impl Damage {
         self.masks.clear();
         for m in &data.masks {
             let parent = if m.parent == 0 { 0 } else { self.masks[m.parent as usize - 1] };
-            self.masks.push(hash_bytes(parent ^ 0xcbf2_9ce4_8422_2325, bytemuck::bytes_of(m)));
+            let mut plain = *m;
+            plain.parent = 0;
+            self.masks.push(hash_bytes(parent ^ 0xcbf2_9ce4_8422_2325, bytemuck::bytes_of(&plain)));
         }
         let mask =
             |masks: &[u64], i: u32| if i == 0 { 0 } else { masks.get(i as usize - 1).copied().unwrap_or(1) };
         self.inputs.clear();
         self.reaches.clear();
+        self.wall_probes.clear();
         let mut dirty = std::mem::take(&mut self.dirty);
         let mut looks = std::mem::take(&mut self.looks);
         // Glass that reads again may look different, which glass in later
@@ -703,12 +745,37 @@ impl Damage {
                 let shapes = &data.gshapes[g.shape_start as usize..(g.shape_start + g.shape_count) as usize];
                 // Legacy glass (pad[2] = 2) is lit from fixed corners.
                 let lit = if g.pad[2] < 1.5 { lighting } else { 0 };
-                let look = hash_bytes(mask(&self.masks, g.mask) ^ lit, bytemuck::bytes_of(g));
+                // Where its shapes and mask sit in the frame's lists is not its
+                // look: glass painted before it with one shape more (a menu's
+                // drip) moved every later glass's numbers, and each read again.
+                let mut plain = *g;
+                (plain.shape_start, plain.mask) = (0, 0);
+                let look = hash_bytes(mask(&self.masks, g.mask) ^ lit, bytemuck::bytes_of(&plain));
+                // Its numbers do decide when it is measured, as before.
+                let numbered = hash_bytes(look, bytemuck::bytes_of(&[g.shape_start, g.mask]));
                 let look = hash_bytes(look, bytemuck::cast_slice(shapes));
                 let key = (look, self.read(&u.reads), level as u32);
                 let i = self.inputs.len();
+                if pass_log_enabled() && self.prev_inputs.get(i).is_some_and(|p| p.0 != look) {
+                    let p = self.prev_g.get(i).copied();
+                    let what = p.map(|p: GlassInst| {
+                        let (a, b): (&[f32], &[f32]) = (bytemuck::cast_slice(bytemuck::bytes_of(&p)), bytemuck::cast_slice(bytemuck::bytes_of(g)));
+                        a.iter().zip(b).enumerate().filter(|(_, (x, y))| x != y).map(|(k, (x, y))| format!("f{k}:{x}->{y}")).collect::<Vec<_>>().join(" ")
+                    });
+                    eprintln!("    glass {i} look changed {:?}: {}", Px::new(g.bounds), what.unwrap_or_default());
+                }
+                if pass_log_enabled() {
+                    if self.cur_g.len() <= i {
+                        self.cur_g.resize(i + 1, Zeroable::zeroed());
+                    }
+                    self.cur_g[i] = *g;
+                }
                 let reach = reach_key(g, shapes, mask(&self.masks, g.mask), u);
                 self.reaches.push(reach);
+                if self.next_numbered.len() <= i {
+                    self.next_numbered.resize(i + 1, 0);
+                }
+                self.next_numbered[i] = numbered;
                 let forced = !self.valid
                     || stale.get(level).copied().unwrap_or(false)
                     || moved.iter().any(|m| m.intersects(&u.reads));
@@ -729,6 +796,29 @@ impl Damage {
                                 .all(|x| self.tiles[y * self.w + x] == k.tiles[(y - y0) * (x1 - x0) + x - x0])
                         })
                 });
+                if u.wall {
+                    // It samples the wallpaper blurred once: no capture of its
+                    // own. Its measurement follows its input, as a capture's
+                    // would, and a later capture starts anew.
+                    if (!self.valid || prev != Some(key)) && u.probe != u32::MAX {
+                        self.wall_probes.push(u.probe);
+                    }
+                    if self.held.len() <= i {
+                        self.held.resize(i + 1, false);
+                    }
+                    self.held[i] = false;
+                    if let Some(k) = self.kept.get_mut(i) {
+                        k.level = u32::MAX;
+                    }
+                    dirty.push(false);
+                    if self.measure.len() <= i {
+                        self.measure.resize(i + 1, false);
+                    }
+                    self.measure[i] = false;
+                    self.inputs.push(key);
+                    looks.push(look);
+                    continue;
+                }
                 let again = forced || !good;
                 if again && pass_log_enabled() {
                     let why = if !self.valid {
@@ -757,6 +847,13 @@ impl Damage {
                 }
                 self.held[i] = hold;
                 dirty.push(again && !hold);
+                // Glass that keeps its backdrop while its look changes (a menu
+                // growing over a still desk) is measured from what it kept, as
+                // it would be from a new capture.
+                if self.measure.len() <= i {
+                    self.measure.resize(i + 1, false);
+                }
+                self.measure[i] = !again && u.probe != u32::MAX && (prev != Some(key) || self.numbered.get(i) != Some(&numbered));
                 if again && !hold {
                     if self.kept.len() <= i {
                         self.kept.resize_with(i + 1, Kept::default);
@@ -775,7 +872,7 @@ impl Damage {
             let first = dirty.len() - pass.glass.len();
             // A pass whose glass all captures again is cleared first, which
             // takes what others left in it.
-            if !pass.glass.is_empty() && dirty[first..].iter().all(|&d| d) {
+            if fresh_pass(pass, &dirty[first..]) {
                 if self.cleared.len() <= level {
                     self.cleared.resize(level + 1, 0);
                 }
@@ -796,13 +893,19 @@ impl Damage {
                         for s in &plan.shapes[start as usize..end as usize] {
                             let r = shape_extent(s).intersect(&Px::new(s.clip)).intersect(&screen);
                             if !r.empty() {
+                                // Its mask by what it is, not by its number.
+                                let mut plain = *s;
+                                plain.mask = 0;
                                 let item = hash_bytes(
                                     mask(&self.masks, s.mask) ^ image.0 as u64,
-                                    bytemuck::bytes_of(s),
+                                    bytemuck::bytes_of(&plain),
                                 );
                                 match opaque_inside(s) {
                                     Some(inner) => self.mark_opaque(&r, &inner.intersect(&screen), item),
                                     None => self.mark(&r, item),
+                                }
+                                if pass_log_enabled() {
+                                    self.big.push((item ^ ((s.kind as u64) << 60), r));
                                 }
                             }
                         }
@@ -815,9 +918,12 @@ impl Damage {
             }
         }
         self.held.truncate(self.inputs.len());
+        self.measure.truncate(self.inputs.len());
         self.kept.truncate(self.inputs.len());
         std::mem::swap(&mut self.inputs, &mut self.prev_inputs);
         std::mem::swap(&mut self.reaches, &mut self.prev_reaches);
+        std::mem::swap(&mut self.numbered, &mut self.next_numbered);
+        self.next_numbered.clear();
         std::mem::swap(&mut self.tiles, &mut self.prev);
         self.looks = looks;
         self.moved = moved;
@@ -836,6 +942,21 @@ impl Damage {
             }
         }
         if pass_log_enabled() {
+            let before: std::collections::HashSet<u64> = self.prev_big.iter().map(|b| b.0).collect();
+            let mut by_kind: std::collections::BTreeMap<u64, (u32, Px)> = Default::default();
+            for (item, r) in &self.big {
+                if !before.contains(item) {
+                    let e = by_kind.entry(item >> 60).or_insert((0, Px::NONE));
+                    e.0 += 1;
+                    e.1 = e.1.union(r);
+                }
+            }
+            for (kind, (n, r)) in by_kind {
+                eprintln!("  new shapes of kind {kind}: {n} over {r:?}");
+            }
+            std::mem::swap(&mut self.big, &mut self.prev_big);
+            std::mem::swap(&mut self.cur_g, &mut self.prev_g);
+            self.big.clear();
             let forced: Vec<usize> = (0..dirty.len()).filter(|&i| dirty[i]).collect();
             eprintln!("  changed tiles {:?} dirty glass {:?}", area, forced);
         }
@@ -876,6 +997,9 @@ struct GlassUse {
     lod: u32,
     /// The first level of the blur chain it reads, see [`first_level`].
     first: u32,
+    /// All it reads is the window's wallpaper: it samples the wallpaper
+    /// blurred once instead of a capture of its own.
+    wall: bool,
 }
 
 #[derive(Default)]
@@ -887,6 +1011,9 @@ struct Pass {
 
 #[derive(Default)]
 struct Plan {
+    /// How many of the window's wallpaper shapes were placed: the first
+    /// shapes of the first pass.
+    background: u32,
     passes: Vec<Pass>,
     /// Shapes reordered by pass.
     shapes: Vec<ShapeInst>,
@@ -905,6 +1032,9 @@ struct Grid {
     w: usize,
     h: usize,
     cells: Vec<[u8; 2]>,
+    /// The first pass that draws anything other than the window's wallpaper
+    /// into each tile, or 255.
+    content: Vec<u8>,
 }
 
 impl Grid {
@@ -913,6 +1043,28 @@ impl Grid {
         self.h = (screen.y1 / TILE).ceil() as usize;
         self.cells.clear();
         self.cells.resize(self.w * self.h, [0; 2]);
+        self.content.clear();
+        self.content.resize(self.w * self.h, u8::MAX);
+    }
+    /// Something other than the wallpaper is drawn over `r` in pass `level`.
+    fn content_at(&mut self, r: &Px, level: u8) {
+        let (x0, y0, x1, y1) = self.span(r);
+        for y in y0..y1 {
+            for c in &mut self.content[y * self.w + x0..y * self.w + x1] {
+                *c = (*c).min(level);
+            }
+        }
+    }
+    /// The first pass that draws other than the wallpaper anywhere over `r`.
+    fn first_content(&self, r: &Px) -> u8 {
+        let (x0, y0, x1, y1) = self.span(r);
+        let mut m = u8::MAX;
+        for y in y0..y1 {
+            for &c in &self.content[y * self.w + x0..y * self.w + x1] {
+                m = m.min(c);
+            }
+        }
+        m
     }
     fn span(&self, r: &Px) -> (usize, usize, usize, usize) {
         let f = |v: f32, n: usize| ((v / TILE).max(0.0) as usize).min(n);
@@ -972,6 +1124,10 @@ pub struct FrameStats {
     pub quality: Quality,
     /// The window was drawn in full, every glass capturing again.
     pub whole: bool,
+    /// Glass that sampled the blurred wallpaper instead of capturing.
+    pub wall_glass: u32,
+    /// Glass that kept a backdrop one frame old (Android's hold).
+    pub held: u32,
 }
 
 /// Lists a frame fills, kept from frame to frame.
@@ -1026,6 +1182,9 @@ struct Targets {
     half_group: wgpu::BindGroup,
     /// The backdrop of each pass with glass, by pass.
     levels: Vec<Option<Level>>,
+    /// The window's wallpaper, blurred whole: glass that sees nothing else
+    /// samples it instead of capturing (see [`Renderer::wall_key`]).
+    wall: Option<Level>,
 }
 
 /// What the glass of one pass reads: the scene up to that pass, blurred into
@@ -1190,6 +1349,12 @@ pub struct Renderer {
     /// Writes each canvas's passes and captures to stderr
     /// (`RUST_GLASS_PASSES=1`), to see where a frame's work goes.
     pass_log: bool,
+    /// What the blurred wallpaper holds, and what the wallpaper was in the
+    /// last frame: it is used only while the wallpaper holds still.
+    wall_key: u64,
+    wall_seen: u64,
+    /// `RUST_GLASS_NO_WALL=1`: every glass captures, to compare.
+    no_wall: bool,
     /// Draws the inside of large blurred glass at half resolution.
     half: bool,
     /// The quality asked for, and the automatic step.
@@ -1615,6 +1780,9 @@ impl Renderer {
             damage: Damage::default(),
             full_redraw: std::env::var_os("RUST_GLASS_FULL_REDRAW").is_some_and(|v| v != "0"),
             pass_log: pass_log_enabled(),
+            wall_key: 0,
+            wall_seen: 0,
+            no_wall: std::env::var_os("RUST_GLASS_NO_WALL").is_some_and(|v| v != "0"),
             half: !std::env::var_os("RUST_GLASS_NO_HALF").is_some_and(|v| v != "0"),
             glass_scratch: Vec::new(),
             half_shapes: Vec::new(),
@@ -1933,6 +2101,7 @@ impl Renderer {
             half_view,
             half_group,
             levels: Vec::new(),
+            wall: None,
         });
         // The backdrops of the first passes with glass, made now rather than
         // the first time a screen needs one: made in the middle of a page
@@ -2047,13 +2216,38 @@ impl Renderer {
     fn plan(data: &DrawData, screen: Px, grid: &mut Grid) -> Plan {
         let mut plan = Plan::default();
         Self::plan_into(data, screen, grid, &mut plan);
+        // As in a frame where the wallpaper changes: every glass captures.
+        for p in &mut plan.passes {
+            for u in &mut p.glass {
+                u.wall = false;
+            }
+        }
         plan
+    }
+
+    /// What the blurred wallpaper holds: the clear colour, the scale, the
+    /// size and the wallpaper's shapes with their images.
+    fn wall_key(data: &DrawData, plan: &Plan, tex: (u32, u32)) -> u64 {
+        let mut h = hash_bytes(0x7761_6c6c, bytemuck::cast_slice(&data.clear));
+        h = hash_bytes(h, bytemuck::bytes_of(&[data.ppp, tex.0 as f32, tex.1 as f32]));
+        if let Some(p0) = plan.passes.first() {
+            for item in &p0.items {
+                if let Item::Shapes { start, end, image } = *item {
+                    let end = end.min(plan.background);
+                    if start < end {
+                        h = hash_bytes(h ^ image.0 as u64, bytemuck::cast_slice(&plan.shapes[start as usize..end as usize]));
+                    }
+                }
+            }
+        }
+        h | 1
     }
 
     /// Plans into `plan`, reusing what it holds from the last frame.
     fn plan_into(data: &DrawData, screen: Px, grid: &mut Grid, plan: &mut Plan) {
         grid.reset(screen);
-        let Plan { passes, shapes, pass_shapes, spare } = plan;
+        let Plan { background, passes, shapes, pass_shapes, spare } = plan;
+        *background = 0;
         for mut p in passes.drain(..) {
             p.items.clear();
             p.glass.clear();
@@ -2078,7 +2272,7 @@ impl Renderer {
         for cmd in &data.cmds {
             match *cmd {
                 Cmd::Shapes { start, end, image } => {
-                    for s in &data.shapes[start as usize..end as usize] {
+                    for (i, s) in data.shapes[start as usize..end as usize].iter().enumerate() {
                         let r = shape_extent(s).intersect(&Px::new(s.clip)).intersect(&screen);
                         if r.empty() {
                             continue;
@@ -2086,6 +2280,11 @@ impl Renderer {
                         let (drawn, shade) = grid.query(&r);
                         let level = drawn.saturating_sub(1).max(shade);
                         grid.mark(&r, level + 1);
+                        if start + i as u32 >= data.background {
+                            grid.content_at(&r, level);
+                        } else {
+                            *background += 1;
+                        }
                         grow(level as usize, passes, spare, pass_shapes);
                         let list = &mut pass_shapes[level as usize];
                         let at = list.len() as u32;
@@ -2113,14 +2312,35 @@ impl Renderer {
                     sh.y1 += g.shadow_y;
                     grid.shade(&sh.intersect(&clip), level);
                     grid.mark(&b, level + 1);
+                    grid.content_at(&drawn, level);
                     grow(level as usize, passes, spare, pass_shapes);
                     let pass = &mut passes[level as usize];
                     pass.items.push(Item::Glass(index));
-                    let (lod, reach) = glass_reach(g, &b, probe != u32::MAX, data.ppp);
-                    let reads = b.grow(reach).intersect(&screen);
+                    let (mut lod, reach) = glass_reach(g, &b, probe != u32::MAX, data.ppp);
+                    let mut reads = b.grow(reach).intersect(&screen);
+                    // Glass that will move over `hint` captures all of it at
+                    // once, blurred to the last level, and keeps it while what
+                    // is under it holds still.
+                    let hint = data.hints.get(index as usize).map_or(Px::NONE, |h| Px::new(*h));
+                    if !hint.empty() && hints_enabled() {
+                        let most = reach - 4.0 * (1u32 << lod) as f32 + 4.0 * (1u32 << (MIPS - 1)) as f32;
+                        reads = reads.union(&hint.grow(most).intersect(&clip)).intersect(&screen);
+                        lod = MIPS - 1;
+                    }
                     let first = first_level(g, data.probes.get(probe as usize).map(|p| p.1));
-                    pass.glass.push(GlassUse { index, probe, drawn, reads, lod, first });
+                    pass.glass.push(GlassUse { index, probe, drawn, reads, lod, first, wall: false });
                 }
+            }
+        }
+        // Glass that sees only the wallpaper, nothing drawn before its own
+        // pass, reads the wallpaper blurred once ([`Renderer::wall`]).
+        for (level, pass) in passes.iter_mut().enumerate() {
+            for u in &mut pass.glass {
+                let g = &data.glasses[u.index as usize];
+                // With a margin for the blur chain, which pulls in a little of
+                // what lies past a capture: what is there must be wallpaper too.
+                let near = u.reads.grow(3.0 * (1u32 << u.lod) as f32);
+                u.wall = g.shape_count > 0 && grid.first_content(&near) as usize >= level;
             }
         }
         for (pass, list) in passes.iter_mut().zip(pass_shapes.iter()) {
@@ -2266,6 +2486,7 @@ impl Renderer {
 
     /// Makes every canvas draw its next frame in full.
     fn invalidate(&mut self) {
+        self.wall_key = 0;
         self.damage.valid = false;
         for c in &mut self.layer_canvases {
             c.damage.valid = false;
@@ -2406,6 +2627,37 @@ impl Renderer {
         let mut plan = std::mem::take(&mut self.plan);
         Self::plan_into(data, screen, &mut grid, &mut plan);
         self.grid = grid;
+        // Glass that sees only the wallpaper samples it blurred once, made
+        // when the wallpaper changes and used while it holds still. While it
+        // changes (it fades during a page move) every glass captures.
+        let mut wall_draw = false;
+        let wall_key = if layer || self.no_wall { 0 } else { Self::wall_key(data, &plan, tex) };
+        if !layer && !self.no_wall {
+            let stable = wall_key == self.wall_seen;
+            self.wall_seen = wall_key;
+            let wanted = stable && plan.passes.iter().any(|p| p.glass.iter().any(|u| u.wall));
+            if wanted && self.wall_key != wall_key {
+                wall_draw = true;
+                self.wall_key = wall_key;
+            }
+            if !wanted {
+                for p in &mut plan.passes {
+                    for u in &mut p.glass {
+                        u.wall = false;
+                    }
+                }
+            }
+        } else {
+            for p in &mut plan.passes {
+                for u in &mut p.glass {
+                    u.wall = false;
+                }
+            }
+        }
+        if wall_draw && self.targets.as_ref().is_some_and(|t| t.wall.is_none()) {
+            let level = self.make_level(tex.0, tex.1);
+            self.targets.as_mut().unwrap().wall = Some(level);
+        }
         // Backdrops for the passes with glass. A new one has no owner, so
         // its glass captures.
         for (pi, pass) in plan.passes.iter().enumerate() {
@@ -2449,6 +2701,7 @@ impl Renderer {
         self.stale = stale;
         let dirty = std::mem::take(&mut damage.dirty);
         self.held |= damage.held.iter().any(|&h| h);
+        run.stats.held += damage.held.iter().filter(|&&h| h).count() as u32;
         let nothing = area.empty();
         // A cached layer where nothing changed keeps its texture as it is.
         if nothing && layer {
@@ -2551,8 +2804,15 @@ impl Renderer {
             let first = probe_list.len() as u32;
             for u in &p.glass {
                 let again = dirty.get(gi).copied().unwrap_or(false);
+                let measure = damage.measure.get(gi).copied().unwrap_or(false);
                 gi += 1;
-                if !again || nothing {
+                if nothing {
+                    continue;
+                }
+                if !again {
+                    if measure && probe_list.len() < MAX_PROBES as usize {
+                        probe_list.push(u.probe);
+                    }
                     continue;
                 }
                 // A cached layer's capture is put together with its
@@ -2567,16 +2827,31 @@ impl Renderer {
             let start = captures.len();
             captures.extend_from_slice(caps);
             let n = p.glass.len();
-            fresh.push(!nothing && n > 0 && dirty.get(gi - n..gi).is_some_and(|d| d.iter().all(|&x| x)));
+            fresh.push(!nothing && dirty.get(gi - n..gi).is_some_and(|d| fresh_pass(p, d)));
             capture_ranges.push(start..captures.len());
             lods.push(lod);
             probe_ranges.push(first..probe_list.len() as u32);
         }
+        // The measurements of glass on the blurred wallpaper, after those of
+        // the passes, read from the wallpaper's own backdrop.
+        let wall_probes = {
+            let first = probe_list.len() as u32;
+            if !nothing {
+                for &pr in &damage.wall_probes {
+                    if probe_list.len() < MAX_PROBES as usize {
+                        probe_list.push(pr);
+                    }
+                }
+            }
+            first..probe_list.len() as u32
+        };
 
         if self.pass_log && !nothing {
             let mut line = format!(
-                "{} area {:.0}x{:.0}+{:.0}+{:.0}:",
+                "{} light {:.4},{:.4} area {:.0}x{:.0}+{:.0}+{:.0}:",
                 canvas.map_or("window".to_string(), |c| format!("layer{c}")),
+                data.light[0],
+                data.light[1],
                 area.x1 - area.x0,
                 area.y1 - area.y0,
                 area.x0,
@@ -2587,7 +2862,8 @@ impl Renderer {
                 let n = p.glass.len();
                 let again = dirty.get(gi..gi + n).map_or(0, |d| d.iter().filter(|&&x| x).count());
                 gi += n;
-                line += &format!(" | p{pi} g{n} d{again} lod{}", lods[pi]);
+                let walls = p.glass.iter().filter(|u| u.wall).count();
+                line += &format!(" | p{pi} g{n} w{walls} d{again} lod{}", lods[pi]);
                 for c in &captures[capture_ranges[pi].clone()] {
                     line += &format!(" c{:.0}x{:.0}@{}", c.rect.x1 - c.rect.x0, c.rect.y1 - c.rect.y0, c.first);
                 }
@@ -2674,10 +2950,17 @@ impl Renderer {
 
         let passes = if nothing { &[][..] } else { &plan.passes[..] };
         infos.clear();
-        infos.resize(passes.len().min(MAX_PASSES as usize) * INFO_STRIDE as usize, 0);
-        for (i, r) in probe_ranges.iter().take(passes.len().min(MAX_PASSES as usize)).enumerate() {
+        // One slot a pass, and one after them for the blurred wallpaper.
+        let wall_slot = passes.len().min(MAX_PASSES as usize - 1);
+        infos.resize((wall_slot + 1) * INFO_STRIDE as usize, 0);
+        for (i, r) in probe_ranges.iter().take(wall_slot).enumerate() {
             let info = StatInfo { tex_size, size, first: r.start, pad: [0; 3] };
             let at = i * INFO_STRIDE as usize;
+            infos[at..at + std::mem::size_of::<StatInfo>()].copy_from_slice(bytemuck::bytes_of(&info));
+        }
+        {
+            let info = StatInfo { tex_size, size, first: wall_probes.start, pad: [0; 3] };
+            let at = wall_slot * INFO_STRIDE as usize;
             infos[at..at + std::mem::size_of::<StatInfo>()].copy_from_slice(bytemuck::bytes_of(&info));
         }
         if !infos.is_empty() {
@@ -2719,6 +3002,69 @@ impl Renderer {
             };
             g.or_else(|| self.images.get(&0).map(|e| &e.1))
         };
+        let wall = t.wall.as_ref();
+        fs.wall_glass += plan.passes.iter().map(|p| p.glass.iter().filter(|u| u.wall).count() as u32).sum::<u32>();
+        // The wallpaper blurred whole: drawn as the first pass draws it, over
+        // the clear colour, and blurred level by level as captures are.
+        if let Some(wl) = wall.filter(|_| wall_draw) {
+            fs.render_passes += 1;
+            let c = data.clear;
+            let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("wallpaper"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &wl.mip_views[0],
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color { r: c[0] as f64, g: c[1] as f64, b: c[2] as f64, a: 1.0 }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            rp.set_pipeline(&self.shape_pipe);
+            rp.set_bind_group(0, &self.shape_group, &[]);
+            rp.set_bind_group(1, &self.atlas_group, &[]);
+            if let Some(p0) = plan.passes.first() {
+                for item in &p0.items {
+                    if let Item::Shapes { start, end, image } = *item {
+                        let end = end.min(plan.background);
+                        if start < end
+                            && let Some(g) = image_group(image)
+                        {
+                            rp.set_bind_group(2, g, &[]);
+                            rp.draw(0..4, start..end);
+                        }
+                    }
+                }
+            }
+            drop(rp);
+            for lod in 1..MIPS {
+                fs.render_passes += 1;
+                let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("wallpaper blur"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &wl.mip_views[lod as usize],
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    ..Default::default()
+                });
+                rp.set_pipeline(&self.blur_pipe);
+                rp.set_bind_group(0, &wl.mip_groups[lod as usize - 1], &[]);
+                rp.draw(0..3, 0..1);
+            }
+        }
+        if let Some(wl) = wall.filter(|_| !wall_probes.is_empty()) {
+            let mut cp = enc.begin_compute_pass(&Default::default());
+            cp.set_pipeline(&self.stats_pipe);
+            cp.set_bind_group(0, &wl.stats_group, &[(wall_slot as u64 * INFO_STRIDE) as u32]);
+            cp.dispatch_workgroups(wall_probes.len() as u32, 1, 1);
+        }
 
         for (pi, p) in passes.iter().enumerate() {
             let level = lc.map_or(&t.levels, |c| &c.levels).get(pi).and_then(Option::as_ref);
@@ -2829,13 +3175,14 @@ impl Renderer {
                             rp.draw(0..3, 0..1);
                         }
                     }
-                    let probes = probe_ranges[pi].clone();
-                    if !probes.is_empty() && pi < MAX_PASSES as usize {
-                        let mut cp = enc.begin_compute_pass(&Default::default());
-                        cp.set_pipeline(&self.stats_pipe);
-                        cp.set_bind_group(0, &lv.stats_group, &[(pi as u64 * INFO_STRIDE) as u32]);
-                        cp.dispatch_workgroups(probes.len() as u32, 1, 1);
-                    }
+                }
+                // Measured after its captures, or from what it kept.
+                let probes = probe_ranges[pi].clone();
+                if !probes.is_empty() && pi < MAX_PASSES as usize {
+                    let mut cp = enc.begin_compute_pass(&Default::default());
+                    cp.set_pipeline(&self.stats_pipe);
+                    cp.set_bind_group(0, &lv.stats_group, &[(pi as u64 * INFO_STRIDE) as u32]);
+                    cp.dispatch_workgroups(probes.len() as u32, 1, 1);
                 }
             }
             // The insides of this pass at half resolution, inside the changed
@@ -2865,11 +3212,16 @@ impl Renderer {
                     });
                     rp.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
                     rp.set_pipeline(&self.half_pipe);
-                    if let Some(lv) = level {
-                        rp.set_bind_group(1, &lv.glass_group, &[]);
-                    }
+                    let mut bound = None;
                     for u in &p.glass {
                         if half_shapes[u.index as usize] != u32::MAX {
+                            let src = if u.wall { wall } else { level };
+                            if bound != Some(u.wall)
+                                && let Some(lv) = src
+                            {
+                                rp.set_bind_group(1, &lv.glass_group, &[]);
+                                bound = Some(u.wall);
+                            }
                             rp.set_bind_group(0, &self.glass_group, &[glass_at(u.index)]);
                             rp.draw(0..4, u.index..u.index + 1);
                         }
@@ -2929,6 +3281,9 @@ impl Renderer {
                 rp.draw(0..4, c..c + 1);
                 mode = if layer { 0 } else { 1 };
             }
+            // The glass of this pass, in item order, and the backdrop bound.
+            let mut gk = 0;
+            let mut bound_wall = false;
             for item in &p.items {
                 match *item {
                     Item::Shapes { start, end, image } => {
@@ -2944,9 +3299,11 @@ impl Renderer {
                         }
                     }
                     Item::Glass(index) => {
+                        let on_wall = p.glass.get(gk).is_some_and(|u| u.wall);
+                        gk += 1;
                         let g = &data.glasses[index as usize];
                         let vis = Px::new(g.bounds).intersect(&Px::new(g.clip)).intersect(&area);
-                        let Some(lv) = level else { continue };
+                        let Some(lv) = (if on_wall { wall } else { level }) else { continue };
                         if vis.empty() {
                             continue;
                         }
@@ -2972,10 +3329,13 @@ impl Renderer {
                             rp.draw(0..4, half..half + 1);
                             mode = 1;
                         }
-                        if mode != 2 {
+                        if mode != 2 || bound_wall != on_wall {
+                            if mode != 2 {
+                                rp.set_pipeline(glass_pipe);
+                            }
                             mode = 2;
-                            rp.set_pipeline(glass_pipe);
                             rp.set_bind_group(1, &lv.glass_group, &[]);
+                            bound_wall = on_wall;
                         }
                         rp.set_bind_group(0, &self.glass_group, &[glass_at(index)]);
                         rp.draw(0..10, index..index + 1);
@@ -3302,6 +3662,23 @@ mod tests {
         let near = find(&frame(570.0)).unwrap();
         assert_eq!(near.dirty, [true]);
         assert!(near.area.x0 <= 570.0 && near.area.x1 >= 620.0, "{:?}", near.area);
+    }
+
+    #[test]
+    fn glass_over_nothing_but_the_wallpaper_reads_it_blurred_once() {
+        let mut d = DrawData { ppp: 1.0, ..Default::default() };
+        // The wallpaper, then a label far from the first glass and next to
+        // the second.
+        shape_at(&mut d, 0.0, 400.0);
+        d.background = 1;
+        shape_at(&mut d, 360.0, 10.0);
+        glass_at(&mut d, 50.0, false);
+        glass_at(&mut d, 340.0, false);
+        let mut plan = Plan::default();
+        Renderer::plan_into(&d, SCREEN, &mut Grid::default(), &mut plan);
+        let walls: Vec<bool> = plan.passes[1].glass.iter().map(|u| u.wall).collect();
+        assert_eq!(walls, [true, false]);
+        assert_eq!(plan.background, 1);
     }
 
     #[test]

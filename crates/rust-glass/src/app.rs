@@ -185,7 +185,9 @@ impl From<accesskit_winit::Event> for HostEvent {
 
 /// One line to the log every second or so of drawing: how long frames took.
 #[cfg(target_os = "android")]
-fn perf_log(f: &FrameTimes, g: &crate::gpu::FrameStats, split: [f32; 3], theme: &crate::Theme) {
+fn perf_log(f: &FrameTimes, g: &crate::gpu::FrameStats, split: [f32; 3], ctx: &mut Context) {
+    let theme = &ctx.theme;
+    let (adapting, measured) = (std::mem::take(&mut ctx.adapting), std::mem::take(&mut ctx.measured));
     use std::cell::RefCell;
     #[derive(Default)]
     struct Sum {
@@ -202,6 +204,12 @@ fn perf_log(f: &FrameTimes, g: &crate::gpu::FrameStats, split: [f32; 3], theme: 
         captured: u64,
         glasses: u32,
         whole: u32,
+        wall: u32,
+        held: u32,
+        adapting: u32,
+        easing: u32,
+        measured: u32,
+        tone: u32,
         split: [f32; 3],
     }
     thread_local!(static SUM: RefCell<Sum> = RefCell::default());
@@ -221,6 +229,12 @@ fn perf_log(f: &FrameTimes, g: &crate::gpu::FrameStats, split: [f32; 3], theme: 
         s.captured += g.captured_px;
         s.glasses += g.glasses;
         s.whole += u32::from(g.whole);
+        s.wall += g.wall_glass;
+        s.held += g.held;
+        s.adapting += adapting;
+        s.easing += u32::from(adapting > 0);
+        s.measured += measured.0;
+        s.tone += measured.1;
         for (sum, ms) in s.split.iter_mut().zip(split) {
             *sum += ms;
         }
@@ -235,9 +249,10 @@ fn perf_log(f: &FrameTimes, g: &crate::gpu::FrameStats, split: [f32; 3], theme: 
                 "plain"
             };
             log::info!(
-                "perf theme={} glass={glass} quality={:?} frames={} late={} ui={:.1} encode={:.1} wait={:.1} draw={:.1} show={:.1} gpu={:.1} worst_gpu={:.1} passes={:.0} gpu_passes={:.0} redrawn_kpx={} captured_kpx={} glasses={:.0} whole={}",
+                "perf theme={} glass={glass} quality={:?} frames={} late={} ui={:.1} encode={:.1} wait={:.1} draw={:.1} show={:.1} gpu={:.1} worst_gpu={:.1} passes={:.0} gpu_passes={:.0} redrawn_kpx={} captured_kpx={} glasses={:.0} whole={} wall={:.1} held={:.1} easing={} eased={} measured={} tone={}",
                 if theme.dark { "dark" } else { "light" }, g.quality, s.n, s.late, s.ui / n, s.encode / n, s.split[0] / n, s.split[1] / n, s.split[2] / n, s.gpu / n, s.worst_gpu,
                 s.passes as f32 / n, s.render_passes as f32 / n, s.redrawn / s.n as u64 / 1000, s.captured / s.n as u64 / 1000, s.glasses as f32 / n, s.whole,
+                s.wall as f32 / n, s.held as f32 / n, s.easing, s.adapting, s.measured, s.tone,
             );
             *s = Sum::default();
         }
@@ -705,7 +720,7 @@ impl<A: App> Host<A> {
         self.info.last = last;
         self.info.peak = self.peaks.add(time, last);
         #[cfg(target_os = "android")]
-        perf_log(&last, &self.info.gpu, split, &self.ctx.theme);
+        perf_log(&last, &self.info.gpu, split, &mut self.ctx);
         if let Some(t) = &mut self.trace {
             let g = &self.info.gpu;
             let gpu = g.gpu_ms_last.map_or("-".into(), |ms| format!("{ms:.2}"));

@@ -375,6 +375,12 @@ pub struct Context {
     hidden: u32,
     /// Inside [`Self::hidden`], text and icons are still rasterized.
     pub(crate) warm_text: bool,
+    /// Glass whose light or dark tone or shadow eased this frame, as it
+    /// follows what is behind it; for the frame log.
+    pub(crate) adapting: u32,
+    /// Measurements of backdrops applied this frame and how many of them
+    /// changed a tone; for the frame log.
+    pub(crate) measured: (u32, u32),
     repaint_at: Option<f64>,
     waker: Option<Waker>,
     layers: Vec<Layer>,
@@ -500,6 +506,8 @@ impl Context {
             retention: 300.0,
             hidden: 0,
             warm_text: false,
+            adapting: 0,
+            measured: (0, 0),
             repaint_at: None,
             waker: None,
             layers: Vec::new(),
@@ -1633,6 +1641,7 @@ impl Context {
             Backdrop { darkness: a.dark.value.clamp(0.0, 1.0), shadow_boost: a.boost.value.clamp(0.0, 1.0) };
         if moving {
             self.repaint = true;
+            self.adapting = self.adapting.saturating_add(1);
         }
         out
     }
@@ -1641,6 +1650,7 @@ impl Context {
     /// look different.
     pub(crate) fn apply_stats(&mut self, stats: &[(u64, f32, f32)]) -> bool {
         let mut changed = false;
+        self.measured.0 = self.measured.0.saturating_add(stats.len() as u32);
         for &(k, mean, dev) in stats {
             if let Some(a) = self.adapt.get_mut(&k) {
                 if !a.known {
@@ -1667,6 +1677,7 @@ impl Context {
                 if (a.mean - mean).abs() > 0.012 {
                     a.mean = mean;
                     changed = true;
+                    self.measured.1 = self.measured.1.saturating_add(1);
                 }
                 if (a.dev - dev).abs() > 0.02 {
                     a.dev = dev;

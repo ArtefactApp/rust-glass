@@ -670,6 +670,10 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
     }
     let mut g = Glass::group(shapes, mat).fuse(fuse).presence(presence);
     g.cast_shadow = true;
+    // Its backdrop is captured once over the whole way it travels, from its
+    // button to the menu and a swing past it, and kept while what is under it
+    // holds still: it captured on every frame as it grew.
+    g.capture_hint = Some(full.union(home).union(body).expand(24.0));
     // Glass grows thicker and more solid with size; a two row menu takes what
     // a long one has, so every menu looks alike.
     let own = g.shapes.iter().map(|s| s.rect.width().min(s.rect.height()) * 0.5).fold(f32::MAX, f32::min);
