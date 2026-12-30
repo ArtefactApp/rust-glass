@@ -127,6 +127,16 @@ pub(crate) fn show_toasts(ctx: &mut Context) {
         }
         p.text(vec2(x + iw, r.center().y - l.size.y * 0.5), &l, c.fade(k));
     }
+    // A tapped button answers: a tick, and the toast leaves at once.
+    if !taken.is_empty() {
+        ctx.haptic(crate::Feel::Tap);
+        for t in &mut list {
+            if t.action.as_ref().is_some_and(|a| taken.contains(&a.1)) {
+                t.born = Some(now - 100.0);
+            }
+        }
+        ctx.request_repaint();
+    }
     ctx.put_toasts(list);
     ctx.toast_taken.extend(taken);
 }
