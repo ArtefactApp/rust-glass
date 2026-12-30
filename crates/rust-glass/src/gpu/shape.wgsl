@@ -30,6 +30,9 @@ const LINE: u32 = 5u;
 const HALF: u32 = 6u;
 // A cached layer: premultiplied, times its opacity.
 const LAYER: u32 = 7u;
+// A cached layer pouring into a rectangle: uv is the page, color the
+// rectangle, radius.x how far.
+const GENIE: u32 = 8u;
 
 // The shape travels to the fragment shader as flat values, read once per
 // corner: read per pixel from the storage buffer it cost a fetch through the
@@ -104,6 +107,47 @@ fn fs(in: VOut) -> @location(0) vec4f {
             round = edge_aa(sd_squircle(p - center, half, vec2f(s.radius.y), 2.0).x);
         }
         return t * s.color.a * round * clip_coverage(s.clip, p) * mask_coverage(s.mask, p);
+    }
+    if (s.kind == GENIE) {
+        let k = s.radius.x;
+        // Work with the target lying further down: swap and flip to suit.
+        let gap = (s.color.xy + s.color.zw) - (s.uv.xy + s.uv.zw);
+        let sideways = abs(gap.x) > abs(gap.y);
+        var q = p;
+        var page = s.uv;
+        var to = s.color;
+        if (sideways) {
+            q = p.yx;
+            page = page.yxwz;
+            to = to.yxwz;
+        }
+        let flip = to.y + to.w < page.y + page.w;
+        if (flip) {
+            q.y = -q.y;
+            page = vec4f(page.x, -page.w, page.z, -page.y);
+            to = vec4f(to.x, -to.w, to.z, -to.y);
+        }
+        // The funnel forms first, then the page slides down it.
+        let form = smoothstep(0.0, 0.45, k);
+        let slide = smoothstep(0.2, 1.0, k);
+        let a0 = mix(page.y, to.y, slide);
+        let a1 = mix(page.w, to.w, form);
+        let narrow = smoothstep(page.y, max(to.y, page.y + 1.0), q.y) * form;
+        let l = mix(page.x, to.x, narrow);
+        let r = mix(page.z, to.z, narrow);
+        let cover = clamp(min(q.x - l, r - q.x) + 0.5, 0.0, 1.0) * clamp(min(q.y - a0, a1 - q.y) + 0.5, 0.0, 1.0);
+        var src = vec2f(
+            mix(page.x, page.z, clamp((q.x - l) / max(r - l, 1.0), 0.0, 1.0)),
+            mix(page.y, page.w, clamp((q.y - a0) / max(a1 - a0, 1.0), 0.0, 1.0)),
+        );
+        if (flip) {
+            src.y = -src.y;
+        }
+        if (sideways) {
+            src = src.yx;
+        }
+        let t = textureSampleLevel(image, samp, (src - s.uv.xy) / vec2f(textureDimensions(image)), 0.0);
+        return t * s.color2.a * cover * (1.0 - smoothstep(0.88, 1.0, k));
     }
     if (s.kind == HALF) {
         let t = textureSampleLevel(image, samp, in.t, 0.0);

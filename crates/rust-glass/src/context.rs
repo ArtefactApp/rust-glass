@@ -1052,6 +1052,26 @@ impl Context {
         self.cached_layer_inner(id, offset, opacity, Some(backdrop), (1.0, 0.0), f)
     }
 
+    /// A cached layer pouring into `to` (points): `k` is 0 at rest and 1
+    /// once it has gone. The screen narrows toward the rectangle and slides
+    /// into it, from whichever side it lies. Taps are not mapped meanwhile.
+    pub fn cached_layer_genie<R>(&mut self, id: impl Hash, to: Rect, k: f32, f: impl FnOnce(&mut Context) -> R) -> R {
+        let k = k.clamp(0.0, 1.0);
+        if k <= 0.0005 {
+            return f(self);
+        }
+        let ppp = self.pixels_per_point;
+        let px = |r: Rect| [r.min.x * ppp, r.min.y * ppp, r.max.x * ppp, r.max.y * ppp];
+        let (page, to) = (px(self.screen), px(to));
+        // Just off rest, so that it gets a texture of its own.
+        self.cached_layer_inner(id, Vec2::ZERO, 1.0, None, (0.998, 0.0), |ctx| {
+            if let Some(g) = ctx.paint.groups.last_mut() {
+                g.genie = Some((page, to, k));
+            }
+            f(ctx)
+        })
+    }
+
     /// A cached layer drawn smaller: `scale` (1 = at rest) about `origin`
     /// (points, in the layer's own coordinates), its corners rounded to
     /// `radius` points while it is smaller. `offset` and `opacity` as in
@@ -1096,6 +1116,7 @@ impl Context {
             opacity: alpha,
             scale: scaled.0,
             radius: scaled.1 * ppp,
+            genie: None,
             under: backdrop
                 .map(|(image, r)| (image, [r.min.x * ppp, r.min.y * ppp, r.max.x * ppp, r.max.y * ppp])),
         });

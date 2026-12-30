@@ -126,6 +126,8 @@ const ARC: u32 = 4;
 const LINE: u32 = 5;
 /// A cached layer composited at its offset: premultiplied, times its opacity.
 pub(crate) const LAYER: u32 = 7;
+/// A cached layer drawn pouring into a rectangle, as a Mac window into the Dock.
+pub(crate) const GENIE: u32 = 8;
 /// Moves and scales a shape already painted, in pixels: a point `p` goes to
 /// `to + (p - pivot) * scale`. Its clip and mask stay where they are. Used to
 /// draw the rows of a morph menu over its body while the body still grows,
@@ -222,6 +224,9 @@ pub(crate) struct CacheGroup {
     /// A picture and where it goes, in pixels, that the layer's glass reads
     /// under it in place of the window's background.
     pub under: Option<(ImageId, [f32; 4])>,
+    /// The page's rectangle, the one it pours into, both in pixels, and how
+    /// far along it is, 0 at rest.
+    pub genie: Option<([f32; 4], [f32; 4], f32)>,
 }
 
 #[derive(Default)]
@@ -326,6 +331,18 @@ impl Paint {
                             mask: 0,
                             power: 2.0,
                             pad: 0.0,
+                        };
+                        // Warped: the page and where it goes, in pixels, and how far.
+                        let s = match c.genie {
+                            Some((page, to, k)) => ShapeInst {
+                                rect: page,
+                                uv: page,
+                                color: to,
+                                radius: [k, 0.0],
+                                kind: GENIE,
+                                ..s
+                            },
+                            None => s,
                         };
                         let d = &mut self.data;
                         let at = d.shapes.len() as u32;
