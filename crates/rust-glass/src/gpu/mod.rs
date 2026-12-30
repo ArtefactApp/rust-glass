@@ -446,6 +446,22 @@ struct Damage {
     /// Per glass in plan order: it kept last frame's backdrop though what is
     /// behind it had changed, so it captures again in this one.
     held: Vec<bool>,
+    /// Per glass in plan order: what its backdrop was captured from.
+    kept: Vec<Kept>,
+    /// Per pass: counts the times its backdrop was cleared.
+    cleared: Vec<u32>,
+}
+
+/// What a glass element's backdrop holds: the tiles it was captured from. The
+/// capture stays good while the glass changes shape inside it over the same
+/// content, as a menu does while it folds.
+#[derive(Default, Clone)]
+struct Kept {
+    span: (usize, usize, usize, usize),
+    tiles: Vec<u64>,
+    lod: u32,
+    level: u32,
+    cleared: u32,
 }
 
 /// The result of [`Damage::find`].
@@ -488,7 +504,11 @@ impl Damage {
     /// The glass of passes marked in `stale` reads its backdrop again.
     fn find(&mut self, data: &DrawData, plan: &Plan, screen: Px, stale: &[bool]) -> Option<Found> {
         let (w, h) = ((screen.x1 / DAMAGE_TILE).ceil() as usize, (screen.y1 / DAMAGE_TILE).ceil() as usize);
+        if !self.valid {
+            self.kept.clear();
+        }
         if (w, h) != (self.w, self.h) {
+            self.kept.clear();
             (self.w, self.h) = (w, h);
             self.valid = false;
         }
@@ -533,7 +553,23 @@ impl Damage {
                     || stale.get(level).copied().unwrap_or(false)
                     || moved.iter().any(|m| m.intersects(&u.reads));
                 let prev = self.prev_inputs.get(i).copied();
-                let again = forced || prev != Some(key);
+                let span = self.span(&u.reads);
+                let cleared = self.cleared.get(level).copied().unwrap_or(0);
+                let good = self.kept.get(i).is_some_and(|k| {
+                    let (x0, y0, x1, y1) = k.span;
+                    k.level == level as u32
+                        && k.cleared == cleared
+                        && u.lod <= k.lod
+                        && span.0 >= x0
+                        && span.1 >= y0
+                        && span.2 <= x1
+                        && span.3 <= y1
+                        && (span.1..span.3).all(|y| {
+                            (span.0..span.2)
+                                .all(|x| self.tiles[y * self.w + x] == k.tiles[(y - y0) * (x1 - x0) + x - x0])
+                        })
+                });
+                let again = forced || !good;
                 // Still glass over moving content captures every other frame.
                 let hold = cfg!(target_os = "android")
                     && again
@@ -546,11 +582,33 @@ impl Damage {
                 }
                 self.held[i] = hold;
                 dirty.push(again && !hold);
+                if again && !hold {
+                    if self.kept.len() <= i {
+                        self.kept.resize_with(i + 1, Kept::default);
+                    }
+                    let k = &mut self.kept[i];
+                    (k.span, k.lod, k.level, k.cleared) = (span, u.lod, level as u32, cleared);
+                    k.tiles.clear();
+                    for y in span.1..span.3 {
+                        k.tiles.extend_from_slice(&self.tiles[y * self.w + span.0..y * self.w + span.2]);
+                    }
+                }
                 // A held glass keeps the old input, so it still differs next frame.
                 self.inputs.push(if hold { prev.unwrap_or(key) } else { key });
                 looks.push(look);
             }
             let first = dirty.len() - pass.glass.len();
+            // A pass whose glass all captures again is cleared first, which
+            // takes what others left in it.
+            if !pass.glass.is_empty() && dirty[first..].iter().all(|&d| d) {
+                if self.cleared.len() <= level {
+                    self.cleared.resize(level + 1, 0);
+                }
+                self.cleared[level] = self.cleared[level].wrapping_add(1);
+                for k in self.kept.iter_mut().skip(first).take(pass.glass.len()) {
+                    k.cleared = self.cleared[level];
+                }
+            }
             for (k, u) in pass.glass.iter().enumerate() {
                 if dirty[first + k] {
                     moved.push(u.drawn);
@@ -579,6 +637,7 @@ impl Damage {
             }
         }
         self.held.truncate(self.inputs.len());
+        self.kept.truncate(self.inputs.len());
         std::mem::swap(&mut self.inputs, &mut self.prev_inputs);
         std::mem::swap(&mut self.tiles, &mut self.prev);
         self.looks = looks;
