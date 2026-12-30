@@ -658,6 +658,11 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
         g.material = g.material.lerp(&button, back);
         g.darkness += (look.darkness - g.darkness) * back;
         g.shadow_boost += (look.shadow_boost - g.shadow_boost) * back;
+        // A button with nothing of its own (a tool's picture): the drop fades
+        // out as it arrives, or it shows as a grey dot for a moment.
+        if look.fill && look.material.tint.is_none_or(|c| c.a <= 0.0) {
+            g.presence *= 1.0 - back;
+        }
     }
     ctx.painter(layer, Rect::EVERYTHING).glass(&g);
 
