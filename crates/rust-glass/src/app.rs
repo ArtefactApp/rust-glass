@@ -718,6 +718,10 @@ impl<A: App> Host<A> {
         if crate::systrace::enabled() {
             let g = &live.renderer.frame_stats;
             crate::systrace::counter(c"rg gpu_us", g.gpu_ms_last.map_or(0, |ms| (ms * 1000.0) as i64));
+            let names = [c"rg gpu wallpaper_us", c"rg gpu capture_us", c"rg gpu blur_us", c"rg gpu half_us", c"rg gpu scene_us", c"rg gpu present_us"];
+            for (name, ms) in names.into_iter().zip(g.gpu_parts) {
+                crate::systrace::counter(name, (ms * 1000.0) as i64);
+            }
             crate::systrace::counter(c"rg passes", i64::from(g.passes));
             crate::systrace::counter(c"rg render_passes", i64::from(g.render_passes));
             crate::systrace::counter(c"rg redrawn_kpx", (g.redrawn_px / 1000) as i64);

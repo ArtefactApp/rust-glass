@@ -34,6 +34,8 @@ const PAD: u32 = 32;
 const MAX_PROBES: u64 = 512;
 const INFO_STRIDE: u64 = 256;
 const MAX_PASSES: u64 = 64;
+/// Render passes of a frame timed one by one, at most.
+const TIMED_PASSES: usize = 40;
 /// Passes with glass whose backdrops are made with the targets: a screen of
 /// glass with labels on it, and menus or sheets over that, needs three.
 const READY_LEVELS: usize = 3;
@@ -1244,6 +1246,10 @@ pub struct FrameStats {
     pub gpu_ms: Option<f32>,
     /// GPU time of the last measured frame, not smoothed.
     pub gpu_ms_last: Option<f32>,
+    /// That frame's GPU time by what its render passes did, in milliseconds:
+    /// the blurred wallpaper, captures, blur levels, insides at half
+    /// resolution, the scene, and the copy to the screen.
+    pub gpu_parts: [f32; 6],
     /// Pixels drawn again. Only the part of the window that changed is drawn.
     pub redrawn_px: u64,
     /// The quality step the frame was drawn with: `Full`, `Reduced` or `Low`.
@@ -1290,6 +1296,20 @@ struct Timing {
     /// Whether the timed frame redrew enough of the window to judge the
     /// quality step by.
     large: bool,
+    /// What each timed render pass of the frame did, see [`GpuPart`].
+    parts: Vec<u8>,
+}
+
+/// What a render pass does, for the GPU time of each in [`FrameStats::gpu_parts`].
+#[derive(Clone, Copy)]
+#[repr(u8)]
+enum GpuPart {
+    Wallpaper = 0,
+    Capture = 1,
+    Blur = 2,
+    Half = 3,
+    Scene = 4,
+    Present = 5,
 }
 
 struct Targets {
@@ -1354,9 +1374,10 @@ struct LayerCanvas {
 /// One frame across its canvases.
 struct FrameRun {
     stats: FrameStats,
-    /// The frame is timed, and its first pass is still to come.
+    /// The frame is timed.
     timed: bool,
-    first: bool,
+    /// What each render pass timed so far in this frame did.
+    parts: Vec<u8>,
     /// A canvas redrew a large part of the window.
     large: bool,
 }
@@ -1837,13 +1858,14 @@ impl Renderer {
             set: device.create_query_set(&wgpu::QuerySetDescriptor {
                 label: Some("timing"),
                 ty: wgpu::QueryType::Timestamp,
-                count: 2,
+                count: 2 * TIMED_PASSES as u32,
             }),
-            resolve: buffer("timing", 16, U::QUERY_RESOLVE | U::COPY_SRC),
-            read: buffer("timing read", 16, U::COPY_DST | U::MAP_READ),
+            resolve: buffer("timing", 16 * TIMED_PASSES as u64, U::QUERY_RESOLVE | U::COPY_SRC),
+            read: buffer("timing read", 16 * TIMED_PASSES as u64, U::COPY_DST | U::MAP_READ),
             state: Arc::new(AtomicU8::new(0)),
             period: queue.get_timestamp_period(),
             large: false,
+            parts: Vec::new(),
         });
 
         let mut r = Self {
@@ -2528,7 +2550,20 @@ impl Renderer {
         {
             if let Ok(view) = t.read.slice(..).get_mapped_range() {
                 let v: &[u64] = bytemuck::cast_slice(&view);
-                timed = Some((v[1].saturating_sub(v[0]) as f32 * t.period / 1e6, t.large));
+                let (mut first, mut last) = (u64::MAX, 0u64);
+                let mut parts = [0.0f32; 6];
+                for (k, &part) in t.parts.iter().enumerate() {
+                    let (b, e) = (v[2 * k], v[2 * k + 1]);
+                    if e > b {
+                        first = first.min(b);
+                        last = last.max(e);
+                        parts[part as usize] += (e - b) as f32 * t.period / 1e6;
+                    }
+                }
+                if last > first {
+                    timed = Some(((last - first) as f32 * t.period / 1e6, t.large));
+                    self.frame_stats.gpu_parts = parts;
+                }
             }
             t.read.unmap();
             t.state.store(0, Ordering::Release);
@@ -2716,12 +2751,13 @@ impl Renderer {
             stats: FrameStats {
                 gpu_ms: self.frame_stats.gpu_ms,
                 gpu_ms_last: self.frame_stats.gpu_ms_last,
+                gpu_parts: self.frame_stats.gpu_parts,
                 quality: Quality::from_step(self.quality_step()),
                 glasses: data.glasses.len() as u32,
                 ..Default::default()
             },
             timed,
-            first: true,
+            parts: Vec::new(),
             large: false,
         };
         // The cached layers first, each into its texture where it changed.
@@ -3188,6 +3224,7 @@ impl Renderer {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
+                timestamp_writes: stamp(time_this, &mut run.parts, GpuPart::Wallpaper),
                 ..Default::default()
             });
             rp.set_pipeline(&self.shape_pipe);
@@ -3220,6 +3257,7 @@ impl Renderer {
                             store: wgpu::StoreOp::Store,
                         },
                     })],
+                    timestamp_writes: stamp(time_this, &mut run.parts, GpuPart::Wallpaper),
                     ..Default::default()
                 });
                 rp.set_pipeline(&self.blur_pipe);
@@ -3295,8 +3333,6 @@ impl Renderer {
         };
         let hoisted: Vec<bool> = (0..passes.len()).map(|pi| early_halves && halves_of[pi] && !has_caps[pi]).collect();
         if let Some((x0, y0, bw, bh)) = half_box.filter(|_| hoisted.iter().any(|&h| h)) {
-            let begin = time_this.filter(|_| run.first);
-            run.first = false;
             fs.render_passes += 1;
             let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("half"),
@@ -3309,11 +3345,7 @@ impl Renderer {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
-                timestamp_writes: begin.map(|tm| wgpu::RenderPassTimestampWrites {
-                    query_set: &tm.set,
-                    beginning_of_pass_write_index: Some(0),
-                    end_of_pass_write_index: None,
-                }),
+                timestamp_writes: stamp(time_this, &mut run.parts, GpuPart::Half),
                 ..Default::default()
             });
             rp.set_scissor_rect(x0, y0, bw, bh);
@@ -3402,6 +3434,7 @@ impl Renderer {
                             resolve_target: None,
                             ops: wgpu::Operations { load: keep, store: wgpu::StoreOp::Store },
                         })],
+                        timestamp_writes: stamp(time_this, &mut run.parts, GpuPart::Capture),
                         ..Default::default()
                     });
                     match lc {
@@ -3446,6 +3479,7 @@ impl Renderer {
                                 resolve_target: None,
                                 ops: wgpu::Operations { load: keep, store: wgpu::StoreOp::Store },
                             })],
+                            timestamp_writes: stamp(time_this, &mut run.parts, GpuPart::Blur),
                             ..Default::default()
                         });
                         rp.set_pipeline(&self.blur_pipe);
@@ -3497,6 +3531,7 @@ impl Renderer {
                                 store: wgpu::StoreOp::Store,
                             },
                         })],
+                        timestamp_writes: stamp(time_this, &mut run.parts, GpuPart::Half),
                         ..Default::default()
                     });
                     rp.set_scissor_rect(x0, y0, bw, bh);
@@ -3531,9 +3566,6 @@ impl Renderer {
                     (true, true) => wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                     _ => wgpu::LoadOp::Load,
                 };
-                // The frame's time starts with its first pass.
-                let begin = time_this.filter(|_| run.first);
-                run.first = false;
                 fs.render_passes += 1;
                 let rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some(if layer { "cached layer" } else { "scene" }),
@@ -3543,14 +3575,7 @@ impl Renderer {
                         resolve_target: None,
                         ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
                     })],
-                    timestamp_writes: match (begin, direct.and(time_this)) {
-                        (None, None) => None,
-                        (b, d) => b.or(d).map(|tm| wgpu::RenderPassTimestampWrites {
-                            query_set: &tm.set,
-                            beginning_of_pass_write_index: b.map(|_| 0),
-                            end_of_pass_write_index: d.map(|_| 1),
-                        }),
-                    },
+                    timestamp_writes: stamp(time_this, &mut run.parts, GpuPart::Scene),
                     ..Default::default()
                 });
                 let mut rp = rp.forget_lifetime();
@@ -3640,9 +3665,6 @@ impl Renderer {
 
         drop(scene);
         if let Some(target) = target.filter(|_| direct.is_none()) {
-            // Without scene passes the frame starts here.
-            let begin = time_this.filter(|_| run.first);
-            run.first = false;
             run.stats.render_passes += 1;
             let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("present"),
@@ -3655,11 +3677,7 @@ impl Renderer {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
-                timestamp_writes: time_this.map(|tm| wgpu::RenderPassTimestampWrites {
-                    query_set: &tm.set,
-                    beginning_of_pass_write_index: begin.map(|_| 0),
-                    end_of_pass_write_index: Some(1),
-                }),
+                timestamp_writes: stamp(time_this, &mut run.parts, GpuPart::Present),
                 ..Default::default()
             });
             rp.set_pipeline(&self.present_pipe);
@@ -3667,10 +3685,11 @@ impl Renderer {
             rp.draw(0..3, 0..1);
         }
 
-        let timed = target.is_some() && time_this.is_some();
+        let timed = target.is_some() && time_this.is_some() && !run.parts.is_empty();
         if timed && let Some(tm) = time_this {
-            enc.resolve_query_set(&tm.set, 0..2, &tm.resolve, 0);
-            enc.copy_buffer_to_buffer(&tm.resolve, 0, &tm.read, 0, 16);
+            let n = run.parts.len() as u32;
+            enc.resolve_query_set(&tm.set, 0..2 * n, &tm.resolve, 0);
+            enc.copy_buffer_to_buffer(&tm.resolve, 0, &tm.read, 0, 16 * u64::from(n));
         }
         let slot = (n_probes > 0)
             .then(|| self.readbacks.iter().position(|r| r.state.load(Ordering::Acquire) == 0))
@@ -3706,6 +3725,7 @@ impl Renderer {
         }
         if timed && let Some(tm) = &mut self.timing {
             tm.large = run.large;
+            tm.parts.clone_from(&run.parts);
             arm(&tm.read, &tm.state);
         }
         // The backdrops this canvas's glass captured into now hold it.
@@ -3744,6 +3764,22 @@ impl Renderer {
         self.scratch = sc;
         !nothing
     }
+}
+
+/// Where render pass `part` writes when it begins and ends, if the frame is
+/// timed and room is left.
+fn stamp<'a>(tm: Option<&'a Timing>, parts: &mut Vec<u8>, part: GpuPart) -> Option<wgpu::RenderPassTimestampWrites<'a>> {
+    let tm = tm?;
+    let k = parts.len();
+    if k >= TIMED_PASSES {
+        return None;
+    }
+    parts.push(part as u8);
+    Some(wgpu::RenderPassTimestampWrites {
+        query_set: &tm.set,
+        beginning_of_pass_write_index: Some(2 * k as u32),
+        end_of_pass_write_index: Some(2 * k as u32 + 1),
+    })
 }
 
 /// The pixels a capture of `c` copies: whole blocks of [`PAD`], inside the
