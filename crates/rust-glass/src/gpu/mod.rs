@@ -2597,8 +2597,16 @@ impl Renderer {
             }
             let (x, y) = (s.rect[0], s.rect[1]);
             let k = if s.radius[0] > 0.0 { s.radius[0] } else { 1.0 };
-            s.rect = [x, y, x + tex.0 as f32 * k, y + tex.1 as f32 * k];
-            s.uv = [0.0, 0.0, 1.0, 1.0];
+            let c = s.uv;
+            if c[2] > c[0] && c[3] > c[1] {
+                // Only the part asked for, where it lands once scaled.
+                s.rect = [x + c[0] * k, y + c[1] * k, x + c[2] * k, y + c[3] * k];
+                let (tw, th) = (tex.0 as f32, tex.1 as f32);
+                s.uv = [c[0] / tw, c[1] / th, c[2] / tw, c[3] / th];
+            } else {
+                s.rect = [x, y, x + tex.0 as f32 * k, y + tex.1 as f32 * k];
+                s.uv = [0.0, 0.0, 1.0, 1.0];
+            }
             s.pad = (self.layer_canvases[slot].generation % 1_000_000) as f32;
         }
         self.render_canvas(None, data, &slots, &mut run, Some(target));

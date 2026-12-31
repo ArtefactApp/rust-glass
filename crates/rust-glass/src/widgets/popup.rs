@@ -134,8 +134,8 @@ const SETTLE_LIFT: f32 = 4.5;
 const SETTLE_TIME: f32 = 0.30;
 /// The button's glyph or label comes back once the fold has joined it,
 /// fading in and coming into focus as the button settles.
-const GLYPH_FROM: f32 = 0.25;
-const GLYPH_TO: f32 = 0.38;
+const GLYPH_FROM: f32 = 0.16;
+const GLYPH_TO: f32 = 0.30;
 const GLYPH_BLUR: f32 = 3.0;
 
 /// A painter above the morph of the popup `id`, for the label of a button

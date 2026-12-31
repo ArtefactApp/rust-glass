@@ -235,6 +235,9 @@ pub(crate) struct CacheGroup {
     /// The page's rectangle, the one it pours into, both in pixels, and how
     /// far along it is, 0 at rest.
     pub genie: Option<([f32; 4], [f32; 4], f32)>,
+    /// The part of the layer shown, in pixels at rest; the rest is cut
+    /// away. `None` shows it whole.
+    pub crop: Option<[f32; 4]>,
 }
 
 #[derive(Default)]
@@ -336,9 +339,11 @@ impl Paint {
                         let o = c.offset;
                         // The renderer sizes it to the texture; the group is
                         // in `stroke`, which this kind does not use.
+                        // `uv` carries the crop, in pixels at rest (empty for
+                        // none); the renderer turns it into texture coordinates.
                         let s = ShapeInst {
                             rect: [o[0], o[1], o[0] + 1.0, o[1] + 1.0],
-                            uv: [0.0, 0.0, 1.0, 1.0],
+                            uv: c.crop.unwrap_or([0.0; 4]),
                             color: [1.0, 1.0, 1.0, c.opacity],
                             color2: [1.0, 1.0, 1.0, c.opacity],
                             radius: [c.scale, c.radius],

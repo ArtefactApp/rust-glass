@@ -372,9 +372,10 @@ impl SplitPillResponse {
         let pale = paper.is_some_and(|p| p.luma() > 0.5);
         let white = Color::WHITE.alpha(0.93);
         let (lead_idle, trail_idle) = if pale {
-            (Color::black(0.07), Color::black(0.05))
+            // The plus is white on paper too; the other disc a quiet grey.
+            (Color::WHITE, Color::black(0.05))
         } else {
-            (Color::white(if dark { 0.82 } else { 0.9 }), Color::white(0.16))
+            (Color::white(0.95), Color::white(0.16))
         };
         let whiten = smoothstep(0.0, 0.7, t);
         let mut shapes = Vec::with_capacity(2 + self.shapes.len());
@@ -384,11 +385,13 @@ impl SplitPillResponse {
         // alone: the trail disc is glass of its own then, so it never joins
         // them.
         let alone = !self.shapes.is_empty();
+        // Closed, the other disc is clear glass of its own in every look.
+        let clear = paper.is_none() && t < 0.02;
         let mut trail_shape = None;
         if presence > 0.02 {
             let idle = trail_idle.fade(presence);
             let s = GlassShape::new(trail_gel.rect, Corner::Capsule).tint(Some(disc(idle, white, whiten)));
-            if alone { trail_shape = Some(s) } else { shapes.push(s) }
+            if alone || clear { trail_shape = Some(s) } else { shapes.push(s) }
         }
         shapes.extend(self.shapes);
         // The neck that stretches and breaks as the discs part, none at rest.
@@ -400,9 +403,16 @@ impl SplitPillResponse {
             .flatten()
             .max_by(|a, b| a.1.total_cmp(&b.1));
         group.brightness = 0.02 * lead_gel.amount.max(trail_gel.amount).max(0.0);
+        // Legacy glass lights a press over the whole group, which would wash
+        // the drops out white while the cross is held: only theirs then.
+        if alone && ui.ctx.theme.legacy_glass {
+            group.glow = self.glow;
+            group.brightness = 0.0;
+        }
         if let Some(s) = trail_shape {
             // Lit and shaded as the rest of the discs.
-            let mut own = Glass::group(vec![s], material);
+            let own_material = if clear { ui.ctx.theme.clear } else { material };
+            let mut own = Glass::group(vec![s], own_material);
             own.darkness = group.darkness;
             own.shadow_boost = group.shadow_boost;
             own.glow = trail_gel.glow;

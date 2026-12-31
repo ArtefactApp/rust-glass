@@ -1042,7 +1042,7 @@ impl Context {
         opacity: f32,
         f: impl FnOnce(&mut Context) -> R,
     ) -> R {
-        self.cached_layer_inner(id, offset, opacity, None, (1.0, 0.0), false, f)
+        self.cached_layer_inner(id, offset, opacity, None, (1.0, 0.0), false, None, f)
     }
 
     /// [`Self::cached_layer`] whose glass reads `image` stretched over
@@ -1060,7 +1060,7 @@ impl Context {
         backdrop: (ImageId, Rect),
         f: impl FnOnce(&mut Context) -> R,
     ) -> R {
-        self.cached_layer_inner(id, offset, opacity, Some(backdrop), (1.0, 0.0), false, f)
+        self.cached_layer_inner(id, offset, opacity, Some(backdrop), (1.0, 0.0), false, None, f)
     }
 
     /// A screen that stays where it is while another moves over it, cached
@@ -1074,7 +1074,7 @@ impl Context {
         backdrop: (ImageId, Rect),
         f: impl FnOnce(&mut Context) -> R,
     ) -> R {
-        self.cached_layer_inner(id, Vec2::ZERO, 1.0, Some(backdrop), (1.0, 0.0), true, f)
+        self.cached_layer_inner(id, Vec2::ZERO, 1.0, Some(backdrop), (1.0, 0.0), true, None, f)
     }
 
     /// A cached layer pouring into `to` (points): `k` is 0 at rest and 1
@@ -1113,7 +1113,7 @@ impl Context {
         let px = |r: Rect| [r.min.x * ppp, r.min.y * ppp, r.max.x * ppp, r.max.y * ppp];
         let (page, to) = (px(self.screen), px(to));
         // Just off rest, so that it gets a texture of its own.
-        self.cached_layer_inner(id, Vec2::ZERO, 1.0, backdrop, (0.998, 0.0), false, |ctx| {
+        self.cached_layer_inner(id, Vec2::ZERO, 1.0, backdrop, (0.998, 0.0), false, None, |ctx| {
             if let Some(g) = ctx.paint.groups.last_mut() {
                 g.genie = Some((page, to, k));
             }
@@ -1137,7 +1137,7 @@ impl Context {
     ) -> R {
         let k = scale.clamp(0.01, 1.0);
         let offset = origin * (1.0 - k);
-        self.cached_layer_inner(id, offset, opacity, None, (k, radius), false, f)
+        self.cached_layer_inner(id, offset, opacity, None, (k, radius), false, None, f)
     }
 
     /// [`Self::cached_layer_scaled`] whose glass reads `backdrop` under it,
@@ -1156,9 +1156,36 @@ impl Context {
     ) -> R {
         let k = scale.clamp(0.01, 1.0);
         let offset = origin * (1.0 - k);
-        self.cached_layer_inner(id, offset, opacity, Some(backdrop), (k, radius), false, f)
+        self.cached_layer_inner(id, offset, opacity, Some(backdrop), (k, radius), false, None, f)
     }
 
+    /// A cached layer of which only `part` (points, at rest) is shown,
+    /// scaled and moved so that it fills `to`: its scale is `to`'s width over
+    /// `part`'s, and `part`'s top left lands on `to`'s. Give the two the same
+    /// shape. Its corners are rounded to `radius` points. It stays a cached
+    /// layer while it is drawn this way, even where `part` and `to` are both
+    /// the whole screen, so nothing changes when it starts or stops moving.
+    /// For a page that shrinks into a card shorter than the screen, as a
+    /// browser's tab does into its tab overview. Taps are not mapped.
+    #[allow(clippy::too_many_arguments)]
+    pub fn cached_layer_framed<R>(
+        &mut self,
+        id: impl Hash,
+        part: Rect,
+        to: Rect,
+        radius: f32,
+        opacity: f32,
+        backdrop: Option<(ImageId, Rect)>,
+        f: impl FnOnce(&mut Context) -> R,
+    ) -> R {
+        let k = (to.width() / part.width().max(1.0)).clamp(0.01, 1.0);
+        let offset = to.min - part.min * k;
+        // Just off rest, so that it always has a texture of its own.
+        let k = k.min(0.9999);
+        self.cached_layer_inner(id, offset, opacity, backdrop, (k, radius), false, Some(part), f)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn cached_layer_inner<R>(
         &mut self,
         id: impl Hash,
@@ -1167,12 +1194,13 @@ impl Context {
         backdrop: Option<(ImageId, Rect)>,
         scaled: (f32, f32),
         hold: bool,
+        crop: Option<Rect>,
         f: impl FnOnce(&mut Context) -> R,
     ) -> R {
         let (outer_offset, outer_opacity) =
             self.cache_stack.last().map_or((Vec2::ZERO, 1.0), |&(_, o, a)| (o, a));
         let moving =
-            hold || offset.x.abs() > 1e-3 || offset.y.abs() > 1e-3 || opacity < 0.999 || scaled.0 < 0.999;
+            hold || crop.is_some() || offset.x.abs() > 1e-3 || offset.y.abs() > 1e-3 || opacity < 0.999 || scaled.0 < 0.999;
         if !moving || self.hidden > 0 || self.paint.groups.len() >= 64 {
             return f(self);
         }
@@ -1187,6 +1215,7 @@ impl Context {
             scale: scaled.0,
             radius: scaled.1 * ppp,
             genie: None,
+            crop: crop.map(|r| [r.min.x * ppp, r.min.y * ppp, r.max.x * ppp, r.max.y * ppp]),
             under: backdrop
                 .map(|(image, r)| (image, [r.min.x * ppp, r.min.y * ppp, r.max.x * ppp, r.max.y * ppp])),
         });

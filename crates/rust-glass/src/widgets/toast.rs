@@ -1,4 +1,6 @@
-//! Toasts: short messages at the top of the window.
+//! Toasts: short messages at the top of the window, under the row of a top
+//! bar. Only a toast's button takes taps: the rest lets them through to what
+//! is behind it.
 
 use crate::animation::{POINTS, Spring, Tuning};
 use crate::context::{Context, Id, Order, Sense};
@@ -30,6 +32,9 @@ impl ToastState {
     }
 }
 
+/// The height of the row of bar buttons a toast keeps clear of.
+const TOP_BAR: f32 = 44.0;
+
 pub(crate) fn show_toasts(ctx: &mut Context) {
     let mut list = ctx.take_toasts();
     if list.is_empty() {
@@ -37,9 +42,9 @@ pub(crate) fn show_toasts(ctx: &mut Context) {
     }
     let layer = ctx.layer(Id::new("toasts"), Order::Toast);
     let now = ctx.time;
-    // Below the status bar or the display cutout, and at the least where
-    // toasts have always been on a desktop window.
-    let mut y = (ctx.safe_area.min.y + 8.0).max(24.0);
+    // Below the status bar or the display cutout and the row where a screen's
+    // Back and Done sit, so a toast never covers them.
+    let mut y = ctx.safe_area.min.y.max(12.0) + TOP_BAR + 8.0;
     // Text as wide as the screen allows: past it, two lines.
     let side = (ctx.safe_area.width() - 32.0).max(120.0);
     let n = list.len();
@@ -98,11 +103,9 @@ pub(crate) fn show_toasts(ctx: &mut Context) {
     let a = ctx.prepare_glass(Id::new("toasts"), &mut g, false);
     let c = a.surface().text_color();
     let accent = ctx.theme.accent;
-    // A toast takes the taps on it, so nothing under it hears them.
     let mut pressed = Vec::new();
     for (i, f) in faces.iter().enumerate() {
         let (r, a, id) = (f.0, &f.5, &f.6);
-        ctx.interact(Id::new(("toast", i)), r, Rect::EVERYTHING, layer, Sense::Click);
         if let (Some(a), Some(_)) = (a, id) {
             let ar = Rect::from_min_size(vec2(r.max.x - 20.0 - a.size.x - 8.0, r.min.y), vec2(a.size.x + 24.0, r.height()));
             if ctx.interact(Id::new(("toast action", i)), ar, Rect::EVERYTHING, layer, Sense::Click).clicked {
@@ -163,13 +166,13 @@ mod tests {
     }
 
     #[test]
-    fn a_toast_starts_below_the_status_bar() {
+    fn a_toast_starts_below_the_status_bar_and_the_top_bar() {
         let r = shown([0.0, 40.0, 0.0, 16.0, 0.0], "Saved to Library");
-        assert!(r.min.y >= 47.5 && r.min.y < 49.5, "{r:?}");
+        assert!(r.min.y >= 91.5 && r.min.y < 93.5, "{r:?}");
         assert!((r.height() - 46.0).abs() < 0.5, "one line: {r:?}");
-        // On a desktop window it is where it always was.
+        // With no status bar it still clears the bar row.
         let r = shown([0.0; 5], "Saved to Library");
-        assert!((r.min.y - 24.0).abs() < 0.5, "{r:?}");
+        assert!((r.min.y - 64.0).abs() < 0.5, "{r:?}");
     }
 
     #[test]
@@ -178,6 +181,6 @@ mod tests {
         let r = shown([0.0, 40.0, 0.0, 16.0, 0.0], long);
         assert!(r.min.x >= 15.5 && r.max.x <= 360.0 - 15.5, "inside the sides: {r:?}");
         assert!(r.height() > 55.0 && r.height() < 70.0, "two lines: {r:?}");
-        assert!(r.min.y >= 47.5, "{r:?}");
+        assert!(r.min.y >= 91.5, "{r:?}");
     }
 }
