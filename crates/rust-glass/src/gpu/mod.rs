@@ -684,7 +684,17 @@ impl Damage {
     /// Returns what to draw again, or `None` when nothing changed. The first
     /// frame, and any after [`Self::valid`] was cleared, is drawn in full.
     /// The glass of passes marked in `stale` reads its backdrop again.
-    fn find(&mut self, data: &DrawData, plan: &Plan, screen: Px, stale: &[bool]) -> Option<Found> {
+    fn find(
+        &mut self,
+        data: &DrawData,
+        plan: &Plan,
+        screen: Px,
+        stale: &[bool],
+        gens: &HashMap<u32, u32>,
+    ) -> Option<Found> {
+        // An image's pixels by what it is now: one written again since is
+        // another image to the shapes that show it.
+        let img = |id: ImageId| id.0 as u64 ^ (u64::from(gens.get(&id.0).copied().unwrap_or(0)) << 40);
         let (w, h) = ((screen.x1 / DAMAGE_TILE).ceil() as usize, (screen.y1 / DAMAGE_TILE).ceil() as usize);
         if !self.valid {
             self.kept.clear();
@@ -736,7 +746,7 @@ impl Damage {
         for (s, image) in &data.under {
             let r = shape_extent(s).intersect(&Px::new(s.clip)).intersect(&screen);
             if !r.empty() {
-                self.mark(&r, hash_bytes(image.0 as u64 ^ 0x75, bytemuck::bytes_of(s)));
+                self.mark(&r, hash_bytes(img(*image) ^ 0x75, bytemuck::bytes_of(s)));
             }
         }
         for (level, pass) in plan.passes.iter().enumerate() {
@@ -940,7 +950,7 @@ impl Damage {
                                 let mut plain = *s;
                                 plain.mask = 0;
                                 let item = hash_bytes(
-                                    mask(&self.masks, s.mask) ^ image.0 as u64,
+                                    mask(&self.masks, s.mask) ^ img(image),
                                     bytemuck::bytes_of(&plain),
                                 );
                                 match opaque_inside(s) {
@@ -1376,6 +1386,8 @@ pub struct Renderer {
     atlas_layout: wgpu::BindGroupLayout,
     atlas_group: wgpu::BindGroup,
     images: HashMap<u32, (wgpu::Texture, wgpu::BindGroup)>,
+    /// How many times each image was written again, see [`Self::update_image`].
+    image_gen: HashMap<u32, u32>,
     next_image: u32,
     targets: Option<Targets>,
     probes: wgpu::Buffer,
@@ -1810,6 +1822,7 @@ impl Renderer {
             atlas_layout,
             atlas_group,
             images: HashMap::new(),
+            image_gen: HashMap::new(),
             next_image: 0,
             targets: None,
             probes,
@@ -1959,7 +1972,12 @@ impl Renderer {
             let entry = self.create_image_entry(w, h, rgba, mip_count > 1);
             self.images.insert(id.0, entry);
         }
-        self.invalidate(c"image updated");
+        // What shows it is drawn again, as the damage tracker sees the
+        // image as a new one; the rest of the window stays. Drawing it all
+        // again made every frame of a live camera or a photo being adjusted
+        // a whole window with every glass capturing again.
+        let g = self.image_gen.entry(id.0).or_insert(0);
+        *g = g.wrapping_add(1);
     }
 
     fn add_image_with_mipmaps(&mut self, w: u32, h: u32, rgba: &[u8], mipmaps: bool) -> ImageId {
@@ -2015,6 +2033,7 @@ impl Renderer {
     pub fn remove_image(&mut self, id: ImageId) {
         if id.0 != 0 {
             self.images.remove(&id.0);
+            self.image_gen.remove(&id.0);
         }
     }
 
@@ -2279,7 +2298,7 @@ impl Renderer {
 
     /// What the blurred wallpaper holds: the clear colour, the scale, the
     /// size and the wallpaper's shapes with their images.
-    fn wall_key(data: &DrawData, plan: &Plan, tex: (u32, u32)) -> u64 {
+    fn wall_key(data: &DrawData, plan: &Plan, tex: (u32, u32), gens: &HashMap<u32, u32>) -> u64 {
         let mut h = hash_bytes(0x7761_6c6c, bytemuck::cast_slice(&data.clear));
         h = hash_bytes(h, bytemuck::bytes_of(&[data.ppp, tex.0 as f32, tex.1 as f32]));
         if let Some(p0) = plan.passes.first() {
@@ -2287,7 +2306,8 @@ impl Renderer {
                 if let Item::Shapes { start, end, image } = *item {
                     let end = end.min(plan.background);
                     if start < end {
-                        h = hash_bytes(h ^ image.0 as u64, bytemuck::cast_slice(&plan.shapes[start as usize..end as usize]));
+                        let g = u64::from(gens.get(&image.0).copied().unwrap_or(0)) << 40;
+                        h = hash_bytes(h ^ image.0 as u64 ^ g, bytemuck::cast_slice(&plan.shapes[start as usize..end as usize]));
                     }
                 }
             }
@@ -2687,7 +2707,7 @@ impl Renderer {
         // when the wallpaper changes and used while it holds still. While it
         // changes (it fades during a page move) every glass captures.
         let mut wall_draw = false;
-        let wall_key = if layer || self.no_wall { 0 } else { Self::wall_key(data, &plan, tex) };
+        let wall_key = if layer || self.no_wall { 0 } else { Self::wall_key(data, &plan, tex, &self.image_gen) };
         if !layer && !self.no_wall {
             let stable = wall_key == self.wall_seen;
             self.wall_seen = wall_key;
@@ -2751,7 +2771,7 @@ impl Renderer {
             );
         }
         crate::systrace::begin(c"rg damage");
-        let area = match damage.find(data, &plan, screen, &stale) {
+        let area = match damage.find(data, &plan, screen, &stale, &self.image_gen) {
             Some(f) => f.area,
             None => Px { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 },
         };
@@ -3864,7 +3884,7 @@ mod tests {
         };
         let mut damage = Damage::default();
         let mut find = |d: &DrawData| {
-            let found = damage.find(d, &Renderer::plan(d, screen, &mut Grid::default()), screen, &[]);
+            let found = damage.find(d, &Renderer::plan(d, screen, &mut Grid::default()), screen, &[], &HashMap::new());
             found.map(|f| Seen { area: f.area, dirty: damage.dirty.clone() })
         };
         // The first frame is drawn in full.
@@ -3919,7 +3939,7 @@ mod tests {
             d
         };
         let mut damage = Damage::default();
-        let mut find = |d: &DrawData| damage.find(d, &Renderer::plan(d, screen, &mut Grid::default()), screen, &[]);
+        let mut find = |d: &DrawData| damage.find(d, &Renderer::plan(d, screen, &mut Grid::default()), screen, &[], &HashMap::new());
         assert!(find(&frame(100.0, 1.0)).is_some());
         // Under an opaque fill the shape moves unseen.
         assert!(find(&frame(140.0, 1.0)).is_none());
@@ -3941,7 +3961,7 @@ mod tests {
         };
         let mut damage = Damage::default();
         let mut find = |d: &DrawData| {
-            let found = damage.find(d, &Renderer::plan(d, screen, &mut Grid::default()), screen, &[]);
+            let found = damage.find(d, &Renderer::plan(d, screen, &mut Grid::default()), screen, &[], &HashMap::new());
             found.map(|f| Seen { area: f.area, dirty: damage.dirty.clone() })
         };
         find(&frame(0.0));
