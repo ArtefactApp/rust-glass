@@ -138,6 +138,17 @@ const GLYPH_FROM: f32 = 0.16;
 const GLYPH_TO: f32 = 0.30;
 const GLYPH_BLUR: f32 = 3.0;
 
+/// How fast every morph between a button and its menu plays: its springs
+/// and its times, opening and closing alike, 20 % faster than measured from
+/// the system's menus (the owner asked for 15 to 25 %). Damping is kept, so
+/// the swing past the menu's place and the settle are the same, only sooner.
+const SPEED: f32 = 1.2;
+
+/// Seconds of the morph since `since`, at [`SPEED`].
+fn morph_secs(now: f64, since: f64) -> f32 {
+    (now - since) as f32 * SPEED
+}
+
 /// A painter above the morph of the popup `id`, for the label of a button
 /// that has handed its glass over (see [`hand_over`]): under the morph's
 /// glass the label would be blurred by it.
@@ -217,13 +228,13 @@ pub fn popup_progress(ctx: &mut Context, id: Id) -> f32 {
     if !s.live {
         return 0.0;
     }
-    let t = (ctx.time - s.since) as f32;
+    let t = morph_secs(ctx.time, s.since);
     match s.close {
         Close::No => {
             let start = if s.drips { 0.0 } else { 0.5 };
             (start + (1.0 - start) * smoothstep(0.0, 0.2, t)).clamp(0.0, 1.0)
         }
-        Close::Gone => 1.0 - ((ctx.time - s.gone_at) / 0.150).clamp(0.0, 1.0) as f32,
+        Close::Gone => 1.0 - (morph_secs(ctx.time, s.gone_at) / 0.150).clamp(0.0, 1.0),
         _ => 1.0 - smoothstep(0.0, HEAD_TO, t),
     }
 }
@@ -282,7 +293,7 @@ pub(crate) fn morph_button(ctx: &mut Context, id: Id) -> MorphButton {
     let mut out =
         MorphButton { glyph: 1.0, blur: 0.0, base: 1.0, offset: Vec2::ZERO, folding: false, travel: Vec2::ZERO };
     if s.live && s.close == Close::Gone {
-        out.glyph = ((now - s.gone_at) / 0.150).clamp(0.0, 1.0) as f32;
+        out.glyph = (morph_secs(now, s.gone_at) / 0.150).clamp(0.0, 1.0);
         out.base = out.glyph;
         return out;
     }
@@ -294,7 +305,7 @@ pub(crate) fn morph_button(ctx: &mut Context, id: Id) -> MorphButton {
         }
         return out;
     }
-    let t = (now - s.fold_since) as f32;
+    let t = morph_secs(now, s.fold_since);
     if s.fold_since <= 0.0 || !(0.0..=HEAD_TO + SETTLE_TIME).contains(&t) {
         return out;
     }
@@ -453,8 +464,8 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
     }
 
     let reduce = ctx.theme.reduce_motion;
-    let t = (now - s.since) as f32;
-    let dt = ctx.dt;
+    let t = morph_secs(now, s.since);
+    let dt = ctx.dt * SPEED;
     // Folding back, the body comes from the menu's side and pushes the
     // button a little past its place, from where the two settle together.
     // Pushed straight up or down, the way the menu lies from the button.
@@ -500,7 +511,7 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
         Close::Gone => false,
     };
     // Melting away: a morph whose button is gone fades over 150 ms.
-    let gone = if s.close == Close::Gone { 1.0 - ((now - s.gone_at) / 0.150) as f32 } else { 1.0 };
+    let gone = if s.close == Close::Gone { 1.0 - morph_secs(now, s.gone_at) / 0.150 } else { 1.0 };
     // Folded back once the body is the button and the button is whole.
     // The button takes the rest of the body in over the last part of the
     // fold, so the fold ends on time however far the body still had to go.
@@ -889,7 +900,7 @@ fn start_close(s: &mut PopupState, how: Close, now: f64) {
     if s.close == Close::Gone || s.close == how {
         return;
     }
-    let t = (now - s.since) as f32;
+    let t = morph_secs(now, s.since);
     let size = s.body.value().max(Vec2::splat(1.0));
     let half_min = size.x.min(size.y) * 0.5;
     if s.close == Close::No {
