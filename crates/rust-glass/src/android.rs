@@ -181,7 +181,14 @@ impl Pacing {
         if std::mem::take(&mut self.fresh) {
             let (_, present) = vsync();
             if present > self.start {
-                t = (present - self.start) as f64 / 1e9;
+                let raw = (present - self.start) as f64 / 1e9;
+                crate::systrace::counter(c"rg vsync_ahead_us", ((raw - now) * 1e6) as i64);
+                // Never behind the clock and never far ahead of it: a
+                // refresh's time that was off held the animation clock still
+                // until the clock caught up (the frames are never animated
+                // for an earlier time than the last), and a menu then sat
+                // unmoving for up to 200 ms after the finger lifted.
+                t = raw.clamp(now, now + 0.05);
             }
         }
         t = t.max(self.last);

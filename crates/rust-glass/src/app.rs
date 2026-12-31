@@ -608,7 +608,22 @@ impl<A: App> Host<A> {
         // Animated for the time the frame will show.
         #[cfg(target_os = "android")]
         let time = self.pacing.time(time);
+        if crate::systrace::enabled() {
+            // The time the frame is animated for, against the clock now.
+            let clock = (now - self.start).as_secs_f64();
+            crate::systrace::counter(c"rg ahead_us", ((time - clock) * 1e6) as i64);
+            crate::systrace::counter(c"rg dt_us", ((time - self.ctx.time) * 1e6) as i64);
+        }
+        crate::systrace::begin(c"rg ui");
         run_ui(&mut self.ctx, &mut self.app, &self.info, size, ppp, time, &events);
+        crate::systrace::end();
+        if let Some(at) = self.ctx.repaint_by.take()
+            && self.ctx.wants_repaint()
+            && let Ok(c) = std::ffi::CString::new(format!("repaint by {}:{}", at.file(), at.line()))
+        {
+            crate::systrace::begin(&c);
+            crate::systrace::end();
+        }
         if self.ctx.accessibility() {
             let (ctx, title) = (&self.ctx, &self.options.title);
             live.access.update_if_active(|| ctx.access_update(title));
@@ -640,6 +655,7 @@ impl<A: App> Host<A> {
         let ui_ms = (ui_done - now).as_secs_f32() * 1000.0;
         self.info.ui_ms = smooth(self.info.ui_ms, ui_ms);
 
+        crate::systrace::begin(c"rg upload");
         self.ctx.recycled_image_buffers.clear();
         for u in std::mem::take(&mut self.ctx.uploads) {
             if u.update {
@@ -661,6 +677,7 @@ impl<A: App> Host<A> {
             live.renderer.remove_image(id);
         }
         live.renderer.upload_atlas(&mut self.ctx.text);
+        crate::systrace::end();
 
         use wgpu::CurrentSurfaceTexture as C;
         let Some((surface, config)) = &mut live.surface else { return };
@@ -691,11 +708,28 @@ impl<A: App> Host<A> {
         };
         let enc = Instant::now();
         let view = frame.texture.create_view(&Default::default());
+        crate::systrace::begin(c"rg render");
         live.renderer.render(&mut self.ctx.paint.data, &view, width, height);
+        crate::systrace::end();
         live.window.pre_present_notify();
         #[cfg(target_os = "android")]
         let shown = Instant::now();
         live.gpu.queue.present(frame);
+        if crate::systrace::enabled() {
+            let g = &live.renderer.frame_stats;
+            crate::systrace::counter(c"rg gpu_us", g.gpu_ms_last.map_or(0, |ms| (ms * 1000.0) as i64));
+            let names = [c"rg gpu wallpaper_us", c"rg gpu capture_us", c"rg gpu blur_us", c"rg gpu half_us", c"rg gpu scene_us", c"rg gpu present_us"];
+            for (name, ms) in names.into_iter().zip(g.gpu_parts) {
+                crate::systrace::counter(name, (ms * 1000.0) as i64);
+            }
+            crate::systrace::counter(c"rg passes", i64::from(g.passes));
+            crate::systrace::counter(c"rg render_passes", i64::from(g.render_passes));
+            crate::systrace::counter(c"rg redrawn_kpx", (g.redrawn_px / 1000) as i64);
+            crate::systrace::counter(c"rg captured_kpx", (g.captured_px / 1000) as i64);
+            crate::systrace::counter(c"rg whole", i64::from(g.whole));
+            crate::systrace::counter(c"rg held", i64::from(g.held));
+            crate::systrace::counter(c"rg glasses", i64::from(g.glasses));
+        }
         // Waiting for a buffer, drawing, and handing it to the screen.
         #[cfg(target_os = "android")]
         let split = [
@@ -1020,7 +1054,9 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
             }
             WindowEvent::RedrawRequested => {
                 self.redraw = false;
+                crate::systrace::begin(c"rg frame");
                 self.frame();
+                crate::systrace::end();
                 dirty = false;
             }
             WindowEvent::CursorMoved { position, .. } => {

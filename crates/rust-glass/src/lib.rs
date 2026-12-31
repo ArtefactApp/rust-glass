@@ -53,6 +53,7 @@ pub mod motion;
 pub mod paint;
 pub mod path;
 pub mod text;
+pub(crate) mod systrace;
 pub mod theme;
 pub mod ui;
 pub mod wave;

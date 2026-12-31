@@ -34,6 +34,8 @@ const PAD: u32 = 32;
 const MAX_PROBES: u64 = 512;
 const INFO_STRIDE: u64 = 256;
 const MAX_PASSES: u64 = 64;
+/// Render passes of a frame timed one by one, at most.
+const TIMED_PASSES: usize = 40;
 /// Passes with glass whose backdrops are made with the targets: a screen of
 /// glass with labels on it, and menus or sheets over that, needs three.
 const READY_LEVELS: usize = 3;
@@ -557,6 +559,10 @@ struct Damage {
     /// its shading, see [`reach_key`].
     reaches: Vec<u64>,
     prev_reaches: Vec<u64>,
+    /// Per glass in plan order: the rectangle and level it reads, this frame
+    /// and the last, to find it again when glass before it came or went.
+    places: Vec<u64>,
+    prev_places: Vec<u64>,
     /// Per pass: counts the times its backdrop was cleared.
     cleared: Vec<u32>,
     /// Probes of glass that reads the blurred wallpaper and whose input
@@ -684,7 +690,84 @@ impl Damage {
     /// Returns what to draw again, or `None` when nothing changed. The first
     /// frame, and any after [`Self::valid`] was cleared, is drawn in full.
     /// The glass of passes marked in `stale` reads its backdrop again.
-    fn find(&mut self, data: &DrawData, plan: &Plan, screen: Px, stale: &[bool]) -> Option<Found> {
+    /// Lines up what was kept for each glass in the last frame with this
+    /// frame's glass. Glass is found again by where it reads and how it
+    /// bends, else by the rectangle it reads (a menu moving inside the way
+    /// it captured at once), else by its place in the list. Matched by its
+    /// place alone, a glass that came or went (a button handing its glass to
+    /// its menu, and taking it back) moved every later glass onto another's
+    /// backdrop, and each captured again: a whole window at the start of
+    /// every menu and at the end of every fold.
+    fn rematch(&mut self, data: &DrawData, plan: &Plan, mask: &dyn Fn(&[u64], u32) -> u64) {
+        let mut reach = Vec::new();
+        self.places.clear();
+        for pass in &plan.passes {
+            for u in &pass.glass {
+                let g = &data.glasses[u.index as usize];
+                let shapes = &data.gshapes[g.shape_start as usize..(g.shape_start + g.shape_count) as usize];
+                reach.push(reach_key(g, shapes, mask(&self.masks, g.mask), u));
+                let r = [u.reads.x0, u.reads.y0, u.reads.x1, u.reads.y1, u.lod as f32];
+                self.places.push(hash_bytes(0x706c_6163, bytemuck::bytes_of(&r)));
+            }
+        }
+        let (n, before) = (reach.len(), self.prev_reaches.len());
+        if !self.valid || (n == before && reach == self.prev_reaches) {
+            return;
+        }
+        let mut from: Vec<Option<usize>> = vec![None; n];
+        let mut taken = vec![false; before];
+        let pick = |from: &mut [Option<usize>], taken: &mut [bool], test: &dyn Fn(usize, usize) -> bool| {
+            for (i, f) in from.iter_mut().enumerate() {
+                if f.is_some() {
+                    continue;
+                }
+                if i < before && !taken[i] && test(i, i) {
+                    *f = Some(i);
+                    taken[i] = true;
+                    continue;
+                }
+                if let Some(j) = (0..before).find(|&j| !taken[j] && test(i, j)) {
+                    *f = Some(j);
+                    taken[j] = true;
+                }
+            }
+        };
+        let prev_reaches = std::mem::take(&mut self.prev_reaches);
+        let prev_places = std::mem::take(&mut self.prev_places);
+        pick(&mut from, &mut taken, &|i, j| prev_reaches[j] == reach[i]);
+        pick(&mut from, &mut taken, &|i, j| prev_places.get(j) == self.places.get(i));
+        pick(&mut from, &mut taken, &|i, j| i == j);
+        let take = |f: Option<usize>| f.filter(|&j| j < before);
+        self.prev_reaches = from.iter().map(|&f| take(f).map_or(0, |j| prev_reaches[j])).collect();
+        self.prev_places = from.iter().map(|&f| take(f).and_then(|j| prev_places.get(j).copied()).unwrap_or(0)).collect();
+        self.prev_inputs = from
+            .iter()
+            .map(|&f| take(f).and_then(|j| self.prev_inputs.get(j).copied()).unwrap_or((0, 0, u32::MAX)))
+            .collect();
+        self.held = from.iter().map(|&f| take(f).and_then(|j| self.held.get(j).copied()).unwrap_or(false)).collect();
+        self.numbered = from.iter().map(|&f| take(f).and_then(|j| self.numbered.get(j).copied()).unwrap_or(0)).collect();
+        let mut kept = std::mem::take(&mut self.kept);
+        self.kept = from
+            .iter()
+            .map(|&f| {
+                take(f)
+                    .and_then(|j| kept.get_mut(j).map(std::mem::take))
+                    .unwrap_or(Kept { level: u32::MAX, ..Kept::default() })
+            })
+            .collect();
+    }
+
+    fn find(
+        &mut self,
+        data: &DrawData,
+        plan: &Plan,
+        screen: Px,
+        stale: &[bool],
+        gens: &HashMap<u32, u32>,
+    ) -> Option<Found> {
+        // An image's pixels by what it is now: one written again since is
+        // another image to the shapes that show it.
+        let img = |id: ImageId| id.0 as u64 ^ (u64::from(gens.get(&id.0).copied().unwrap_or(0)) << 40);
         let (w, h) = ((screen.x1 / DAMAGE_TILE).ceil() as usize, (screen.y1 / DAMAGE_TILE).ceil() as usize);
         if !self.valid {
             self.kept.clear();
@@ -702,6 +785,8 @@ impl Damage {
         gh = hash_bytes(gh, bytemuck::bytes_of(&data.ppp));
         let lighting = hash_bytes(0x6c69_6768_74, bytemuck::cast_slice(&data.light));
         if gh != self.globals {
+            crate::systrace::begin(c"invalid: clear colour or scale");
+            crate::systrace::end();
             if pass_log_enabled() {
                 eprintln!("  drawn in full: the clear colour or the scale changed");
             }
@@ -719,6 +804,7 @@ impl Damage {
         }
         let mask =
             |masks: &[u64], i: u32| if i == 0 { 0 } else { masks.get(i as usize - 1).copied().unwrap_or(1) };
+        self.rematch(data, plan, &mask);
         self.inputs.clear();
         self.reaches.clear();
         self.wall_probes.clear();
@@ -734,7 +820,7 @@ impl Damage {
         for (s, image) in &data.under {
             let r = shape_extent(s).intersect(&Px::new(s.clip)).intersect(&screen);
             if !r.empty() {
-                self.mark(&r, hash_bytes(image.0 as u64 ^ 0x75, bytemuck::bytes_of(s)));
+                self.mark(&r, hash_bytes(img(*image) ^ 0x75, bytemuck::bytes_of(s)));
             }
         }
         for (level, pass) in plan.passes.iter().enumerate() {
@@ -820,6 +906,47 @@ impl Damage {
                     continue;
                 }
                 let again = forced || !good;
+                if again && crate::systrace::enabled() {
+                    let why = if !self.valid {
+                        "invalid"
+                    } else if stale.get(level).copied().unwrap_or(false) {
+                        "stale"
+                    } else if moved.iter().any(|m| m.intersects(&u.reads)) {
+                        "moved"
+                    } else if self.kept.get(i).is_none() {
+                        "new"
+                    } else {
+                        "input"
+                    };
+                    let b = Px::new(g.bounds);
+                    let r = u.reads;
+                    // Where the input changed, for "input": the first tile that differs.
+                    let mut at = String::new();
+                    if why == "input"
+                        && let Some(k) = self.kept.get(i)
+                    {
+                        let (x0, y0, x1, y1) = k.span;
+                        'f: for y in span.1.max(y0)..span.3.min(y1) {
+                            for x in span.0.max(x0)..span.2.min(x1) {
+                                if self.tiles[y * self.w + x] != k.tiles[(y - y0) * (x1 - x0) + x - x0] {
+                                    at = format!(" tile {},{}", x * DAMAGE_TILE as usize, y * DAMAGE_TILE as usize);
+                                    break 'f;
+                                }
+                            }
+                        }
+                        if at.is_empty() {
+                            at = format!(" span {:?} kept {:?} lod {}<={} lvl {}/{} clr {}/{}", span, k.span, u.lod, k.lod, k.level, level, k.cleared, cleared);
+                        }
+                    }
+                    let name = format!(
+                        "dirty g{i} p{level} {why}{at} body {:.0},{:.0} {:.0}x{:.0} reads {:.0}x{:.0}",
+                        b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0, r.x1 - r.x0, r.y1 - r.y0
+                    );
+                    if let Ok(c) = std::ffi::CString::new(name) {
+                        crate::systrace::begin(&c);
+                        crate::systrace::end();
+                    }
+                }
                 if again && pass_log_enabled() {
                     let why = if !self.valid {
                         "invalid"
@@ -897,7 +1024,7 @@ impl Damage {
                                 let mut plain = *s;
                                 plain.mask = 0;
                                 let item = hash_bytes(
-                                    mask(&self.masks, s.mask) ^ image.0 as u64,
+                                    mask(&self.masks, s.mask) ^ img(image),
                                     bytemuck::bytes_of(&plain),
                                 );
                                 match opaque_inside(s) {
@@ -922,6 +1049,7 @@ impl Damage {
         self.kept.truncate(self.inputs.len());
         std::mem::swap(&mut self.inputs, &mut self.prev_inputs);
         std::mem::swap(&mut self.reaches, &mut self.prev_reaches);
+        std::mem::swap(&mut self.places, &mut self.prev_places);
         std::mem::swap(&mut self.numbered, &mut self.next_numbered);
         self.next_numbered.clear();
         std::mem::swap(&mut self.tiles, &mut self.prev);
@@ -1118,6 +1246,13 @@ pub struct FrameStats {
     pub gpu_ms: Option<f32>,
     /// GPU time of the last measured frame, not smoothed.
     pub gpu_ms_last: Option<f32>,
+    /// That frame's GPU time by what its render passes did, in milliseconds:
+    /// the blurred wallpaper, captures, blur levels, insides at half
+    /// resolution, the scene, and the copy to the screen.
+    pub gpu_parts: [f32; 6],
+    /// The scene's share of that by the pass of the plan its render pass
+    /// began at (the last one holds later passes too).
+    pub gpu_levels: [f32; 8],
     /// Pixels drawn again. Only the part of the window that changed is drawn.
     pub redrawn_px: u64,
     /// The quality step the frame was drawn with: `Full`, `Reduced` or `Low`.
@@ -1164,6 +1299,20 @@ struct Timing {
     /// Whether the timed frame redrew enough of the window to judge the
     /// quality step by.
     large: bool,
+    /// What each timed render pass of the frame did, see [`GpuPart`].
+    parts: Vec<u8>,
+}
+
+/// What a render pass does, for the GPU time of each in [`FrameStats::gpu_parts`].
+#[derive(Clone, Copy)]
+#[repr(u8)]
+enum GpuPart {
+    Wallpaper = 0,
+    Capture = 1,
+    Blur = 2,
+    Half = 3,
+    Scene = 4,
+    Present = 5,
 }
 
 struct Targets {
@@ -1228,9 +1377,10 @@ struct LayerCanvas {
 /// One frame across its canvases.
 struct FrameRun {
     stats: FrameStats,
-    /// The frame is timed, and its first pass is still to come.
+    /// The frame is timed.
     timed: bool,
-    first: bool,
+    /// What each render pass timed so far in this frame did.
+    parts: Vec<u8>,
     /// A canvas redrew a large part of the window.
     large: bool,
 }
@@ -1333,6 +1483,8 @@ pub struct Renderer {
     atlas_layout: wgpu::BindGroupLayout,
     atlas_group: wgpu::BindGroup,
     images: HashMap<u32, (wgpu::Texture, wgpu::BindGroup)>,
+    /// How many times each image was written again, see [`Self::update_image`].
+    image_gen: HashMap<u32, u32>,
     next_image: u32,
     targets: Option<Targets>,
     probes: wgpu::Buffer,
@@ -1709,13 +1861,14 @@ impl Renderer {
             set: device.create_query_set(&wgpu::QuerySetDescriptor {
                 label: Some("timing"),
                 ty: wgpu::QueryType::Timestamp,
-                count: 2,
+                count: 2 * TIMED_PASSES as u32,
             }),
-            resolve: buffer("timing", 16, U::QUERY_RESOLVE | U::COPY_SRC),
-            read: buffer("timing read", 16, U::COPY_DST | U::MAP_READ),
+            resolve: buffer("timing", 16 * TIMED_PASSES as u64, U::QUERY_RESOLVE | U::COPY_SRC),
+            read: buffer("timing read", 16 * TIMED_PASSES as u64, U::COPY_DST | U::MAP_READ),
             state: Arc::new(AtomicU8::new(0)),
             period: queue.get_timestamp_period(),
             large: false,
+            parts: Vec::new(),
         });
 
         let mut r = Self {
@@ -1767,6 +1920,7 @@ impl Renderer {
             atlas_layout,
             atlas_group,
             images: HashMap::new(),
+            image_gen: HashMap::new(),
             next_image: 0,
             targets: None,
             probes,
@@ -1916,7 +2070,12 @@ impl Renderer {
             let entry = self.create_image_entry(w, h, rgba, mip_count > 1);
             self.images.insert(id.0, entry);
         }
-        self.invalidate();
+        // What shows it is drawn again, as the damage tracker sees the
+        // image as a new one; the rest of the window stays. Drawing it all
+        // again made every frame of a live camera or a photo being adjusted
+        // a whole window with every glass capturing again.
+        let g = self.image_gen.entry(id.0).or_insert(0);
+        *g = g.wrapping_add(1);
     }
 
     fn add_image_with_mipmaps(&mut self, w: u32, h: u32, rgba: &[u8], mipmaps: bool) -> ImageId {
@@ -1972,6 +2131,7 @@ impl Renderer {
     pub fn remove_image(&mut self, id: ImageId) {
         if id.0 != 0 {
             self.images.remove(&id.0);
+            self.image_gen.remove(&id.0);
         }
     }
 
@@ -2001,9 +2161,21 @@ impl Renderer {
     }
 
     /// Uploads new glyphs, and follows the atlas when it grew or was emptied.
+    ///
+    /// An emptied atlas does not draw the window again: what is drawn this
+    /// frame is rasterized again and its shapes carry their new places in the
+    /// atlas, which the damage tracker sees, while what was drawn before
+    /// stays in the scene as it was. Drawing it all again made every frame of
+    /// a menu whose rows scale and sharpen (each step a new size of each
+    /// glyph and icon, which filled the room of paths every few frames) a
+    /// whole window with every glass capturing again.
     pub fn upload_atlas(&mut self, text: &mut TextEngine) {
         if std::mem::take(&mut text.atlas_reset) {
-            self.invalidate();
+            crate::systrace::begin(c"atlas reset");
+            crate::systrace::end();
+            if pass_log_enabled() {
+                eprintln!("  atlas reset");
+            }
         }
         if text.atlas_size != self.atlas_size {
             self.grow_atlas(text.atlas_size);
@@ -2091,7 +2263,7 @@ impl Renderer {
         // New textures hold nothing yet, and cached layers are made again at
         // the new size.
         self.layer_canvases.clear();
-        self.invalidate();
+        self.invalidate(c"new targets");
         self.targets = Some(Targets {
             size: (w, h),
             tex,
@@ -2227,7 +2399,7 @@ impl Renderer {
 
     /// What the blurred wallpaper holds: the clear colour, the scale, the
     /// size and the wallpaper's shapes with their images.
-    fn wall_key(data: &DrawData, plan: &Plan, tex: (u32, u32)) -> u64 {
+    fn wall_key(data: &DrawData, plan: &Plan, tex: (u32, u32), gens: &HashMap<u32, u32>) -> u64 {
         let mut h = hash_bytes(0x7761_6c6c, bytemuck::cast_slice(&data.clear));
         h = hash_bytes(h, bytemuck::bytes_of(&[data.ppp, tex.0 as f32, tex.1 as f32]));
         if let Some(p0) = plan.passes.first() {
@@ -2235,7 +2407,8 @@ impl Renderer {
                 if let Item::Shapes { start, end, image } = *item {
                     let end = end.min(plan.background);
                     if start < end {
-                        h = hash_bytes(h ^ image.0 as u64, bytemuck::cast_slice(&plan.shapes[start as usize..end as usize]));
+                        let g = u64::from(gens.get(&image.0).copied().unwrap_or(0)) << 40;
+                        h = hash_bytes(h ^ image.0 as u64 ^ g, bytemuck::cast_slice(&plan.shapes[start as usize..end as usize]));
                     }
                 }
             }
@@ -2380,7 +2553,26 @@ impl Renderer {
         {
             if let Ok(view) = t.read.slice(..).get_mapped_range() {
                 let v: &[u64] = bytemuck::cast_slice(&view);
-                timed = Some((v[1].saturating_sub(v[0]) as f32 * t.period / 1e6, t.large));
+                let (mut first, mut last) = (u64::MAX, 0u64);
+                let mut parts = [0.0f32; 6];
+                let mut levels = [0.0f32; 8];
+                for (k, &part) in t.parts.iter().enumerate() {
+                    let (b, e) = (v[2 * k], v[2 * k + 1]);
+                    if e > b {
+                        first = first.min(b);
+                        last = last.max(e);
+                        let ms = (e - b) as f32 * t.period / 1e6;
+                        parts[(part & 7) as usize] += ms;
+                        if part & 7 == GpuPart::Scene as u8 {
+                            levels[(part >> 3) as usize] += ms;
+                        }
+                    }
+                }
+                if last > first {
+                    timed = Some(((last - first) as f32 * t.period / 1e6, t.large));
+                    self.frame_stats.gpu_parts = parts;
+                    self.frame_stats.gpu_levels = levels;
+                }
             }
             t.read.unmap();
             t.state.store(0, Ordering::Release);
@@ -2418,7 +2610,7 @@ impl Renderer {
     pub fn set_half_resolution(&mut self, on: bool) {
         if self.half != on {
             self.half = on;
-            self.invalidate();
+            self.invalidate(c"half resolution");
         }
     }
 
@@ -2439,7 +2631,7 @@ impl Renderer {
     pub fn set_quality(&mut self, quality: Quality) {
         if self.quality != quality {
             if self.quality.step() != quality.step() || quality == Quality::Auto {
-                self.invalidate();
+                self.invalidate(c"quality");
             }
             self.quality = quality;
             self.auto = AutoQuality::default();
@@ -2463,7 +2655,7 @@ impl Renderer {
         // frame's work at start and on resize. The cause is not found yet.
         if self.targets.as_ref().is_none_or(|t| t.size != (w, h)) {
             self.render_frame(data, target, w, h);
-            self.invalidate();
+            self.invalidate(c"new size");
         }
         self.render_frame(data, target, w, h);
     }
@@ -2485,7 +2677,9 @@ impl Renderer {
     }
 
     /// Makes every canvas draw its next frame in full.
-    fn invalidate(&mut self) {
+    fn invalidate(&mut self, why: &std::ffi::CStr) {
+        crate::systrace::begin(why);
+        crate::systrace::end();
         self.wall_key = 0;
         self.damage.valid = false;
         for c in &mut self.layer_canvases {
@@ -2566,12 +2760,14 @@ impl Renderer {
             stats: FrameStats {
                 gpu_ms: self.frame_stats.gpu_ms,
                 gpu_ms_last: self.frame_stats.gpu_ms_last,
+                gpu_parts: self.frame_stats.gpu_parts,
+                gpu_levels: self.frame_stats.gpu_levels,
                 quality: Quality::from_step(self.quality_step()),
                 glasses: data.glasses.len() as u32,
                 ..Default::default()
             },
             timed,
-            first: true,
+            parts: Vec::new(),
             large: false,
         };
         // The cached layers first, each into its texture where it changed.
@@ -2633,13 +2829,15 @@ impl Renderer {
         let screen = Px { x0: 0.0, y0: 0.0, x1: tex.0 as f32, y1: tex.1 as f32 };
         let mut grid = std::mem::take(&mut self.grid);
         let mut plan = std::mem::take(&mut self.plan);
+        crate::systrace::begin(c"rg plan");
         Self::plan_into(data, screen, &mut grid, &mut plan);
+        crate::systrace::end();
         self.grid = grid;
         // Glass that sees only the wallpaper samples it blurred once, made
         // when the wallpaper changes and used while it holds still. While it
         // changes (it fades during a page move) every glass captures.
         let mut wall_draw = false;
-        let wall_key = if layer || self.no_wall { 0 } else { Self::wall_key(data, &plan, tex) };
+        let wall_key = if layer || self.no_wall { 0 } else { Self::wall_key(data, &plan, tex, &self.image_gen) };
         if !layer && !self.no_wall {
             let stable = wall_key == self.wall_seen;
             self.wall_seen = wall_key;
@@ -2702,10 +2900,26 @@ impl Renderer {
                     .map(|pi| levels.get(pi).and_then(Option::as_ref).is_some_and(|l| l.owner != owner)),
             );
         }
-        let area = match damage.find(data, &plan, screen, &stale) {
+        crate::systrace::begin(c"rg damage");
+        let area = match damage.find(data, &plan, screen, &stale, &self.image_gen) {
             Some(f) => f.area,
             None => Px { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 },
         };
+        crate::systrace::end();
+        if crate::systrace::enabled()
+            && let Ok(c) = std::ffi::CString::new(format!(
+                "{} area {:.0}x{:.0}+{:.0}+{:.0} passes {}",
+                canvas.map_or("window".to_string(), |c| format!("layer{c}")),
+                area.x1 - area.x0,
+                area.y1 - area.y0,
+                area.x0,
+                area.y0,
+                plan.passes.len()
+            ))
+        {
+            crate::systrace::begin(&c);
+            crate::systrace::end();
+        }
         self.stale = stale;
         let dirty = std::mem::take(&mut damage.dirty);
         self.held |= damage.held.iter().any(|&h| h);
@@ -3028,6 +3242,7 @@ impl Renderer {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
+                timestamp_writes: stamp(time_this, &mut run.parts, GpuPart::Wallpaper),
                 ..Default::default()
             });
             rp.set_pipeline(&self.shape_pipe);
@@ -3060,6 +3275,7 @@ impl Renderer {
                             store: wgpu::StoreOp::Store,
                         },
                     })],
+                    timestamp_writes: stamp(time_this, &mut run.parts, GpuPart::Wallpaper),
                     ..Default::default()
                 });
                 rp.set_pipeline(&self.blur_pipe);
@@ -3074,8 +3290,129 @@ impl Renderer {
             cp.dispatch_workgroups(wall_probes.len() as u32, 1, 1);
         }
 
+        // Pass boundaries are there so that glass can capture what the passes
+        // before it drew. A pass whose glass captures nothing this frame (it
+        // keeps its backdrop) goes on in the render pass of the one before:
+        // the same draws in the same order into the same target, so the same
+        // pixels, without the load and store of the whole scene that every
+        // render pass costs a tiled GPU, whatever its scissor. Its
+        // measurements and its insides at half resolution read only its own
+        // backdrop, which this frame leaves as it is, so they are made first.
+        let levels_of = lc.map_or(&t.levels, |c| &c.levels);
+        let has_caps: Vec<bool> = (0..passes.len())
+            .map(|pi| {
+                levels_of.get(pi).and_then(Option::as_ref).is_some()
+                    && captures[capture_ranges[pi].clone()].iter().any(|c| capture_box(c.rect, t.tex).is_some())
+            })
+            .collect();
+        let half_box = {
+            let (hw, hh) = (t.tex.0 / 2, t.tex.1 / 2);
+            let x0 = ((area.x0 - 6.0).max(0.0) as u32 / 2).min(hw);
+            let y0 = ((area.y0 - 6.0).max(0.0) as u32 / 2).min(hh);
+            let x1 = ((area.x1 + 6.0).max(0.0) as u32).div_ceil(2).min(hw);
+            let y1 = ((area.y1 + 6.0).max(0.0) as u32).div_ceil(2).min(hh);
+            (x1 > x0 && y1 > y0).then_some((x0, y0, x1 - x0, y1 - y0))
+        };
+        let halves_of: Vec<bool> = passes
+            .iter()
+            .enumerate()
+            .map(|(pi, p)| {
+                levels_of.get(pi).and_then(Option::as_ref).is_some()
+                    && p.glass.iter().any(|u| half_shapes[u.index as usize] != u32::MAX)
+            })
+            .collect();
+        // When no pass with insides captures, they share the one texture
+        // where they do not overlap (with room for the filter that scales
+        // them up); else each is made just before its pass, as before.
+        let early_halves = {
+            let mut seen: Vec<(usize, Px)> = Vec::new();
+            let mut ok = merge_passes_enabled() && half_box.is_some();
+            for (pi, p) in passes.iter().enumerate() {
+                if !ok || !halves_of[pi] {
+                    continue;
+                }
+                // One made in its place clears the texture.
+                if has_caps[pi] {
+                    ok = false;
+                    continue;
+                }
+                for u in &p.glass {
+                    if half_shapes[u.index as usize] == u32::MAX {
+                        continue;
+                    }
+                    let r = Px::new(glasses[u.index as usize].interior).grow(8.0);
+                    if seen.iter().any(|(sp, o)| *sp != pi && o.intersects(&r)) {
+                        ok = false;
+                    }
+                    seen.push((pi, r));
+                }
+            }
+            ok
+        };
+        let hoisted: Vec<bool> = (0..passes.len()).map(|pi| early_halves && halves_of[pi] && !has_caps[pi]).collect();
+        if let Some((x0, y0, bw, bh)) = half_box.filter(|_| hoisted.iter().any(|&h| h)) {
+            fs.render_passes += 1;
+            let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("half"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &t.half_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                timestamp_writes: stamp(time_this, &mut run.parts, GpuPart::Half),
+                ..Default::default()
+            });
+            rp.set_scissor_rect(x0, y0, bw, bh);
+            rp.set_pipeline(&self.half_pipe);
+            for (pi, p) in passes.iter().enumerate().filter(|(pi, _)| hoisted[*pi]) {
+                let level = levels_of.get(pi).and_then(Option::as_ref);
+                let mut bound = None;
+                for u in &p.glass {
+                    if half_shapes[u.index as usize] != u32::MAX {
+                        let src = if u.wall { wall } else { level };
+                        if bound != Some(u.wall)
+                            && let Some(lv) = src
+                        {
+                            rp.set_bind_group(1, &lv.glass_group, &[]);
+                            bound = Some(u.wall);
+                        }
+                        rp.set_bind_group(0, &self.glass_group, &[glass_at(u.index)]);
+                        rp.draw(0..4, u.index..u.index + 1);
+                    }
+                }
+            }
+        }
+        let merge = merge_passes_enabled();
+        if merge {
+            let early: Vec<usize> = (0..passes.len())
+                .filter(|&pi| {
+                    !has_caps[pi]
+                        && !probe_ranges[pi].is_empty()
+                        && pi < MAX_PASSES as usize
+                        && levels_of.get(pi).and_then(Option::as_ref).is_some()
+                })
+                .collect();
+            if !early.is_empty() {
+                let mut cp = enc.begin_compute_pass(&Default::default());
+                cp.set_pipeline(&self.stats_pipe);
+                for pi in early {
+                    let lv = levels_of[pi].as_ref().unwrap();
+                    cp.set_bind_group(0, &lv.stats_group, &[(pi as u64 * INFO_STRIDE) as u32]);
+                    cp.dispatch_workgroups(probe_ranges[pi].len() as u32, 1, 1);
+                }
+            }
+        }
+        let mut scene: Option<wgpu::RenderPass<'static>> = None;
         for (pi, p) in passes.iter().enumerate() {
             let level = lc.map_or(&t.levels, |c| &c.levels).get(pi).and_then(Option::as_ref);
+            let halves = halves_of[pi] && !hoisted[pi];
+            if !merge || has_caps[pi] || halves {
+                drop(scene.take());
+            }
             copied.clear();
             // A backdrop whose glass all captures again is cleared, not
             // loaded: on a tiled GPU a load reads the whole texture back in,
@@ -3115,6 +3452,7 @@ impl Renderer {
                             resolve_target: None,
                             ops: wgpu::Operations { load: keep, store: wgpu::StoreOp::Store },
                         })],
+                        timestamp_writes: stamp(time_this, &mut run.parts, GpuPart::Capture),
                         ..Default::default()
                     });
                     match lc {
@@ -3159,6 +3497,7 @@ impl Renderer {
                                 resolve_target: None,
                                 ops: wgpu::Operations { load: keep, store: wgpu::StoreOp::Store },
                             })],
+                            timestamp_writes: stamp(time_this, &mut run.parts, GpuPart::Blur),
                             ..Default::default()
                         });
                         rp.set_pipeline(&self.blur_pipe);
@@ -3186,7 +3525,7 @@ impl Renderer {
                 }
                 // Measured after its captures, or from what it kept.
                 let probes = probe_ranges[pi].clone();
-                if !probes.is_empty() && pi < MAX_PASSES as usize {
+                if !probes.is_empty() && pi < MAX_PASSES as usize && (has_caps[pi] || !merge) {
                     let mut cp = enc.begin_compute_pass(&Default::default());
                     cp.set_pipeline(&self.stats_pipe);
                     cp.set_bind_group(0, &lv.stats_group, &[(pi as u64 * INFO_STRIDE) as u32]);
@@ -3195,14 +3534,8 @@ impl Renderer {
             }
             // The insides of this pass at half resolution, inside the changed
             // area grown by the reach of the filter that scales them up.
-            let halves = level.is_some() && p.glass.iter().any(|u| half_shapes[u.index as usize] != u32::MAX);
             if halves {
-                let (hw, hh) = (t.tex.0 / 2, t.tex.1 / 2);
-                let x0 = ((area.x0 - 6.0).max(0.0) as u32 / 2).min(hw);
-                let y0 = ((area.y0 - 6.0).max(0.0) as u32 / 2).min(hh);
-                let x1 = ((area.x1 + 6.0).max(0.0) as u32).div_ceil(2).min(hw);
-                let y1 = ((area.y1 + 6.0).max(0.0) as u32).div_ceil(2).min(hh);
-                if x1 > x0 && y1 > y0 {
+                if let Some((x0, y0, bw, bh)) = half_box {
                     fs.render_passes += 1;
                     let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("half"),
@@ -3216,9 +3549,10 @@ impl Renderer {
                                 store: wgpu::StoreOp::Store,
                             },
                         })],
+                        timestamp_writes: stamp(time_this, &mut run.parts, GpuPart::Half),
                         ..Default::default()
                     });
-                    rp.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
+                    rp.set_scissor_rect(x0, y0, bw, bh);
                     rp.set_pipeline(&self.half_pipe);
                     let mut bound = None;
                     for u in &p.glass {
@@ -3236,47 +3570,42 @@ impl Renderer {
                     }
                 }
             }
-            let load = match (pi == 0 && whole, layer) {
-                (true, false) => {
-                    let c = data.clear;
-                    wgpu::LoadOp::Clear(wgpu::Color {
-                        r: c[0] as f64,
-                        g: c[1] as f64,
-                        b: c[2] as f64,
-                        a: 1.0,
-                    })
+            if scene.is_none() {
+                let load = match (pi == 0 && whole, layer) {
+                    (true, false) => {
+                        let c = data.clear;
+                        wgpu::LoadOp::Clear(wgpu::Color {
+                            r: c[0] as f64,
+                            g: c[1] as f64,
+                            b: c[2] as f64,
+                            a: 1.0,
+                        })
+                    }
+                    (true, true) => wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    _ => wgpu::LoadOp::Load,
+                };
+                fs.render_passes += 1;
+                let rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some(if layer { "cached layer" } else { "scene" }),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: scene_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
+                    })],
+                    timestamp_writes: stamp_level(time_this, &mut run.parts, GpuPart::Scene, pi),
+                    ..Default::default()
+                });
+                let mut rp = rp.forget_lifetime();
+                if direct.is_some() {
+                    // The surface is the window's size; the scene is padded.
+                    rp.set_scissor_rect(0, 0, w, h);
+                } else {
+                    rp.set_scissor_rect(scissor.0, scissor.1, scissor.2, scissor.3);
                 }
-                (true, true) => wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                _ => wgpu::LoadOp::Load,
-            };
-            // The frame's time starts with its first pass.
-            let begin = time_this.filter(|_| run.first);
-            run.first = false;
-            fs.render_passes += 1;
-                    let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some(if layer { "cached layer" } else { "scene" }),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: scene_view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
-                })],
-                timestamp_writes: match (begin, direct.and(time_this)) {
-                    (None, None) => None,
-                    (b, d) => b.or(d).map(|tm| wgpu::RenderPassTimestampWrites {
-                        query_set: &tm.set,
-                        beginning_of_pass_write_index: b.map(|_| 0),
-                        end_of_pass_write_index: d.map(|_| 1),
-                    }),
-                },
-                ..Default::default()
-            });
-            if direct.is_some() {
-                // The surface is the window's size; the scene is padded.
-                rp.set_scissor_rect(0, 0, w, h);
-            } else {
-                rp.set_scissor_rect(scissor.0, scissor.1, scissor.2, scissor.3);
+                scene = Some(rp);
             }
+            let rp = scene.as_mut().expect("a scene pass is open");
             let mut mode = 0;
             if let (0, Some(c)) = (pi, clear)
                 && let Some(g) = image_group(ImageId(0))
@@ -3352,10 +3681,8 @@ impl Renderer {
             }
         }
 
+        drop(scene);
         if let Some(target) = target.filter(|_| direct.is_none()) {
-            // Without scene passes the frame starts here.
-            let begin = time_this.filter(|_| run.first);
-            run.first = false;
             run.stats.render_passes += 1;
             let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("present"),
@@ -3368,11 +3695,7 @@ impl Renderer {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
-                timestamp_writes: time_this.map(|tm| wgpu::RenderPassTimestampWrites {
-                    query_set: &tm.set,
-                    beginning_of_pass_write_index: begin.map(|_| 0),
-                    end_of_pass_write_index: Some(1),
-                }),
+                timestamp_writes: stamp(time_this, &mut run.parts, GpuPart::Present),
                 ..Default::default()
             });
             rp.set_pipeline(&self.present_pipe);
@@ -3380,10 +3703,11 @@ impl Renderer {
             rp.draw(0..3, 0..1);
         }
 
-        let timed = target.is_some() && time_this.is_some();
+        let timed = target.is_some() && time_this.is_some() && !run.parts.is_empty();
         if timed && let Some(tm) = time_this {
-            enc.resolve_query_set(&tm.set, 0..2, &tm.resolve, 0);
-            enc.copy_buffer_to_buffer(&tm.resolve, 0, &tm.read, 0, 16);
+            let n = run.parts.len() as u32;
+            enc.resolve_query_set(&tm.set, 0..2 * n, &tm.resolve, 0);
+            enc.copy_buffer_to_buffer(&tm.resolve, 0, &tm.read, 0, 16 * u64::from(n));
         }
         let slot = (n_probes > 0)
             .then(|| self.readbacks.iter().position(|r| r.state.load(Ordering::Acquire) == 0))
@@ -3392,11 +3716,13 @@ impl Renderer {
             enc.copy_buffer_to_buffer(&self.stats, 0, &self.readbacks[i].buffer, 0, n_probes as u64 * 8);
         }
         let frame = enc.finish();
+        crate::systrace::begin(c"rg submit");
         #[cfg(target_vendor = "apple")]
         if self.timing.is_none() {
             self.metal_timer.before_submit(&q, target.is_some());
         }
         q.submit([frame]);
+        crate::systrace::end();
         #[cfg(target_vendor = "apple")]
         if self.timing.is_none() && target.is_some() {
             self.metal_timer.after_submit(&q, run.large);
@@ -3417,6 +3743,7 @@ impl Renderer {
         }
         if timed && let Some(tm) = &mut self.timing {
             tm.large = run.large;
+            tm.parts.clone_from(&run.parts);
             arm(&tm.read, &tm.state);
         }
         // The backdrops this canvas's glass captured into now hold it.
@@ -3437,6 +3764,8 @@ impl Renderer {
         }
         damage.dirty = dirty;
         if direct.is_some() {
+            crate::systrace::begin(c"invalid: drawn straight to the surface");
+            crate::systrace::end();
             damage.valid = false;
         }
         if target.is_some() && !nothing {
@@ -3453,6 +3782,50 @@ impl Renderer {
         self.scratch = sc;
         !nothing
     }
+}
+
+/// Where render pass `part` writes when it begins and ends, if the frame is
+/// timed and room is left.
+fn stamp<'a>(tm: Option<&'a Timing>, parts: &mut Vec<u8>, part: GpuPart) -> Option<wgpu::RenderPassTimestampWrites<'a>> {
+    stamp_level(tm, parts, part, 0)
+}
+
+/// [`stamp`] for a render pass that begins at pass `level` of the plan.
+fn stamp_level<'a>(
+    tm: Option<&'a Timing>,
+    parts: &mut Vec<u8>,
+    part: GpuPart,
+    level: usize,
+) -> Option<wgpu::RenderPassTimestampWrites<'a>> {
+    let tm = tm?;
+    let k = parts.len();
+    if k >= TIMED_PASSES {
+        return None;
+    }
+    parts.push(part as u8 | (level.min(7) as u8) << 3);
+    Some(wgpu::RenderPassTimestampWrites {
+        query_set: &tm.set,
+        beginning_of_pass_write_index: Some(2 * k as u32),
+        end_of_pass_write_index: Some(2 * k as u32 + 1),
+    })
+}
+
+/// The pixels a capture of `c` copies: whole blocks of [`PAD`], inside the
+/// texture of size `tex`. `None` when that is nothing.
+fn capture_box(c: Px, tex: (u32, u32)) -> Option<(u32, u32, u32, u32)> {
+    let align = |v: f32| (v.max(0.0) as u32) / PAD * PAD;
+    let x0 = align(c.x0).min(tex.0);
+    let y0 = align(c.y0).min(tex.1);
+    let x1 = (c.x1.max(0.0).ceil() as u32).next_multiple_of(PAD).min(tex.0);
+    let y1 = (c.y1.max(0.0).ceil() as u32).next_multiple_of(PAD).min(tex.1);
+    (x1 > x0 && y1 > y0).then_some((x0, y0, x1, y1))
+}
+
+/// Passes that capture nothing share a render pass (on by default);
+/// `RUST_GLASS_NO_MERGE=1` draws each in its own, for comparing.
+fn merge_passes_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("RUST_GLASS_NO_MERGE").is_none_or(|v| v == "0"))
 }
 
 /// Box filtered half size image.
@@ -3651,7 +4024,7 @@ mod tests {
         };
         let mut damage = Damage::default();
         let mut find = |d: &DrawData| {
-            let found = damage.find(d, &Renderer::plan(d, screen, &mut Grid::default()), screen, &[]);
+            let found = damage.find(d, &Renderer::plan(d, screen, &mut Grid::default()), screen, &[], &HashMap::new());
             found.map(|f| Seen { area: f.area, dirty: damage.dirty.clone() })
         };
         // The first frame is drawn in full.
@@ -3706,7 +4079,7 @@ mod tests {
             d
         };
         let mut damage = Damage::default();
-        let mut find = |d: &DrawData| damage.find(d, &Renderer::plan(d, screen, &mut Grid::default()), screen, &[]);
+        let mut find = |d: &DrawData| damage.find(d, &Renderer::plan(d, screen, &mut Grid::default()), screen, &[], &HashMap::new());
         assert!(find(&frame(100.0, 1.0)).is_some());
         // Under an opaque fill the shape moves unseen.
         assert!(find(&frame(140.0, 1.0)).is_none());
@@ -3728,7 +4101,7 @@ mod tests {
         };
         let mut damage = Damage::default();
         let mut find = |d: &DrawData| {
-            let found = damage.find(d, &Renderer::plan(d, screen, &mut Grid::default()), screen, &[]);
+            let found = damage.find(d, &Renderer::plan(d, screen, &mut Grid::default()), screen, &[], &HashMap::new());
             found.map(|f| Seen { area: f.area, dirty: damage.dirty.clone() })
         };
         find(&frame(0.0));

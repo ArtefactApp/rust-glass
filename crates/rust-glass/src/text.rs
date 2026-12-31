@@ -439,6 +439,12 @@ impl TextEngine {
             self.layouts.clear();
             self.full = true;
         }
+        // For testing: `RUST_GLASS_ATLAS_CHURN=1` empties the atlas on every
+        // frame, which must not change a pixel.
+        static CHURN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *CHURN.get_or_init(|| std::env::var_os("RUST_GLASS_ATLAS_CHURN").is_some_and(|v| v != "0")) {
+            self.full = true;
+        }
         if self.full {
             // Start over with an empty atlas; visible glyphs are rasterized again
             // during this frame.
