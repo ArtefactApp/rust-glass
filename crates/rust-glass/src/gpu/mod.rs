@@ -557,6 +557,10 @@ struct Damage {
     /// its shading, see [`reach_key`].
     reaches: Vec<u64>,
     prev_reaches: Vec<u64>,
+    /// Per glass in plan order: the rectangle and level it reads, this frame
+    /// and the last, to find it again when glass before it came or went.
+    places: Vec<u64>,
+    prev_places: Vec<u64>,
     /// Per pass: counts the times its backdrop was cleared.
     cleared: Vec<u32>,
     /// Probes of glass that reads the blurred wallpaper and whose input
@@ -684,6 +688,73 @@ impl Damage {
     /// Returns what to draw again, or `None` when nothing changed. The first
     /// frame, and any after [`Self::valid`] was cleared, is drawn in full.
     /// The glass of passes marked in `stale` reads its backdrop again.
+    /// Lines up what was kept for each glass in the last frame with this
+    /// frame's glass. Glass is found again by where it reads and how it
+    /// bends, else by the rectangle it reads (a menu moving inside the way
+    /// it captured at once), else by its place in the list. Matched by its
+    /// place alone, a glass that came or went (a button handing its glass to
+    /// its menu, and taking it back) moved every later glass onto another's
+    /// backdrop, and each captured again: a whole window at the start of
+    /// every menu and at the end of every fold.
+    fn rematch(&mut self, data: &DrawData, plan: &Plan, mask: &dyn Fn(&[u64], u32) -> u64) {
+        let mut reach = Vec::new();
+        self.places.clear();
+        for pass in &plan.passes {
+            for u in &pass.glass {
+                let g = &data.glasses[u.index as usize];
+                let shapes = &data.gshapes[g.shape_start as usize..(g.shape_start + g.shape_count) as usize];
+                reach.push(reach_key(g, shapes, mask(&self.masks, g.mask), u));
+                let r = [u.reads.x0, u.reads.y0, u.reads.x1, u.reads.y1, u.lod as f32];
+                self.places.push(hash_bytes(0x706c_6163, bytemuck::bytes_of(&r)));
+            }
+        }
+        let (n, before) = (reach.len(), self.prev_reaches.len());
+        if !self.valid || (n == before && reach == self.prev_reaches) {
+            return;
+        }
+        let mut from: Vec<Option<usize>> = vec![None; n];
+        let mut taken = vec![false; before];
+        let pick = |from: &mut [Option<usize>], taken: &mut [bool], test: &dyn Fn(usize, usize) -> bool| {
+            for (i, f) in from.iter_mut().enumerate() {
+                if f.is_some() {
+                    continue;
+                }
+                if i < before && !taken[i] && test(i, i) {
+                    *f = Some(i);
+                    taken[i] = true;
+                    continue;
+                }
+                if let Some(j) = (0..before).find(|&j| !taken[j] && test(i, j)) {
+                    *f = Some(j);
+                    taken[j] = true;
+                }
+            }
+        };
+        let prev_reaches = std::mem::take(&mut self.prev_reaches);
+        let prev_places = std::mem::take(&mut self.prev_places);
+        pick(&mut from, &mut taken, &|i, j| prev_reaches[j] == reach[i]);
+        pick(&mut from, &mut taken, &|i, j| prev_places.get(j) == self.places.get(i));
+        pick(&mut from, &mut taken, &|i, j| i == j);
+        let take = |f: Option<usize>| f.filter(|&j| j < before);
+        self.prev_reaches = from.iter().map(|&f| take(f).map_or(0, |j| prev_reaches[j])).collect();
+        self.prev_places = from.iter().map(|&f| take(f).and_then(|j| prev_places.get(j).copied()).unwrap_or(0)).collect();
+        self.prev_inputs = from
+            .iter()
+            .map(|&f| take(f).and_then(|j| self.prev_inputs.get(j).copied()).unwrap_or((0, 0, u32::MAX)))
+            .collect();
+        self.held = from.iter().map(|&f| take(f).and_then(|j| self.held.get(j).copied()).unwrap_or(false)).collect();
+        self.numbered = from.iter().map(|&f| take(f).and_then(|j| self.numbered.get(j).copied()).unwrap_or(0)).collect();
+        let mut kept = std::mem::take(&mut self.kept);
+        self.kept = from
+            .iter()
+            .map(|&f| {
+                take(f)
+                    .and_then(|j| kept.get_mut(j).map(std::mem::take))
+                    .unwrap_or(Kept { level: u32::MAX, ..Kept::default() })
+            })
+            .collect();
+    }
+
     fn find(
         &mut self,
         data: &DrawData,
@@ -731,6 +802,7 @@ impl Damage {
         }
         let mask =
             |masks: &[u64], i: u32| if i == 0 { 0 } else { masks.get(i as usize - 1).copied().unwrap_or(1) };
+        self.rematch(data, plan, &mask);
         self.inputs.clear();
         self.reaches.clear();
         self.wall_probes.clear();
@@ -975,6 +1047,7 @@ impl Damage {
         self.kept.truncate(self.inputs.len());
         std::mem::swap(&mut self.inputs, &mut self.prev_inputs);
         std::mem::swap(&mut self.reaches, &mut self.prev_reaches);
+        std::mem::swap(&mut self.places, &mut self.prev_places);
         std::mem::swap(&mut self.numbered, &mut self.next_numbered);
         self.next_numbered.clear();
         std::mem::swap(&mut self.tiles, &mut self.prev);
@@ -2075,6 +2148,9 @@ impl Renderer {
         if std::mem::take(&mut text.atlas_reset) {
             crate::systrace::begin(c"atlas reset");
             crate::systrace::end();
+            if pass_log_enabled() {
+                eprintln!("  atlas reset");
+            }
         }
         if text.atlas_size != self.atlas_size {
             self.grow_atlas(text.atlas_size);

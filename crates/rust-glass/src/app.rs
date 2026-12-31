@@ -608,6 +608,12 @@ impl<A: App> Host<A> {
         // Animated for the time the frame will show.
         #[cfg(target_os = "android")]
         let time = self.pacing.time(time);
+        if crate::systrace::enabled() {
+            // The time the frame is animated for, against the clock now.
+            let clock = (now - self.start).as_secs_f64();
+            crate::systrace::counter(c"rg ahead_us", ((time - clock) * 1e6) as i64);
+            crate::systrace::counter(c"rg dt_us", ((time - self.ctx.time) * 1e6) as i64);
+        }
         crate::systrace::begin(c"rg ui");
         run_ui(&mut self.ctx, &mut self.app, &self.info, size, ppp, time, &events);
         crate::systrace::end();
