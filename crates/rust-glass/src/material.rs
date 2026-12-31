@@ -398,7 +398,7 @@ impl Material {
             shadow_tint: l(self.shadow_tint, o.shadow_tint),
             tint: match (self.tint, o.tint) {
                 (None, None) => None,
-                (Some(a), Some(b)) => Some(a.lerp(b, t)),
+                (Some(a), Some(b)) => Some(mix_tint(a, b, t)),
                 (Some(a), None) => Some(a.fade(1.0 - t)),
                 (None, Some(b)) => Some(b.fade(t)),
             },
@@ -408,6 +408,19 @@ impl Material {
             liquidity: l(self.liquidity, o.liquidity),
         }
     }
+}
+
+/// Mixes two tints by what each actually covers, so fading towards a clear one
+/// keeps its colour. Mixed channel by channel, white on its way to clear black
+/// passed through a half see-through grey, which showed as a grey shape where a
+/// menu folded back into a bare icon.
+fn mix_tint(a: Color, b: Color, t: f32) -> Color {
+    let alpha = lerp(a.a, b.a, t);
+    if alpha <= 1e-4 {
+        return a.fade(0.0);
+    }
+    let ch = |x: f32, y: f32| lerp(x * a.a, y * b.a, t) / alpha;
+    Color { r: ch(a.r, b.r), g: ch(a.g, b.g), b: ch(a.b, b.b), a: alpha }
 }
 
 /// The user's glass: one setting that changes every glass element at once,
@@ -847,5 +860,19 @@ mod tests {
         let lite_clear = GlassStyle::LITE.apply(&Material::CLEAR);
         assert!(lite.dark_range.0 > r.dark_range.0);
         assert!(lite_clear.dark_range.1 > lite.dark_range.1);
+    }
+}
+
+#[cfg(test)]
+mod tint_tests {
+    use super::*;
+
+    #[test]
+    fn a_tint_fading_to_clear_never_turns_grey() {
+        for t in [0.1, 0.5, 0.9] {
+            let c = mix_tint(Color::WHITE, Color::TRANSPARENT, t);
+            assert!((c.r - 1.0).abs() < 1e-3 && (c.g - 1.0).abs() < 1e-3, "{t}: {c:?}");
+            assert!((c.a - (1.0 - t)).abs() < 1e-3);
+        }
     }
 }

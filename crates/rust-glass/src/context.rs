@@ -429,6 +429,8 @@ pub struct Context {
     pub(crate) reveal_rect: Option<Rect>,
     adapt: HashMap<u64, Adapt>,
     repaint: bool,
+    /// With a system trace recorded: what first asked for the next frame.
+    pub(crate) repaint_by: Option<&'static std::panic::Location<'static>>,
     relayout: bool,
     light: Spring,
     tilt: Vec2,
@@ -538,6 +540,7 @@ impl Context {
             reveal_rect: None,
             adapt: HashMap::new(),
             repaint: false,
+            repaint_by: None,
             relayout: false,
             light: Spring::default(),
             tilt: Vec2::ZERO,
@@ -571,6 +574,7 @@ impl Context {
         self.keyboard_height = keyboard.min(size.y);
         self.cursor = Cursor::Default;
         self.repaint = false;
+        self.repaint_by = None;
         self.relayout = false;
         self.repaint_at = None;
         self.hidden = 0;
@@ -716,6 +720,11 @@ impl Context {
     /// Ends the frame and builds the draw list. The window host and
     /// [`Headless`](crate::headless::Headless) call it for you.
     pub fn end_frame(&mut self) {
+        if repaint_log()
+            && let Some(at) = self.repaint_by
+        {
+            eprintln!("repaint by {}:{} frame {}", at.file(), at.line(), self.frame);
+        }
         // A focused widget is revealed once. Give up on one that is not drawn.
         self.reveal = match self.reveal {
             Some(_) if self.reveal_rect.is_some() => None,
@@ -784,8 +793,19 @@ impl Context {
 
     /// Asks for another frame as soon as possible. Call it every frame while
     /// something animates. An idle window draws nothing.
+    #[track_caller]
     pub fn request_repaint(&mut self) {
+        self.note_repaint();
         self.repaint = true;
+    }
+    /// Remembers, while a system trace is recorded, where the first request
+    /// for the next frame came from (see `systrace`).
+    #[track_caller]
+    #[inline]
+    pub(crate) fn note_repaint(&mut self) {
+        if self.repaint_by.is_none() && (crate::systrace::enabled() || repaint_log()) {
+            self.repaint_by = Some(std::panic::Location::caller());
+        }
     }
     /// Returns `true` if another frame was asked for.
     pub fn wants_repaint(&self) -> bool {
@@ -930,23 +950,28 @@ impl Context {
 
     /// Moves a value stored under `id` towards `target` on a spring and returns
     /// it. Keeps asking for frames until it arrives.
+    #[track_caller]
     pub fn animate(&mut self, id: Id, target: f32, tuning: Tuning) -> f32 {
         let mut s: Spring = self.get(id);
         if s.step(target, self.tuning(tuning), self.dt) {
+            self.note_repaint();
             self.repaint = true;
         }
         self.set(id, s);
         s.value
     }
     /// Like [`Self::animate`], towards 1 when `on` and 0 when off.
+    #[track_caller]
     pub fn animate_bool(&mut self, id: Id, on: bool, tuning: Tuning) -> f32 {
         self.animate(id, on as u32 as f32, tuning)
     }
     /// Like [`Self::animate`], for a point. Returns the spring, so you can read
     /// its velocity too.
+    #[track_caller]
     pub fn animate_vec2(&mut self, id: Id, target: Vec2, tuning: Tuning) -> Spring2d {
         let mut s: Spring2d = self.get(id);
         if s.step(target, self.tuning(tuning), self.dt) {
+            self.note_repaint();
             self.repaint = true;
         }
         self.set(id, s);
@@ -1594,12 +1619,14 @@ impl Context {
     /// Returns how the glass element `id` should look over what is behind it.
     /// With `adaptive` set, small elements switch between light and dark with the
     /// backdrop. Large surfaces keep the theme appearance.
+    #[track_caller]
     pub fn backdrop(&mut self, id: Id, adaptive: bool) -> Backdrop {
         let apple = self.theme.experimental_glass;
         self.backdrop_in(id, adaptive, apple)
     }
 
     /// [`Self::backdrop`], with Apple's switching levels when `apple` is set.
+    #[track_caller]
     fn backdrop_in(&mut self, id: Id, adaptive: bool, apple: bool) -> Backdrop {
         let dark_theme = self.theme.dark;
         let theme_adaptive = self.theme.adaptive;
@@ -1639,6 +1666,7 @@ impl Context {
         let out =
             Backdrop { darkness: a.dark.value.clamp(0.0, 1.0), shadow_boost: a.boost.value.clamp(0.0, 1.0) };
         if moving {
+            self.note_repaint();
             self.repaint = true;
             self.adapting = self.adapting.saturating_add(1);
         }
@@ -1689,6 +1717,7 @@ impl Context {
 
     /// Adapts `glass` to what is behind it and has the backdrop measured for the
     /// next frame. Call it before painting glass you build yourself.
+    #[track_caller]
     pub fn prepare_glass(&mut self, id: Id, glass: &mut Glass, adaptive: bool) -> Backdrop {
         // Apple's large glass keeps the appearance whatever is behind it.
         // Glass that stays classic under experimental glass adapts as classic.
@@ -2202,4 +2231,11 @@ mod tests {
         assert_eq!(shown, large);
         assert!(!c.is_morphing(key));
     }
+}
+
+/// `RUST_GLASS_REPAINT_LOG=1` prints where the first request for each next
+/// frame came from, to find what keeps a window drawing.
+fn repaint_log() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("RUST_GLASS_REPAINT_LOG").is_some_and(|v| v != "0"))
 }

@@ -702,6 +702,8 @@ impl Damage {
         gh = hash_bytes(gh, bytemuck::bytes_of(&data.ppp));
         let lighting = hash_bytes(0x6c69_6768_74, bytemuck::cast_slice(&data.light));
         if gh != self.globals {
+            crate::systrace::begin(c"invalid: clear colour or scale");
+            crate::systrace::end();
             if pass_log_enabled() {
                 eprintln!("  drawn in full: the clear colour or the scale changed");
             }
@@ -820,6 +822,47 @@ impl Damage {
                     continue;
                 }
                 let again = forced || !good;
+                if again && crate::systrace::enabled() {
+                    let why = if !self.valid {
+                        "invalid"
+                    } else if stale.get(level).copied().unwrap_or(false) {
+                        "stale"
+                    } else if moved.iter().any(|m| m.intersects(&u.reads)) {
+                        "moved"
+                    } else if self.kept.get(i).is_none() {
+                        "new"
+                    } else {
+                        "input"
+                    };
+                    let b = Px::new(g.bounds);
+                    let r = u.reads;
+                    // Where the input changed, for "input": the first tile that differs.
+                    let mut at = String::new();
+                    if why == "input"
+                        && let Some(k) = self.kept.get(i)
+                    {
+                        let (x0, y0, x1, y1) = k.span;
+                        'f: for y in span.1.max(y0)..span.3.min(y1) {
+                            for x in span.0.max(x0)..span.2.min(x1) {
+                                if self.tiles[y * self.w + x] != k.tiles[(y - y0) * (x1 - x0) + x - x0] {
+                                    at = format!(" tile {},{}", x * DAMAGE_TILE as usize, y * DAMAGE_TILE as usize);
+                                    break 'f;
+                                }
+                            }
+                        }
+                        if at.is_empty() {
+                            at = format!(" span {:?} kept {:?} lod {}<={} lvl {}/{} clr {}/{}", span, k.span, u.lod, k.lod, k.level, level, k.cleared, cleared);
+                        }
+                    }
+                    let name = format!(
+                        "dirty g{i} p{level} {why}{at} body {:.0},{:.0} {:.0}x{:.0} reads {:.0}x{:.0}",
+                        b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0, r.x1 - r.x0, r.y1 - r.y0
+                    );
+                    if let Ok(c) = std::ffi::CString::new(name) {
+                        crate::systrace::begin(&c);
+                        crate::systrace::end();
+                    }
+                }
                 if again && pass_log_enabled() {
                     let why = if !self.valid {
                         "invalid"
@@ -1916,7 +1959,7 @@ impl Renderer {
             let entry = self.create_image_entry(w, h, rgba, mip_count > 1);
             self.images.insert(id.0, entry);
         }
-        self.invalidate();
+        self.invalidate(c"image updated");
     }
 
     fn add_image_with_mipmaps(&mut self, w: u32, h: u32, rgba: &[u8], mipmaps: bool) -> ImageId {
@@ -2001,9 +2044,18 @@ impl Renderer {
     }
 
     /// Uploads new glyphs, and follows the atlas when it grew or was emptied.
+    ///
+    /// An emptied atlas does not draw the window again: what is drawn this
+    /// frame is rasterized again and its shapes carry their new places in the
+    /// atlas, which the damage tracker sees, while what was drawn before
+    /// stays in the scene as it was. Drawing it all again made every frame of
+    /// a menu whose rows scale and sharpen (each step a new size of each
+    /// glyph and icon, which filled the room of paths every few frames) a
+    /// whole window with every glass capturing again.
     pub fn upload_atlas(&mut self, text: &mut TextEngine) {
         if std::mem::take(&mut text.atlas_reset) {
-            self.invalidate();
+            crate::systrace::begin(c"atlas reset");
+            crate::systrace::end();
         }
         if text.atlas_size != self.atlas_size {
             self.grow_atlas(text.atlas_size);
@@ -2091,7 +2143,7 @@ impl Renderer {
         // New textures hold nothing yet, and cached layers are made again at
         // the new size.
         self.layer_canvases.clear();
-        self.invalidate();
+        self.invalidate(c"new targets");
         self.targets = Some(Targets {
             size: (w, h),
             tex,
@@ -2418,7 +2470,7 @@ impl Renderer {
     pub fn set_half_resolution(&mut self, on: bool) {
         if self.half != on {
             self.half = on;
-            self.invalidate();
+            self.invalidate(c"half resolution");
         }
     }
 
@@ -2439,7 +2491,7 @@ impl Renderer {
     pub fn set_quality(&mut self, quality: Quality) {
         if self.quality != quality {
             if self.quality.step() != quality.step() || quality == Quality::Auto {
-                self.invalidate();
+                self.invalidate(c"quality");
             }
             self.quality = quality;
             self.auto = AutoQuality::default();
@@ -2463,7 +2515,7 @@ impl Renderer {
         // frame's work at start and on resize. The cause is not found yet.
         if self.targets.as_ref().is_none_or(|t| t.size != (w, h)) {
             self.render_frame(data, target, w, h);
-            self.invalidate();
+            self.invalidate(c"new size");
         }
         self.render_frame(data, target, w, h);
     }
@@ -2485,7 +2537,9 @@ impl Renderer {
     }
 
     /// Makes every canvas draw its next frame in full.
-    fn invalidate(&mut self) {
+    fn invalidate(&mut self, why: &std::ffi::CStr) {
+        crate::systrace::begin(why);
+        crate::systrace::end();
         self.wall_key = 0;
         self.damage.valid = false;
         for c in &mut self.layer_canvases {
@@ -2625,7 +2679,9 @@ impl Renderer {
         let screen = Px { x0: 0.0, y0: 0.0, x1: tex.0 as f32, y1: tex.1 as f32 };
         let mut grid = std::mem::take(&mut self.grid);
         let mut plan = std::mem::take(&mut self.plan);
+        crate::systrace::begin(c"rg plan");
         Self::plan_into(data, screen, &mut grid, &mut plan);
+        crate::systrace::end();
         self.grid = grid;
         // Glass that sees only the wallpaper samples it blurred once, made
         // when the wallpaper changes and used while it holds still. While it
@@ -2694,10 +2750,26 @@ impl Renderer {
                     .map(|pi| levels.get(pi).and_then(Option::as_ref).is_some_and(|l| l.owner != owner)),
             );
         }
+        crate::systrace::begin(c"rg damage");
         let area = match damage.find(data, &plan, screen, &stale) {
             Some(f) => f.area,
             None => Px { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 },
         };
+        crate::systrace::end();
+        if crate::systrace::enabled()
+            && let Ok(c) = std::ffi::CString::new(format!(
+                "{} area {:.0}x{:.0}+{:.0}+{:.0} passes {}",
+                canvas.map_or("window".to_string(), |c| format!("layer{c}")),
+                area.x1 - area.x0,
+                area.y1 - area.y0,
+                area.x0,
+                area.y0,
+                plan.passes.len()
+            ))
+        {
+            crate::systrace::begin(&c);
+            crate::systrace::end();
+        }
         self.stale = stale;
         let dirty = std::mem::take(&mut damage.dirty);
         self.held |= damage.held.iter().any(|&h| h);
@@ -3066,8 +3138,135 @@ impl Renderer {
             cp.dispatch_workgroups(wall_probes.len() as u32, 1, 1);
         }
 
+        // Pass boundaries are there so that glass can capture what the passes
+        // before it drew. A pass whose glass captures nothing this frame (it
+        // keeps its backdrop) goes on in the render pass of the one before:
+        // the same draws in the same order into the same target, so the same
+        // pixels, without the load and store of the whole scene that every
+        // render pass costs a tiled GPU, whatever its scissor. Its
+        // measurements and its insides at half resolution read only its own
+        // backdrop, which this frame leaves as it is, so they are made first.
+        let levels_of = lc.map_or(&t.levels, |c| &c.levels);
+        let has_caps: Vec<bool> = (0..passes.len())
+            .map(|pi| {
+                levels_of.get(pi).and_then(Option::as_ref).is_some()
+                    && captures[capture_ranges[pi].clone()].iter().any(|c| capture_box(c.rect, t.tex).is_some())
+            })
+            .collect();
+        let half_box = {
+            let (hw, hh) = (t.tex.0 / 2, t.tex.1 / 2);
+            let x0 = ((area.x0 - 6.0).max(0.0) as u32 / 2).min(hw);
+            let y0 = ((area.y0 - 6.0).max(0.0) as u32 / 2).min(hh);
+            let x1 = ((area.x1 + 6.0).max(0.0) as u32).div_ceil(2).min(hw);
+            let y1 = ((area.y1 + 6.0).max(0.0) as u32).div_ceil(2).min(hh);
+            (x1 > x0 && y1 > y0).then_some((x0, y0, x1 - x0, y1 - y0))
+        };
+        let halves_of: Vec<bool> = passes
+            .iter()
+            .enumerate()
+            .map(|(pi, p)| {
+                levels_of.get(pi).and_then(Option::as_ref).is_some()
+                    && p.glass.iter().any(|u| half_shapes[u.index as usize] != u32::MAX)
+            })
+            .collect();
+        // When no pass with insides captures, they share the one texture
+        // where they do not overlap (with room for the filter that scales
+        // them up); else each is made just before its pass, as before.
+        let early_halves = {
+            let mut seen: Vec<(usize, Px)> = Vec::new();
+            let mut ok = merge_passes_enabled() && half_box.is_some();
+            for (pi, p) in passes.iter().enumerate() {
+                if !ok || !halves_of[pi] {
+                    continue;
+                }
+                // One made in its place clears the texture.
+                if has_caps[pi] {
+                    ok = false;
+                    continue;
+                }
+                for u in &p.glass {
+                    if half_shapes[u.index as usize] == u32::MAX {
+                        continue;
+                    }
+                    let r = Px::new(glasses[u.index as usize].interior).grow(8.0);
+                    if seen.iter().any(|(sp, o)| *sp != pi && o.intersects(&r)) {
+                        ok = false;
+                    }
+                    seen.push((pi, r));
+                }
+            }
+            ok
+        };
+        let hoisted: Vec<bool> = (0..passes.len()).map(|pi| early_halves && halves_of[pi] && !has_caps[pi]).collect();
+        if let Some((x0, y0, bw, bh)) = half_box.filter(|_| hoisted.iter().any(|&h| h)) {
+            let begin = time_this.filter(|_| run.first);
+            run.first = false;
+            fs.render_passes += 1;
+            let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("half"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &t.half_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                timestamp_writes: begin.map(|tm| wgpu::RenderPassTimestampWrites {
+                    query_set: &tm.set,
+                    beginning_of_pass_write_index: Some(0),
+                    end_of_pass_write_index: None,
+                }),
+                ..Default::default()
+            });
+            rp.set_scissor_rect(x0, y0, bw, bh);
+            rp.set_pipeline(&self.half_pipe);
+            for (pi, p) in passes.iter().enumerate().filter(|(pi, _)| hoisted[*pi]) {
+                let level = levels_of.get(pi).and_then(Option::as_ref);
+                let mut bound = None;
+                for u in &p.glass {
+                    if half_shapes[u.index as usize] != u32::MAX {
+                        let src = if u.wall { wall } else { level };
+                        if bound != Some(u.wall)
+                            && let Some(lv) = src
+                        {
+                            rp.set_bind_group(1, &lv.glass_group, &[]);
+                            bound = Some(u.wall);
+                        }
+                        rp.set_bind_group(0, &self.glass_group, &[glass_at(u.index)]);
+                        rp.draw(0..4, u.index..u.index + 1);
+                    }
+                }
+            }
+        }
+        let merge = merge_passes_enabled();
+        if merge {
+            let early: Vec<usize> = (0..passes.len())
+                .filter(|&pi| {
+                    !has_caps[pi]
+                        && !probe_ranges[pi].is_empty()
+                        && pi < MAX_PASSES as usize
+                        && levels_of.get(pi).and_then(Option::as_ref).is_some()
+                })
+                .collect();
+            if !early.is_empty() {
+                let mut cp = enc.begin_compute_pass(&Default::default());
+                cp.set_pipeline(&self.stats_pipe);
+                for pi in early {
+                    let lv = levels_of[pi].as_ref().unwrap();
+                    cp.set_bind_group(0, &lv.stats_group, &[(pi as u64 * INFO_STRIDE) as u32]);
+                    cp.dispatch_workgroups(probe_ranges[pi].len() as u32, 1, 1);
+                }
+            }
+        }
+        let mut scene: Option<wgpu::RenderPass<'static>> = None;
         for (pi, p) in passes.iter().enumerate() {
             let level = lc.map_or(&t.levels, |c| &c.levels).get(pi).and_then(Option::as_ref);
+            let halves = halves_of[pi] && !hoisted[pi];
+            if !merge || has_caps[pi] || halves {
+                drop(scene.take());
+            }
             copied.clear();
             // A backdrop whose glass all captures again is cleared, not
             // loaded: on a tiled GPU a load reads the whole texture back in,
@@ -3178,7 +3377,7 @@ impl Renderer {
                 }
                 // Measured after its captures, or from what it kept.
                 let probes = probe_ranges[pi].clone();
-                if !probes.is_empty() && pi < MAX_PASSES as usize {
+                if !probes.is_empty() && pi < MAX_PASSES as usize && (has_caps[pi] || !merge) {
                     let mut cp = enc.begin_compute_pass(&Default::default());
                     cp.set_pipeline(&self.stats_pipe);
                     cp.set_bind_group(0, &lv.stats_group, &[(pi as u64 * INFO_STRIDE) as u32]);
@@ -3187,14 +3386,8 @@ impl Renderer {
             }
             // The insides of this pass at half resolution, inside the changed
             // area grown by the reach of the filter that scales them up.
-            let halves = level.is_some() && p.glass.iter().any(|u| half_shapes[u.index as usize] != u32::MAX);
             if halves {
-                let (hw, hh) = (t.tex.0 / 2, t.tex.1 / 2);
-                let x0 = ((area.x0 - 6.0).max(0.0) as u32 / 2).min(hw);
-                let y0 = ((area.y0 - 6.0).max(0.0) as u32 / 2).min(hh);
-                let x1 = ((area.x1 + 6.0).max(0.0) as u32).div_ceil(2).min(hw);
-                let y1 = ((area.y1 + 6.0).max(0.0) as u32).div_ceil(2).min(hh);
-                if x1 > x0 && y1 > y0 {
+                if let Some((x0, y0, bw, bh)) = half_box {
                     fs.render_passes += 1;
                     let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("half"),
@@ -3210,7 +3403,7 @@ impl Renderer {
                         })],
                         ..Default::default()
                     });
-                    rp.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
+                    rp.set_scissor_rect(x0, y0, bw, bh);
                     rp.set_pipeline(&self.half_pipe);
                     let mut bound = None;
                     for u in &p.glass {
@@ -3228,47 +3421,52 @@ impl Renderer {
                     }
                 }
             }
-            let load = match (pi == 0 && whole, layer) {
-                (true, false) => {
-                    let c = data.clear;
-                    wgpu::LoadOp::Clear(wgpu::Color {
-                        r: c[0] as f64,
-                        g: c[1] as f64,
-                        b: c[2] as f64,
-                        a: 1.0,
-                    })
+            if scene.is_none() {
+                let load = match (pi == 0 && whole, layer) {
+                    (true, false) => {
+                        let c = data.clear;
+                        wgpu::LoadOp::Clear(wgpu::Color {
+                            r: c[0] as f64,
+                            g: c[1] as f64,
+                            b: c[2] as f64,
+                            a: 1.0,
+                        })
+                    }
+                    (true, true) => wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    _ => wgpu::LoadOp::Load,
+                };
+                // The frame's time starts with its first pass.
+                let begin = time_this.filter(|_| run.first);
+                run.first = false;
+                fs.render_passes += 1;
+                let rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some(if layer { "cached layer" } else { "scene" }),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: scene_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
+                    })],
+                    timestamp_writes: match (begin, direct.and(time_this)) {
+                        (None, None) => None,
+                        (b, d) => b.or(d).map(|tm| wgpu::RenderPassTimestampWrites {
+                            query_set: &tm.set,
+                            beginning_of_pass_write_index: b.map(|_| 0),
+                            end_of_pass_write_index: d.map(|_| 1),
+                        }),
+                    },
+                    ..Default::default()
+                });
+                let mut rp = rp.forget_lifetime();
+                if direct.is_some() {
+                    // The surface is the window's size; the scene is padded.
+                    rp.set_scissor_rect(0, 0, w, h);
+                } else {
+                    rp.set_scissor_rect(scissor.0, scissor.1, scissor.2, scissor.3);
                 }
-                (true, true) => wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                _ => wgpu::LoadOp::Load,
-            };
-            // The frame's time starts with its first pass.
-            let begin = time_this.filter(|_| run.first);
-            run.first = false;
-            fs.render_passes += 1;
-                    let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some(if layer { "cached layer" } else { "scene" }),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: scene_view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
-                })],
-                timestamp_writes: match (begin, direct.and(time_this)) {
-                    (None, None) => None,
-                    (b, d) => b.or(d).map(|tm| wgpu::RenderPassTimestampWrites {
-                        query_set: &tm.set,
-                        beginning_of_pass_write_index: b.map(|_| 0),
-                        end_of_pass_write_index: d.map(|_| 1),
-                    }),
-                },
-                ..Default::default()
-            });
-            if direct.is_some() {
-                // The surface is the window's size; the scene is padded.
-                rp.set_scissor_rect(0, 0, w, h);
-            } else {
-                rp.set_scissor_rect(scissor.0, scissor.1, scissor.2, scissor.3);
+                scene = Some(rp);
             }
+            let rp = scene.as_mut().expect("a scene pass is open");
             let mut mode = 0;
             if let (0, Some(c)) = (pi, clear)
                 && let Some(g) = image_group(ImageId(0))
@@ -3344,6 +3542,7 @@ impl Renderer {
             }
         }
 
+        drop(scene);
         if let Some(target) = target.filter(|_| direct.is_none()) {
             // Without scene passes the frame starts here.
             let begin = time_this.filter(|_| run.first);
@@ -3384,11 +3583,13 @@ impl Renderer {
             enc.copy_buffer_to_buffer(&self.stats, 0, &self.readbacks[i].buffer, 0, n_probes as u64 * 8);
         }
         let frame = enc.finish();
+        crate::systrace::begin(c"rg submit");
         #[cfg(target_vendor = "apple")]
         if self.timing.is_none() {
             self.metal_timer.before_submit(&q, target.is_some());
         }
         q.submit([frame]);
+        crate::systrace::end();
         #[cfg(target_vendor = "apple")]
         if self.timing.is_none() && target.is_some() {
             self.metal_timer.after_submit(&q, run.large);
@@ -3429,6 +3630,8 @@ impl Renderer {
         }
         damage.dirty = dirty;
         if direct.is_some() {
+            crate::systrace::begin(c"invalid: drawn straight to the surface");
+            crate::systrace::end();
             damage.valid = false;
         }
         if target.is_some() && !nothing {
@@ -3445,6 +3648,24 @@ impl Renderer {
         self.scratch = sc;
         !nothing
     }
+}
+
+/// The pixels a capture of `c` copies: whole blocks of [`PAD`], inside the
+/// texture of size `tex`. `None` when that is nothing.
+fn capture_box(c: Px, tex: (u32, u32)) -> Option<(u32, u32, u32, u32)> {
+    let align = |v: f32| (v.max(0.0) as u32) / PAD * PAD;
+    let x0 = align(c.x0).min(tex.0);
+    let y0 = align(c.y0).min(tex.1);
+    let x1 = (c.x1.max(0.0).ceil() as u32).next_multiple_of(PAD).min(tex.0);
+    let y1 = (c.y1.max(0.0).ceil() as u32).next_multiple_of(PAD).min(tex.1);
+    (x1 > x0 && y1 > y0).then_some((x0, y0, x1, y1))
+}
+
+/// Passes that capture nothing share a render pass (on by default);
+/// `RUST_GLASS_NO_MERGE=1` draws each in its own, for comparing.
+fn merge_passes_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("RUST_GLASS_NO_MERGE").is_none_or(|v| v == "0"))
 }
 
 /// Box filtered half size image.

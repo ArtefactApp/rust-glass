@@ -211,6 +211,140 @@ pub fn sheet(ctx: &mut Context, id: Id, open: &mut bool, width: f32, height: f32
     }
 }
 
+/// A sheet with two heights, as iOS's medium and large detents. It opens at
+/// `medium`, floating; pulled up it grows to full height and reaches the
+/// screen's edges; pulled down it goes back, or closes. `f` is told whether
+/// the sheet rests at full height: only there should its content scroll.
+pub fn sheet_detents(
+    ctx: &mut Context,
+    id: Id,
+    open: &mut bool,
+    width: f32,
+    medium: f32,
+    f: impl FnOnce(&mut Ui, bool),
+) {
+    #[derive(Clone, Copy, Default)]
+    struct St {
+        /// 0 in place, 1 away below the screen.
+        away: Spring,
+        top: Spring,
+        full: bool,
+        /// Where the top was when a press that may drag it began.
+        from: Option<f32>,
+        dragging: bool,
+        last: f32,
+        speed: f32,
+        init: bool,
+    }
+    let screen = ctx.screen;
+    let area = ctx.usable_area();
+    let floor = area.max.y - 14.0;
+    let high = area.min.y + 10.0;
+    let medium = medium.min(floor - high - 1.0);
+    let low = floor - medium;
+    let mut s: St = ctx.get(id);
+    if !s.init {
+        if !*open {
+            return;
+        }
+        s.away = Spring::new(1.0);
+        s.top = Spring::new(low);
+        s.init = true;
+    }
+    let layer = ctx.layer(id, Order::Modal);
+
+    // A vertical drag moves the sheet: anywhere on it while half open, by its
+    // head once full, where the rest scrolls.
+    let pointer = ctx.pointer_or(Vec2::ZERO);
+    let origin = ctx.input.press_origin;
+    let top = s.top.value;
+    if ctx.input.pressed && *open && origin.y >= top && (!s.full || origin.y < top + 72.0) {
+        (s.from, s.dragging, s.last, s.speed) = (Some(top), false, origin.y, 0.0);
+    }
+    if let Some(from) = s.from {
+        if ctx.input.down {
+            let d = pointer - origin;
+            s.dragging |= d.y.abs() > 8.0 && d.y.abs() > d.x.abs();
+            if s.dragging {
+                let want = from + d.y;
+                let at = if want < high { high + rubber_band(want - high, 24.0) } else { want };
+                if ctx.dt > 0.0 {
+                    s.speed = lerp(s.speed, (pointer.y - s.last) / ctx.dt, 0.5);
+                }
+                s.last = pointer.y;
+                s.top = Spring::new(at);
+                ctx.request_repaint();
+            }
+        } else {
+            if s.dragging {
+                // A flick carries it on to the next height.
+                let at = s.top.value + s.speed * 0.2;
+                if at > low + medium * 0.3 {
+                    *open = false;
+                } else {
+                    s.full = at < (low + high) * 0.5;
+                }
+            }
+            (s.from, s.dragging) = (None, false);
+        }
+    }
+
+    // Critically damped: it never bounces.
+    let tune = ctx.tuning(Tuning::new(0.42, 1.0));
+    if *open && !s.dragging && s.top.step(if s.full { high } else { low }, tune, ctx.dt) {
+        ctx.request_repaint();
+    }
+    if s.away.step(if *open { 0.0 } else { 1.0 }, tune, ctx.dt) {
+        ctx.request_repaint();
+    }
+    if s.away.value > 0.998 && !*open {
+        ctx.set(id, St::default());
+        return;
+    }
+
+    let shown = (1.0 - s.away.value).clamp(0.0, 1.0);
+    let k = ((low - s.top.value) / (low - high)).clamp(0.0, 1.0);
+    let width = width.min(screen.width() - 28.0);
+    let top = s.top.value + s.away.value * (screen.max.y - s.top.value + 40.0);
+    let left = lerp(area.center().x - width * 0.5, screen.min.x, k);
+    let right = lerp(area.center().x + width * 0.5, screen.max.x, k);
+    // At full height its foot is off the screen, so only the top is round.
+    let foot = lerp(floor, screen.max.y + 40.0, k) + (top - s.top.value);
+    let body = Rect { min: vec2(left, top), max: vec2(right, foot) };
+
+    let dim = ctx.interact(id.with("dim"), screen, Rect::EVERYTHING, layer, Sense::Click);
+    ctx.interact(id.with("block"), body, Rect::EVERYTHING, layer, Sense::Hover);
+    if dim.clicked {
+        *open = false;
+    }
+    let mut g = Glass::new(body, Corner::Radius(34.0), ctx.theme.thick).presence(shown.max(0.4));
+    let a = ctx.prepare_glass(id, &mut g, false);
+    let mut p = ctx.painter(layer, screen.expand(64.0));
+    p.fill(screen.expand(64.0), 0.0, Color::black(0.48 * shown));
+    p.glass(&g);
+    let dark = a.surface().text_color().r > 0.5;
+    // Frosted while half open, solid at full height.
+    let ground = if dark { Color::gray(0.10) } else { Color::gray(0.97) };
+    let wash = lerp(if dark { 0.74 } else { 0.76 }, 1.0, k);
+    p.fill(body, 34.0, ground.fade(wash * shown));
+    let c = a.surface().tertiary_color();
+    p.fill(Rect::from_center_size(vec2(body.center().x, body.min.y + 12.0), vec2(40.0, 5.0)), Corner::Capsule, c);
+    let inner = Rect {
+        min: body.min + vec2(24.0, 34.0),
+        max: vec2(body.max.x - 24.0, (body.max.y.min(area.max.y) - 20.0).max(body.min.y + 34.0)),
+    };
+    let rests_full = s.full && !s.dragging && (s.top.value - high).abs() < 1.0;
+    let mut ui = Ui::new(ctx, layer, id, inner);
+    ui.surface = a.surface();
+    ui.clip = body;
+    ui.enabled = *open;
+    f(&mut ui, rests_full);
+    ctx.set(id, s);
+    if *open && ctx.input.take_key(Key::Escape) {
+        *open = false;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -227,6 +361,35 @@ mod tests {
         }
         let nodes = ctx.access_nodes();
         nodes.iter().filter(|n| n.role == crate::accessibility::Role::Button).map(|n| n.rect.center()).collect()
+    }
+
+    #[test]
+    fn a_two_height_sheet_grows_when_pulled_up_and_closes_when_pulled_down() {
+        use crate::input::Event;
+        let mut ctx = Context::new();
+        let (mut open, mut full, mut time) = (true, false, 0.0);
+        let mut frames = |open: &mut bool, full: &mut bool, events: &[Event], n: usize| {
+            for i in 0..n {
+                time += 1.0 / 60.0;
+                ctx.begin_frame(vec2(360.0, 640.0), 1.0, time, if i == 0 { events } else { &[] });
+                sheet_detents(&mut ctx, Id::new("two heights"), open, 344.0, 320.0, |_, f| *full = f);
+                ctx.end_frame();
+            }
+        };
+        frames(&mut open, &mut full, &[], 60);
+        assert!(open && !full, "it opens half way");
+        frames(&mut open, &mut full, &[Event::PointerMoved(vec2(180.0, 360.0)), Event::PointerDown], 1);
+        for y in [300.0, 220.0, 150.0, 100.0] {
+            frames(&mut open, &mut full, &[Event::PointerMoved(vec2(180.0, y))], 2);
+        }
+        frames(&mut open, &mut full, &[Event::PointerUp], 90);
+        assert!(open && full, "pulled up, it rests at full height");
+        frames(&mut open, &mut full, &[Event::PointerMoved(vec2(180.0, 30.0)), Event::PointerDown], 1);
+        for y in [200.0, 420.0, 600.0] {
+            frames(&mut open, &mut full, &[Event::PointerMoved(vec2(180.0, y))], 2);
+        }
+        frames(&mut open, &mut full, &[Event::PointerUp], 90);
+        assert!(!open, "pulled right down, it closes");
     }
 
     #[test]
