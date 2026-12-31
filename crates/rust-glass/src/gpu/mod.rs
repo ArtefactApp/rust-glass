@@ -1250,6 +1250,9 @@ pub struct FrameStats {
     /// the blurred wallpaper, captures, blur levels, insides at half
     /// resolution, the scene, and the copy to the screen.
     pub gpu_parts: [f32; 6],
+    /// The scene's share of that by the pass of the plan its render pass
+    /// began at (the last one holds later passes too).
+    pub gpu_levels: [f32; 8],
     /// Pixels drawn again. Only the part of the window that changed is drawn.
     pub redrawn_px: u64,
     /// The quality step the frame was drawn with: `Full`, `Reduced` or `Low`.
@@ -2552,17 +2555,23 @@ impl Renderer {
                 let v: &[u64] = bytemuck::cast_slice(&view);
                 let (mut first, mut last) = (u64::MAX, 0u64);
                 let mut parts = [0.0f32; 6];
+                let mut levels = [0.0f32; 8];
                 for (k, &part) in t.parts.iter().enumerate() {
                     let (b, e) = (v[2 * k], v[2 * k + 1]);
                     if e > b {
                         first = first.min(b);
                         last = last.max(e);
-                        parts[part as usize] += (e - b) as f32 * t.period / 1e6;
+                        let ms = (e - b) as f32 * t.period / 1e6;
+                        parts[(part & 7) as usize] += ms;
+                        if part & 7 == GpuPart::Scene as u8 {
+                            levels[(part >> 3) as usize] += ms;
+                        }
                     }
                 }
                 if last > first {
                     timed = Some(((last - first) as f32 * t.period / 1e6, t.large));
                     self.frame_stats.gpu_parts = parts;
+                    self.frame_stats.gpu_levels = levels;
                 }
             }
             t.read.unmap();
@@ -2752,6 +2761,7 @@ impl Renderer {
                 gpu_ms: self.frame_stats.gpu_ms,
                 gpu_ms_last: self.frame_stats.gpu_ms_last,
                 gpu_parts: self.frame_stats.gpu_parts,
+                gpu_levels: self.frame_stats.gpu_levels,
                 quality: Quality::from_step(self.quality_step()),
                 glasses: data.glasses.len() as u32,
                 ..Default::default()
@@ -3575,7 +3585,7 @@ impl Renderer {
                         resolve_target: None,
                         ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
                     })],
-                    timestamp_writes: stamp(time_this, &mut run.parts, GpuPart::Scene),
+                    timestamp_writes: stamp_level(time_this, &mut run.parts, GpuPart::Scene, pi),
                     ..Default::default()
                 });
                 let mut rp = rp.forget_lifetime();
@@ -3769,12 +3779,22 @@ impl Renderer {
 /// Where render pass `part` writes when it begins and ends, if the frame is
 /// timed and room is left.
 fn stamp<'a>(tm: Option<&'a Timing>, parts: &mut Vec<u8>, part: GpuPart) -> Option<wgpu::RenderPassTimestampWrites<'a>> {
+    stamp_level(tm, parts, part, 0)
+}
+
+/// [`stamp`] for a render pass that begins at pass `level` of the plan.
+fn stamp_level<'a>(
+    tm: Option<&'a Timing>,
+    parts: &mut Vec<u8>,
+    part: GpuPart,
+    level: usize,
+) -> Option<wgpu::RenderPassTimestampWrites<'a>> {
     let tm = tm?;
     let k = parts.len();
     if k >= TIMED_PASSES {
         return None;
     }
-    parts.push(part as u8);
+    parts.push(part as u8 | (level.min(7) as u8) << 3);
     Some(wgpu::RenderPassTimestampWrites {
         query_set: &tm.set,
         beginning_of_pass_write_index: Some(2 * k as u32),
