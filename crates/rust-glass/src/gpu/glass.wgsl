@@ -353,14 +353,16 @@ fn legacy(g: Glass, p: vec2f) -> vec4f {
         return under;
     }
 
-    let grad_radius = min(radius * 1.5, min(half.x, half.y));
-    var grad = normal;
-    if (one_shape) {
-        grad = sd_squircle(centred, half, min(s.radius * 1.5, vec2f(grad_radius)), s.power).yz;
-    }
-
     // The lens: the outer 12 points show the backdrop from up to 24 further in.
     let height = g.inner_height;
+    // The direction of the edge is read only where the lens and the rim
+    // are, near the outline: worked out on every pixel, a second squircle
+    // cost Legacy menus a fifth of their frame.
+    let grad_radius = min(radius * 1.5, min(half.x, half.y));
+    var grad = normal;
+    if (one_shape && -d < max(height, 8.0 * G.ppp)) {
+        grad = sd_squircle(centred, half, min(s.radius * 1.5, vec2f(grad_radius)), s.power).yz;
+    }
     var q = p;
     if (-d < height) {
         let x = 1.0 - max(-d, 0.0) / height;

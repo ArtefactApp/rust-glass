@@ -33,9 +33,13 @@ fn sd_squircle(p: vec2f, half: vec2f, r_in: vec2f, n: f32) -> vec3f {
     let q = abs(p) - (half - r);
     if (q.x > 0.0 && q.y > 0.0) {
         let u = q / r;
-        let l = pow(pow(u.x, n) + pow(u.y, n), 1.0 / n);
-        let k = pow(l, 1.0 - n);
-        let g = vec2f(pow(u.x, n - 1.0), pow(u.y, n - 1.0)) * k / r;
+        // Three powers where there were six: u^(n-1) = u^n / u and
+        // l^(1-n) = l / l^n, l^n being the sum.
+        let a = pow(u, vec2f(n));
+        let sum = a.x + a.y;
+        let l = pow(sum, 1.0 / n);
+        let k = l / sum;
+        let g = a / u * k / r;
         let gl = max(length(g), 1e-5);
         return vec3f((l - 1.0) / gl, s * g / gl);
     }
