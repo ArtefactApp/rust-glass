@@ -2179,6 +2179,13 @@ impl Context {
         self.toasts = t;
     }
 
+    /// Something over the page moves as a menu does (a context menu, a
+    /// sheet): the page can be held as one picture meanwhile, as under a
+    /// menu's morph (see [`Self::morph_near`]).
+    pub fn hold_under(&mut self) {
+        self.morph_seen = self.frame;
+    }
+
     /// A menu is opening, open or folding, or its button is held, as of
     /// this frame or the last two: what is under it can be held as one
     /// picture meanwhile (see [`Self::cached_layer`]), so only the menu is
