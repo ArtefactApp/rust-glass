@@ -1216,6 +1216,7 @@ impl Painter<'_> {
     /// [`Theme::legacy_glass`](crate::Theme::legacy_glass)): the shader has its
     /// numbers, so only the shape, the surface and the press go along.
     fn legacy_glass(&mut self, g: &Glass, surface: f32, dark: bool) {
+        const LEGACY_SHADOW_REACH: f32 = 36.0;
         let s = self.paint.ppp;
         let presence = g.presence * self.opacity;
         let start = self.paint.data.gshapes.len() as u32;
@@ -1240,10 +1241,13 @@ impl Painter<'_> {
         let mix = |a: f32, b: f32| a + (b - a) * t;
         let surface = mix(surface, if dark { 0.4 } else { 0.6 });
         let bounds = g.bounds();
-        // Three sigmas of the 24 point shadow, and its drop.
         let cast = self.paint.legacy_shadows;
-        // Three sigmas of the shadow and its drop, only while it is drawn.
-        let grow = if cast { 48.0 } else { 2.0 };
+        // As far as the shadow shows, only while it is drawn: its 10 % at a
+        // deviation of 14 points is under a quarter of a step of 8-bit colour
+        // 32 points past the edge, with its 4 point drop 36. It reached 48,
+        // and the 12 points more around every glass were drawn again with it
+        // on every frame a glass moved.
+        let grow = if cast { LEGACY_SHADOW_REACH } else { 2.0 };
         let c = bounds.center();
         let (glow_at, glow) = g.glow.unwrap_or((c, 0.0));
         // A spot under the finger: this glass is pale already, and a full
