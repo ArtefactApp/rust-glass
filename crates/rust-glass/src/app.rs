@@ -722,6 +722,10 @@ impl<A: App> Host<A> {
             for (name, ms) in names.into_iter().zip(g.gpu_parts) {
                 crate::systrace::counter(name, (ms * 1000.0) as i64);
             }
+            let levels = [c"rg gpu p0_us", c"rg gpu p1_us", c"rg gpu p2_us", c"rg gpu p3_us", c"rg gpu p4_us", c"rg gpu p5_us", c"rg gpu p6_us", c"rg gpu p7_us"];
+            for (name, ms) in levels.into_iter().zip(g.gpu_levels) {
+                crate::systrace::counter(name, (ms * 1000.0) as i64);
+            }
             crate::systrace::counter(c"rg passes", i64::from(g.passes));
             crate::systrace::counter(c"rg render_passes", i64::from(g.render_passes));
             crate::systrace::counter(c"rg redrawn_kpx", (g.redrawn_px / 1000) as i64);
