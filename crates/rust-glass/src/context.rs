@@ -441,6 +441,10 @@ pub struct Context {
     toasts: Vec<crate::widgets::toast::ToastState>,
     pub(crate) toast_taken: Vec<String>,
     open_popups: HashMap<Id, bool>,
+    /// The last frame a menu's morph was live or its button held.
+    pub(crate) morph_seen: u64,
+    /// Inside [`Self::still_layer`]: glass keeps how it has adapted.
+    still: u32,
     access: Access,
     drawn: Vec<usize>,
     drag: Option<Drag>,
@@ -553,6 +557,8 @@ impl Context {
             toasts: Vec::new(),
             toast_taken: Vec::new(),
             open_popups: HashMap::new(),
+            morph_seen: 0,
+            still: 0,
             access: Access::default(),
             drawn: Vec::new(),
             drag: None,
@@ -1114,6 +1120,17 @@ impl Context {
         self.cached_layer_inner(id, Vec2::ZERO, 1.0, Some(backdrop), (1.0, 0.0), true, None, f)
     }
 
+    /// A cached layer that stays where it is, held as one picture while
+    /// something over it moves, such as a page under a menu as it opens. Its
+    /// glass keeps how it has adapted to what is behind it: measured in the
+    /// picture, it read the picture's empty ground and turned dark.
+    pub fn still_layer<R>(&mut self, id: impl Hash, f: impl FnOnce(&mut Context) -> R) -> R {
+        self.still += 1;
+        let out = self.cached_layer_inner(id, Vec2::ZERO, 1.0, None, (1.0, 0.0), true, None, f);
+        self.still -= 1;
+        out
+    }
+
     /// A cached layer pouring into `to` (points): `k` is 0 at rest and 1
     /// once it has gone. The screen narrows toward the rectangle and slides
     /// into it, from whichever side it lies. Taps are not mapped meanwhile.
@@ -1247,6 +1264,7 @@ impl Context {
         let ppp = self.pixels_per_point;
         self.paint.groups.push(crate::paint::CacheGroup {
             id: Id::new(("cached layer", Id::new(id).0)).0,
+            still: self.still > 0,
             offset: [total.x * ppp, total.y * ppp],
             opacity: alpha,
             scale: scaled.0,
@@ -2121,6 +2139,14 @@ impl Context {
     }
     pub(crate) fn put_toasts(&mut self, t: Vec<crate::widgets::toast::ToastState>) {
         self.toasts = t;
+    }
+
+    /// A menu is opening, open or folding, or its button is held, as of
+    /// this frame or the last two: what is under it can be held as one
+    /// picture meanwhile (see [`Self::cached_layer`]), so only the menu is
+    /// drawn again as it moves.
+    pub fn morph_near(&self) -> bool {
+        self.morph_seen + 2 >= self.frame
     }
 
     /// Returns `true` if the popup `id` is open.

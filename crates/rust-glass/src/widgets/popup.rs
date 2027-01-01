@@ -403,6 +403,7 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
         // release.
         // Twice a press: the second lays out at the size the first measured.
         if ctx.active == Some(id) {
+            ctx.morph_seen = ctx.frame;
             if s.prepared.0 + 1 != ctx.frame {
                 s.prepared.1 = 0;
             }
@@ -415,6 +416,7 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
         }
         return;
     }
+    ctx.morph_seen = ctx.frame;
     let now = ctx.time;
     // The button's shape now, swollen by the press as it may be: the drop
     // sets off from it, while the menu's place stays that of the button at

@@ -223,6 +223,9 @@ pub(crate) struct GroupData {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct CacheGroup {
     pub id: u64,
+    /// Held still under something that moves (`Context::still_layer`): its
+    /// glass is not measured, as it would read the picture's empty ground.
+    pub still: bool,
     pub offset: [f32; 2],
     pub opacity: f32,
     /// The layer's size as drawn (1 = at rest) and the corner radius, in
@@ -380,7 +383,7 @@ impl Paint {
                             });
                         }
                     }
-                    flatten_layer(&mut groups[g].data, l, &gshapes);
+                    flatten_layer(&mut groups[g].data, l, &gshapes, !self.groups[g].still);
                 }
                 None => {
                     if background {
@@ -391,7 +394,7 @@ impl Paint {
                             }
                         }
                     }
-                    flatten_layer(&mut self.data, l, &gshapes);
+                    flatten_layer(&mut self.data, l, &gshapes, true);
                     leading &= background && l.glasses.is_empty();
                     if leading {
                         self.data.background = self.data.shapes.len() as u32;
@@ -487,14 +490,14 @@ fn any_image_to_white(d: &mut DrawData) {
 
 /// Appends the paint of layer `l` to `d`. `gshapes` are the glass shapes of
 /// the frame.
-fn flatten_layer(d: &mut DrawData, l: &LayerList, gshapes: &[GShapeInst]) {
+fn flatten_layer(d: &mut DrawData, l: &LayerList, gshapes: &[GShapeInst], measure: bool) {
     for &(is_glass, idx, image) in &l.order {
         if is_glass {
             let (g, key) = l.glasses[idx as usize];
             let index = d.glasses.len() as u32;
             d.glasses.push(g);
             d.hints.push(l.hints.get(idx as usize).copied().unwrap_or([0.0; 4]));
-            let probe = match key {
+            let probe = match key.filter(|_| measure) {
                 Some(k) => {
                     let s = gshapes[g.shape_start as usize];
                     d.probes.push((
