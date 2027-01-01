@@ -3442,8 +3442,9 @@ impl Renderer {
                 }
             }
         }
-        // Legacy glass at full presence and without a mask is opaque inside
-        // (its coverage and opacity are exactly 1 there), so what the passes
+        // Glass at full presence and without a mask is opaque inside (its
+        // coverage and opacity are exactly 1 there, in every mode, its inside
+        // at half resolution included), so what the passes
         // before it draw there never shows. In a frame where nothing captures
         // (so nothing reads the scene between passes) those passes leave its
         // inside out. The scene there is then stale under the glass, and is
@@ -3458,7 +3459,7 @@ impl Renderer {
             for (pi, p) in passes.iter().enumerate().skip(1) {
                 for u in &p.glass {
                     let g = &data.glasses[u.index as usize];
-                    if u.wall || g.pad[2] < 1.5 || g.mask != 0 || g.opacity < 0.25 || g.shape_count == 0 {
+                    if u.wall || g.mask != 0 || g.opacity < 0.25 || g.shape_count == 0 {
                         continue;
                     }
                     let shapes = &data.gshapes[g.shape_start as usize..(g.shape_start + g.shape_count) as usize];

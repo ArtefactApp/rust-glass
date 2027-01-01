@@ -165,6 +165,23 @@ pub fn over_morph<'a>(ui: &'a mut Ui<'_>, id: Id) -> Painter<'a> {
     p
 }
 
+/// Runs `f`, which draws part of the button of popup `id` (its glyph, label
+/// or fill), above the popup's morph while the morph is out or folding, and
+/// where `ui` draws otherwise. Drawn under the morph, a button coming back
+/// as its menu folded into it was seen through the menu's glass, bent and
+/// blurred, until the fold ended.
+pub fn above_morph<R>(ui: &mut Ui<'_>, id: Id, f: impl FnOnce(&mut Ui<'_>) -> R) -> R {
+    let s: PopupState = ui.ctx.get(id.with("popup"));
+    if !(s.live || ui.ctx.popup_open(id)) {
+        return f(ui);
+    }
+    let layer = ui.ctx.layer(id.with("over morph"), Order::Toast);
+    let saved = std::mem::replace(&mut ui.layer, layer);
+    let out = f(ui);
+    ui.layer = saved;
+    out
+}
+
 /// Whether the button `id` has handed its glass to its morph this frame (see
 /// [`hand_over`]).
 fn handed(ctx: &mut Context, id: Id) -> bool {
