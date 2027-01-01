@@ -25,6 +25,9 @@ pub enum Corner {
     },
     /// Circular corners of this radius, without the continuous curve.
     Circular(f32),
+    /// Apple's continuous corner of menus (SwiftUI `.continuous`): the curve
+    /// starts 1.53 radii out and meets the circle's diagonal tighter.
+    Apple(f32),
 }
 
 impl From<f32> for Corner {
@@ -60,6 +63,12 @@ impl Corner {
                 (Vec2::splat(lerp(r.min(half.x), want, k).max(0.01)), lerp(2.0, 2.83, k))
             }
             Corner::Circular(r) => (Vec2::splat(r.min(half.x)), 2.0),
+            Corner::Apple(r) => {
+                // With no room left for the long ramp it closes into a circle.
+                let want = r * 1.528;
+                let k = ((half.x - r).max(0.0) / (want - r).max(0.01)).clamp(0.0, 1.0);
+                (Vec2::splat(lerp(r.min(half.x), want, k).max(0.01)), lerp(2.0, 3.26, k))
+            }
         }
     }
 }

@@ -61,6 +61,8 @@ struct PopupState {
     /// The menu's size, measured from its rows.
     size: Vec2,
     live: bool,
+    /// The frame the fold landed in: its glass is still painted in it.
+    ended: u64,
     anchor: Rect,
     screen: Vec2,
     close: Close,
@@ -102,7 +104,7 @@ const CLOSE_SIZE: Tuning = Tuning::new(0.36, 0.82);
 const CLOSE_KICK: Vec2 = vec2(220.0, 1450.0);
 const CLOSE_DELAY: f32 = 0.012;
 /// Corner radius of the menu at rest, in points.
-pub(crate) const MENU_RADIUS: f32 = 31.0;
+pub(crate) const MENU_RADIUS: f32 = 34.0;
 /// Corner radius the body takes while it folds back.
 const CLOSE_RADIUS: f32 = 56.0;
 /// How strongly the body, the draining button and the neck between them
@@ -172,7 +174,9 @@ pub fn over_morph<'a>(ui: &'a mut Ui<'_>, id: Id) -> Painter<'a> {
 /// blurred, until the fold ended.
 pub fn above_morph<R>(ui: &mut Ui<'_>, id: Id, f: impl FnOnce(&mut Ui<'_>) -> R) -> R {
     let s: PopupState = ui.ctx.get(id.with("popup"));
-    if !(s.live || ui.ctx.popup_open(id)) {
+    // In the landing frame too, or what is drawn after the popup goes under
+    // the glass that is still painted: a frame of smear at the end.
+    if !(s.live || s.ended == ui.ctx.frame || ui.ctx.popup_open(id)) {
         return f(ui);
     }
     let layer = ui.ctx.layer(id.with("over morph"), Order::Toast);
@@ -276,7 +280,9 @@ pub fn fill_alpha(ctx: &mut Context, id: Id) -> f32 {
 pub fn glyph_alpha(ctx: &mut Context, id: Id, gone: f32) -> f32 {
     let t = popup_progress(ctx, id);
     let m = morph_button(ctx, id);
-    if m.folding { m.glyph } else { (1.0 - crate::geometry::smoothstep(0.0, gone, t)).min(m.glyph) }
+    // Closing, one rule all the way: switching to the opening's as the fold
+    // ended dimmed the glyph for a frame.
+    if m.folding || !ctx.popup_open(id) { m.glyph } else { (1.0 - crate::geometry::smoothstep(0.0, gone, t)).min(m.glyph) }
 }
 
 /// What a button whose popup morphs out of it shows of itself: how much of
@@ -613,9 +619,6 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
     } else {
         let frost = smoothstep(0.085, 0.245, t);
         mat.blur = menu.blur * lerp(0.08, 1.0, frost);
-        // White at first, over whatever is behind it.
-        let white = 1.0 - smoothstep(0.0, 0.125, t);
-        mat.light_range.0 = lerp(menu.light_range.0, 0.9, white * s.drips as u32 as f32);
         // The drop bends what is behind it strongly while it travels; the
         // menu's edge bends little.
         mat.refraction = menu.refraction * lerp(3.0, 1.0, smoothstep(0.1, 0.35, t));
@@ -691,7 +694,7 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
             shapes.push(GlassShape::new(Rect::from_center_size(at, size), Corner::Capsule));
         }
     }
-    shapes.push(GlassShape::new(body, Corner::Radius(radius)));
+    shapes.push(GlassShape::new(body, Corner::Apple(radius)));
     // Two shapes fused where they overlap swell past both: as the button
     // takes the body in the fusing lets go, so the button lands at its own
     // size instead of shrinking into it a moment later.
@@ -828,7 +831,7 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
     }
     // The content comes into focus as the menu opens. The blur goes with
     // the content, so it never outlasts it.
-    let corner = Corner::Radius((radius - 1.0).max(0.0));
+    let corner = Corner::Apple((radius - 1.0).max(0.0));
     content_blur(
         &mut ctx.painter(layer, Rect::EVERYTHING),
         body.shrink(1.0),
@@ -846,6 +849,7 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
     }
     if finished {
         s.live = false;
+        s.ended = ctx.frame;
         if s.close == Close::Chosen {
             s.deliver = s.chosen.take();
         }
