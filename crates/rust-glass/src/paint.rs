@@ -1246,7 +1246,9 @@ impl Painter<'_> {
         let grow = if cast { 48.0 } else { 2.0 };
         let c = bounds.center();
         let (glow_at, glow) = g.glow.unwrap_or((c, 0.0));
-        let glow_radius = g.glow_radius.unwrap_or_else(|| bounds.height() * 1.5);
+        // A spot under the finger: this glass is pale already, and a full
+        // light over a bar's height washed half of it out white.
+        let glow_radius = g.glow_radius.unwrap_or_else(|| bounds.height().min(44.0));
         // Android's blur of 2 points (16 in their dialog), as the deviation it draws.
         let sigma = 0.57735 * mix(2.0, 16.0) * s + 0.5;
         let inst = GlassInst {
@@ -1286,7 +1288,7 @@ impl Painter<'_> {
             shadow_y: 4.0 * s,
             shadow_tint: 0.0,
             glow_pos: [glow_at.x * s, glow_at.y * s],
-            glow: glow * presence,
+            glow: glow * presence * 0.28,
             glow_radius: glow_radius * s,
             interior: [0.0; 4],
             contrast: 0.0,

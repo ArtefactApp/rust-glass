@@ -332,6 +332,9 @@ pub struct Context {
     pub frame: u64,
     /// The window, in points. Its top left corner is `(0, 0)`.
     pub screen: Rect,
+    /// The window and keyboard measurements were last taken for.
+    stats_shape: (Vec2, f32),
+    stats_hold: u64,
     /// Physical pixels per point, from the display scale.
     pub pixels_per_point: f32,
     /// The part of [`Self::screen`] that system bars and a display cutout
@@ -489,6 +492,8 @@ impl Context {
             dt: 0.0,
             frame: 0,
             screen: Rect::default(),
+            stats_shape: (Vec2::ZERO, 0.0),
+            stats_hold: 0,
             pixels_per_point: 1.0,
             safe_area: Rect::default(),
             keyboard_height: 0.0,
@@ -572,6 +577,13 @@ impl Context {
         self.safe_area =
             Rect { min: vec2(left, top), max: size - vec2(right, bottom) }.intersect(self.screen);
         self.keyboard_height = keyboard.min(size.y);
+        // While the keyboard or the window moves, what was measured behind a
+        // glass belongs to where it was: bars flashed dark for a frame or two.
+        let shape = (size, self.keyboard_height);
+        if shape != self.stats_shape {
+            self.stats_shape = shape;
+            self.stats_hold = self.frame + 6;
+        }
         self.cursor = Cursor::Default;
         self.repaint = false;
         self.repaint_by = None;
@@ -1724,6 +1736,10 @@ impl Context {
                     }
                     a.mean = mean;
                     a.dev = dev;
+                    continue;
+                }
+                if self.frame < self.stats_hold {
+                    changed = true;
                     continue;
                 }
                 // A change too small to see is kept out. Glass next to glass
