@@ -299,20 +299,6 @@ fn erf_step(x: f32) -> f32 {
     return select(0.5 - 0.5 * e, 0.5 + 0.5 * e, x >= 0.0);
 }
 
-fn sd_rounded(c: vec2f, half: vec2f, r: f32) -> f32 {
-    let q = abs(c) - (half - vec2f(r));
-    return length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - r;
-}
-
-fn grad_rounded(c: vec2f, half: vec2f, r: f32) -> vec2f {
-    let q = abs(c) - (half - vec2f(r));
-    if (q.x >= 0.0 || q.y >= 0.0) {
-        return sign(c) * normalize(max(q, vec2f(0.0)) + vec2f(1e-6, 0.0));
-    }
-    let x = step(q.y, q.x);
-    return sign(c) * vec2f(x, 1.0 - x);
-}
-
 fn legacy(g: Glass, p: vec2f) -> vec4f {
     let s = gshapes[g.shape_start];
     let half = s.half;
@@ -320,7 +306,8 @@ fn legacy(g: Glass, p: vec2f) -> vec4f {
     let centred = p - s.center;
     // Fused or split shapes take the field's distance and normal.
     let one_shape = g.shape_count == 1u;
-    var d = sd_rounded(centred, half, radius);
+    // The shape's own continuous corner, as every other mode draws it.
+    var d = sd_squircle(centred, half, s.radius, s.power).x;
     var normal = vec2f(0.0);
     var own = s.tint;
     if (!one_shape) {
@@ -353,7 +340,7 @@ fn legacy(g: Glass, p: vec2f) -> vec4f {
     let grad_radius = min(radius * 1.5, min(half.x, half.y));
     var grad = normal;
     if (one_shape) {
-        grad = grad_rounded(centred, half, grad_radius);
+        grad = sd_squircle(centred, half, min(s.radius * 1.5, vec2f(grad_radius)), s.power).yz;
     }
 
     // The lens: the outer 12 points show the backdrop from up to 24 further in.
