@@ -141,8 +141,8 @@ impl<'a> Button<'a> {
         self.long_press = true;
         self
     }
-    /// Reports the click one beat (300 ms) after the tap, so the press and
-    /// its spring back are seen before the screen leaves. For Back. A
+    /// Reports the click one beat (100 ms) after the tap, so the press is
+    /// seen before the screen leaves. For Back. A
     /// second tap within the beat does nothing.
     pub fn back_beat(mut self) -> Self {
         self.beat = true;
@@ -344,8 +344,9 @@ pub fn tinted(mut m: Material, c: Color) -> Material {
 }
 
 /// How long a Back-style button waits before it reports the click, in
-/// seconds. See [`Button::back_beat`].
-pub const BEAT: f64 = 0.300;
+/// seconds. See [`Button::back_beat`]. Long enough for the press to be seen;
+/// at 0.3 it read on a phone as a pause before every slide back.
+pub const BEAT: f64 = 0.100;
 
 /// A row of icon buttons on one piece of glass.
 pub struct ButtonGroup<'a> {
