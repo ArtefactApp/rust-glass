@@ -3442,6 +3442,61 @@ impl Renderer {
                 }
             }
         }
+        // Legacy glass at full presence and without a mask is opaque inside
+        // (its coverage and opacity are exactly 1 there), so what the passes
+        // before it draw there never shows. In a frame where nothing captures
+        // (so nothing reads the scene between passes) those passes leave its
+        // inside out. The scene there is then stale under the glass, and is
+        // drawn in full again wherever it shows or is captured: either place
+        // is in a later frame's changed area, and a frame with captures leaves
+        // nothing out.
+        let holes: Option<(usize, [(u32, u32, u32, u32); 4])> = (|| {
+            if layer || direct.is_some() || has_caps.iter().any(|&c| c) || !occlusion_enabled() {
+                return None;
+            }
+            let mut best: Option<(usize, Px)> = None;
+            for (pi, p) in passes.iter().enumerate().skip(1) {
+                for u in &p.glass {
+                    let g = &data.glasses[u.index as usize];
+                    if u.wall || g.pad[2] < 1.5 || g.mask != 0 || g.opacity < 0.25 || g.shape_count == 0 {
+                        continue;
+                    }
+                    let shapes = &data.gshapes[g.shape_start as usize..(g.shape_start + g.shape_count) as usize];
+                    for sh in shapes {
+                        let r = sh.radius[0].max(sh.radius[1]) + 2.0;
+                        let inner = Px {
+                            x0: sh.center[0] - sh.half[0] + r,
+                            y0: sh.center[1] - sh.half[1] + r,
+                            x1: sh.center[0] + sh.half[0] - r,
+                            y1: sh.center[1] + sh.half[1] - r,
+                        }
+                        .intersect(&Px::new(g.clip).grow(-1.0))
+                        .intersect(&area);
+                        if !inner.empty() && best.is_none_or(|(_, b)| inner.area() > b.area()) {
+                            best = Some((pi, inner));
+                        }
+                    }
+                }
+            }
+            let (pi, inner) = best?;
+            if inner.area() < 64.0 * 64.0 {
+                return None;
+            }
+            let (ax0, ay0, ax1, ay1) = (scissor.0, scissor.1, scissor.0 + scissor.2, scissor.1 + scissor.3);
+            let ix0 = (inner.x0.ceil().max(0.0) as u32).clamp(ax0, ax1);
+            let iy0 = (inner.y0.ceil().max(0.0) as u32).clamp(ay0, ay1);
+            let ix1 = (inner.x1.floor().max(0.0) as u32).clamp(ix0, ax1);
+            let iy1 = (inner.y1.floor().max(0.0) as u32).clamp(iy0, ay1);
+            Some((
+                pi,
+                [
+                    (ax0, ay0, ax1 - ax0, iy0 - ay0),
+                    (ax0, iy1, ax1 - ax0, ay1 - iy1),
+                    (ax0, iy0, ix0 - ax0, iy1 - iy0),
+                    (ix1, iy0, ax1 - ix1, iy1 - iy0),
+                ],
+            ))
+        })();
         let mut scene: Option<wgpu::RenderPass<'static>> = None;
         for (pi, p) in passes.iter().enumerate() {
             let level = lc.map_or(&t.levels, |c| &c.levels).get(pi).and_then(Option::as_ref);
@@ -3642,6 +3697,19 @@ impl Renderer {
                 scene = Some(rp);
             }
             let rp = scene.as_mut().expect("a scene pass is open");
+            let below = holes.as_ref().filter(|(op, _)| pi < *op).map(|(_, r)| *r);
+            let one = [(scissor.0, scissor.1, scissor.2, scissor.3)];
+            let rects: &[(u32, u32, u32, u32)] = match &below {
+                Some(r) => r,
+                None => &one,
+            };
+            for &(rx, ry, rw, rh) in rects {
+            if rw == 0 || rh == 0 {
+                continue;
+            }
+            if below.is_some() {
+                rp.set_scissor_rect(rx, ry, rw, rh);
+            }
             let mut mode = 0;
             if let (0, Some(c)) = (pi, clear)
                 && let Some(g) = image_group(ImageId(0))
@@ -3714,6 +3782,10 @@ impl Renderer {
                         rp.draw(0..10, index..index + 1);
                     }
                 }
+            }
+            }
+            if below.is_some() {
+                rp.set_scissor_rect(scissor.0, scissor.1, scissor.2, scissor.3);
             }
         }
 
@@ -3855,6 +3927,13 @@ fn capture_box(c: Px, tex: (u32, u32)) -> Option<(u32, u32, u32, u32)> {
     let x1 = (c.x1.max(0.0).ceil() as u32).next_multiple_of(PAD).min(tex.0);
     let y1 = (c.y1.max(0.0).ceil() as u32).next_multiple_of(PAD).min(tex.1);
     (x1 > x0 && y1 > y0).then_some((x0, y0, x1, y1))
+}
+
+/// Opaque glass leaves out what is under it in frames without captures (on
+/// by default); `RUST_GLASS_NO_OCCLUSION=1` draws everything, for comparing.
+fn occlusion_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("RUST_GLASS_NO_OCCLUSION").is_none_or(|v| v == "0"))
 }
 
 /// Passes that capture nothing share a render pass (on by default);
