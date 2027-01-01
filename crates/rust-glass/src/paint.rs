@@ -347,6 +347,13 @@ impl Paint {
                     if g < 64 && placed & (1 << g) == 0 {
                         placed |= 1 << g;
                         let c = self.groups[g];
+                        // Its ground first, inside it, under all it holds.
+                        if let (true, Some((image, u))) = (c.ground, c.under) {
+                            let d = &mut groups[g].data;
+                            let at = d.shapes.len() as u32;
+                            d.shapes.push(ground_shape([0.0, 0.0], &CacheGroup { scale: 1.0, crop: None, radius: 0.0, opacity: 1.0, ..c }, u));
+                            d.cmds.push(Cmd::Shapes { start: at, end: at + 1, image });
+                        }
                         let o = c.offset;
                         // The renderer sizes it to the texture; the group is
                         // in `stroke`, which this kind does not use.
@@ -382,11 +389,6 @@ impl Paint {
                             pouring.push((s, g));
                         } else {
                             let d = &mut self.data;
-                            // Its ground, the same part of it, moved, scaled
-                            // and rounded the same way.
-                            if let (true, Some((image, u))) = (c.ground, c.under) {
-                                lifted.push((ground_shape(o, &c, u), image));
-                            }
                             if c.ground {
                                 lifted.push((s, ImageId(LAYER_IMAGE | g as u32)));
                             } else {

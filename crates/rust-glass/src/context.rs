@@ -445,6 +445,9 @@ pub struct Context {
     pub(crate) morph_seen: u64,
     /// Inside [`Self::still_layer`]: glass keeps how it has adapted.
     still: u32,
+    /// The next cached layer carries its backdrop as its ground
+    /// ([`Self::grounded`]).
+    ground_next: bool,
     access: Access,
     drawn: Vec<usize>,
     drag: Option<Drag>,
@@ -559,6 +562,7 @@ impl Context {
             open_popups: HashMap::new(),
             morph_seen: 0,
             still: 0,
+            ground_next: false,
             access: Access::default(),
             drawn: Vec::new(),
             drag: None,
@@ -1254,11 +1258,21 @@ impl Context {
         backdrop: (ImageId, Rect),
         f: impl FnOnce(&mut Context) -> R,
     ) -> R {
-        let index = self.paint.groups.len();
+        self.ground_next = true;
         let out = self.cached_layer_framed(id, part, to, radius, opacity, Some(backdrop), f);
-        if let Some(g) = self.paint.groups.get_mut(index) {
-            g.ground = true;
-        }
+        self.ground_next = false;
+        out
+    }
+
+    /// Runs `f`, whose first cached layer with a backdrop
+    /// ([`Self::cached_layer_genie_over`] and the like) carries that backdrop
+    /// as its own ground, under all it holds, and lies over the rest: a page
+    /// that grows out of a card or pours into one, seen away from the
+    /// window's background.
+    pub fn grounded<R>(&mut self, f: impl FnOnce(&mut Context) -> R) -> R {
+        self.ground_next = true;
+        let out = f(self);
+        self.ground_next = false;
         out
     }
 
@@ -1288,7 +1302,7 @@ impl Context {
         self.paint.groups.push(crate::paint::CacheGroup {
             id: Id::new(("cached layer", Id::new(id).0)).0,
             still: self.still > 0,
-            ground: false,
+            ground: std::mem::take(&mut self.ground_next),
             offset: [total.x * ppp, total.y * ppp],
             opacity: alpha,
             scale: scaled.0,
