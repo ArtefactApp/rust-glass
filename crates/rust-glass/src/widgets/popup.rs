@@ -61,6 +61,8 @@ struct PopupState {
     /// The menu's size, measured from its rows.
     size: Vec2,
     live: bool,
+    /// The frame the fold landed in: its glass is still painted in it.
+    ended: u64,
     anchor: Rect,
     screen: Vec2,
     close: Close,
@@ -172,7 +174,9 @@ pub fn over_morph<'a>(ui: &'a mut Ui<'_>, id: Id) -> Painter<'a> {
 /// blurred, until the fold ended.
 pub fn above_morph<R>(ui: &mut Ui<'_>, id: Id, f: impl FnOnce(&mut Ui<'_>) -> R) -> R {
     let s: PopupState = ui.ctx.get(id.with("popup"));
-    if !(s.live || ui.ctx.popup_open(id)) {
+    // In the landing frame too, or what is drawn after the popup goes under
+    // the glass that is still painted: a frame of smear at the end.
+    if !(s.live || s.ended == ui.ctx.frame || ui.ctx.popup_open(id)) {
         return f(ui);
     }
     let layer = ui.ctx.layer(id.with("over morph"), Order::Toast);
@@ -276,7 +280,9 @@ pub fn fill_alpha(ctx: &mut Context, id: Id) -> f32 {
 pub fn glyph_alpha(ctx: &mut Context, id: Id, gone: f32) -> f32 {
     let t = popup_progress(ctx, id);
     let m = morph_button(ctx, id);
-    if m.folding { m.glyph } else { (1.0 - crate::geometry::smoothstep(0.0, gone, t)).min(m.glyph) }
+    // Closing, one rule all the way: switching to the opening's as the fold
+    // ended dimmed the glyph for a frame.
+    if m.folding || !ctx.popup_open(id) { m.glyph } else { (1.0 - crate::geometry::smoothstep(0.0, gone, t)).min(m.glyph) }
 }
 
 /// What a button whose popup morphs out of it shows of itself: how much of
@@ -613,9 +619,6 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
     } else {
         let frost = smoothstep(0.085, 0.245, t);
         mat.blur = menu.blur * lerp(0.08, 1.0, frost);
-        // White at first, over whatever is behind it.
-        let white = 1.0 - smoothstep(0.0, 0.125, t);
-        mat.light_range.0 = lerp(menu.light_range.0, 0.9, white * s.drips as u32 as f32);
         // The drop bends what is behind it strongly while it travels; the
         // menu's edge bends little.
         mat.refraction = menu.refraction * lerp(3.0, 1.0, smoothstep(0.1, 0.35, t));
@@ -846,6 +849,7 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
     }
     if finished {
         s.live = false;
+        s.ended = ctx.frame;
         if s.close == Close::Chosen {
             s.deliver = s.chosen.take();
         }
