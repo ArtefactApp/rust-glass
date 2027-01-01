@@ -606,6 +606,8 @@ struct Kept {
     span: (usize, usize, usize, usize),
     tiles: Vec<u64>,
     lod: u32,
+    /// The finest level the capture made: levels under it hold nothing of it.
+    first: u32,
     level: u32,
     cleared: u32,
 }
@@ -873,6 +875,7 @@ impl Damage {
                     k.level == level as u32
                         && k.cleared == cleared
                         && u.lod <= k.lod
+                        && k.first <= u.first.min(u.lod)
                         && span.0 >= x0
                         && span.1 >= y0
                         && span.2 <= x1
@@ -987,6 +990,7 @@ impl Damage {
                     }
                     let k = &mut self.kept[i];
                     (k.span, k.lod, k.level, k.cleared) = (span, u.lod, level as u32, cleared);
+                    k.first = u.first.min(u.lod);
                     k.tiles.clear();
                     for y in span.1..span.3 {
                         k.tiles.extend_from_slice(&self.tiles[y * self.w + span.0..y * self.w + span.2]);
@@ -3068,6 +3072,38 @@ impl Renderer {
             first..probe_list.len() as u32
         };
 
+        if self.pass_log && !nothing && std::env::var_os("RUST_GLASS_OVERDRAW").is_some() {
+            // How much each pass draws inside the changed area: shapes by
+            // kind and glass, in kilopixels.
+            let mut line = String::from("  overdraw");
+            for (pi, p) in plan.passes.iter().enumerate() {
+                let mut by_kind = [0f32; 16];
+                let mut n = 0;
+                for item in &p.items {
+                    if let Item::Shapes { start, end, .. } = *item {
+                        for sh in &plan.shapes[start as usize..end as usize] {
+                            let r = shape_extent(sh).intersect(&Px::new(sh.clip)).intersect(&area);
+                            if !r.empty() {
+                                by_kind[(sh.kind as usize).min(15)] += r.area() / 1000.0;
+                                n += 1;
+                            }
+                        }
+                    }
+                }
+                let mut gl = 0.0;
+                for u in &p.glass {
+                    let g = &data.glasses[u.index as usize];
+                    let r = Px::new(g.bounds).intersect(&Px::new(g.clip)).intersect(&area);
+                    if !r.empty() {
+                        gl += r.area() / 1000.0;
+                    }
+                }
+                let kinds: Vec<String> =
+                    by_kind.iter().enumerate().filter(|(_, v)| **v > 0.5).map(|(k, v)| format!("k{k}:{v:.0}")).collect();
+                line += &format!(" | p{pi} n{n} {} glass{}:{gl:.0}", kinds.join(","), p.glass.len());
+            }
+            eprintln!("{line}");
+        }
         if self.pass_log && !nothing {
             let mut line = format!(
                 "{} light {:.4},{:.4} area {:.0}x{:.0}+{:.0}+{:.0}:",

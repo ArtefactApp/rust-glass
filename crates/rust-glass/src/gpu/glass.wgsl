@@ -322,10 +322,13 @@ fn legacy(g: Glass, p: vec2f) -> vec4f {
     let one_shape = g.shape_count == 1u;
     var d = sd_rounded(centred, half, radius);
     var normal = vec2f(0.0);
+    var own = s.tint;
     if (!one_shape) {
+        // Its tint too, from the same field: it was worked out a second time.
         let f = field(g.shape_start, g.shape_count, g.fuse, p);
         d = f.d;
         normal = f.n;
+        own = f.tint;
     }
     let cov = edge_aa(d);
 
@@ -369,10 +372,6 @@ fn legacy(g: Glass, p: vec2f) -> vec4f {
     c = mix(c, vec3f(1.0 - g.tint.z), g.face_lo);
 
     // A button's own tint over it.
-    var own = s.tint;
-    if (!one_shape) {
-        own = field(g.shape_start, g.shape_count, g.fuse, p).tint;
-    }
     c = mix(c, own.rgb, own.a);
 
     // The press: an even wash and a soft light under the finger.

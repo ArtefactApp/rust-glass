@@ -132,10 +132,12 @@ const ABSORB_TO: f32 = 0.30;
 /// settles back in this time, once, without a swing, coming to rest exactly.
 const SETTLE_LIFT: f32 = 4.5;
 const SETTLE_TIME: f32 = 0.30;
-/// The button's glyph or label comes back once the fold has joined it,
-/// fading in and coming into focus as the button settles.
-const GLYPH_FROM: f32 = 0.16;
-const GLYPH_TO: f32 = 0.30;
+/// The button's glyph or label comes back as the button forms again at the
+/// head of the fold, over as short a time as the opening takes to hide it,
+/// coming into focus: later, the button showed as an empty drop for a few
+/// frames before its label returned.
+const GLYPH_FROM: f32 = HEAD_FROM;
+const GLYPH_TO: f32 = HEAD_FULL;
 const GLYPH_BLUR: f32 = 3.0;
 
 /// How fast every morph between a button and its menu plays: its springs
