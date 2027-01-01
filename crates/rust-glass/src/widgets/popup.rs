@@ -104,7 +104,7 @@ const CLOSE_SIZE: Tuning = Tuning::new(0.36, 0.82);
 const CLOSE_KICK: Vec2 = vec2(220.0, 1450.0);
 const CLOSE_DELAY: f32 = 0.012;
 /// Corner radius of the menu at rest, in points.
-pub(crate) const MENU_RADIUS: f32 = 31.0;
+pub(crate) const MENU_RADIUS: f32 = 34.0;
 /// Corner radius the body takes while it folds back.
 const CLOSE_RADIUS: f32 = 56.0;
 /// How strongly the body, the draining button and the neck between them
@@ -694,7 +694,7 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
             shapes.push(GlassShape::new(Rect::from_center_size(at, size), Corner::Capsule));
         }
     }
-    shapes.push(GlassShape::new(body, Corner::Radius(radius)));
+    shapes.push(GlassShape::new(body, Corner::Apple(radius)));
     // Two shapes fused where they overlap swell past both: as the button
     // takes the body in the fusing lets go, so the button lands at its own
     // size instead of shrinking into it a moment later.
@@ -831,7 +831,7 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
     }
     // The content comes into focus as the menu opens. The blur goes with
     // the content, so it never outlasts it.
-    let corner = Corner::Radius((radius - 1.0).max(0.0));
+    let corner = Corner::Apple((radius - 1.0).max(0.0));
     content_blur(
         &mut ctx.painter(layer, Rect::EVERYTHING),
         body.shrink(1.0),

@@ -218,7 +218,7 @@ impl Widget for MenuItem<'_> {
         let from_start = |x: f32| if rtl { row.max.x - x } else { row.min.x + x };
         let from_end = |x: f32| if rtl { row.min.x + x } else { row.max.x - x };
         let mut p = ui.painter();
-        p.fill(row.shrink2(vec2(MENU_INSET, 1.0)), 12.0, fill.fade(hover));
+        p.fill(row.shrink2(vec2(MENU_INSET, 1.0)), 20.0, fill.fade(hover));
         let cy = row.center().y;
         if let Some(i) = self.icon {
             p.icon(vec2(from_start(ICON_X * k), cy), ICON_SIZE * k, i, c);
@@ -244,7 +244,7 @@ impl Widget for MenuItem<'_> {
             let sx = if rtl { from_end(end_x) } else { from_end(end_x) - s.size.x };
             p.text(vec2(sx, cy - s.size.y * 0.5), &s, sec);
         }
-        ui.focus_ring(r.id, row.shrink2(vec2(MENU_INSET, 1.0)), 12.0);
+        ui.focus_ring(r.id, row.shrink2(vec2(MENU_INSET, 1.0)), 20.0);
         r
     }
 }
