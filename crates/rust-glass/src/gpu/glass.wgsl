@@ -122,6 +122,16 @@ struct Field {
     half: f32,
 };
 
+// At most the distance to the shape: the distance to its box, less a little
+// for the corners' estimate. A shape at least `k` farther than the field so
+// far leaves it as it is (the smooth minimum's weight is 1 there), so it is
+// not worked out: a menu's or the +'s drops made every pixel of the group's
+// box work out every one of them, twice where the shadow falls.
+fn nearest_at_least(s: GShape, p: vec2f) -> f32 {
+    let q = abs(p - s.center) - s.half;
+    return length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - 0.25 * min(s.radius.x, s.radius.y);
+}
+
 // Union of the group's shapes with a smooth minimum, so nearby shapes merge
 // like drops of liquid.
 fn field(start: u32, count: u32, k: f32, p: vec2f) -> Field {
@@ -132,10 +142,13 @@ fn field(start: u32, count: u32, k: f32, p: vec2f) -> Field {
     f.n = f0.yz;
     f.tint = s0.tint;
     f.half = min(s0.half.x, s0.half.y);
+    let kk = max(k, 0.001);
     for (var i = 1u; i < count; i++) {
         let s = gshapes[start + i];
+        if (nearest_at_least(s, p) >= f.d + kk) {
+            continue;
+        }
         let b = sd_squircle(p - s.center, s.half, s.radius, s.power);
-        let kk = max(k, 0.001);
         let t = clamp(0.5 + 0.5 * (b.x - f.d) / kk, 0.0, 1.0);
         f.n = mix(b.yz, f.n, t);
         f.tint = mix(s.tint, f.tint, t);
@@ -149,10 +162,13 @@ fn field(start: u32, count: u32, k: f32, p: vec2f) -> Field {
 fn field_d(start: u32, count: u32, k: f32, p: vec2f) -> f32 {
     let s0 = gshapes[start];
     var d = sd_squircle(p - s0.center, s0.half, s0.radius, s0.power).x;
+    let kk = max(k, 0.001);
     for (var i = 1u; i < count; i++) {
         let s = gshapes[start + i];
+        if (nearest_at_least(s, p) >= d + kk) {
+            continue;
+        }
         let b = sd_squircle(p - s.center, s.half, s.radius, s.power).x;
-        let kk = max(k, 0.001);
         let t = clamp(0.5 + 0.5 * (b - d) / kk, 0.0, 1.0);
         d = mix(b, d, t) - kk * t * (1.0 - t);
     }

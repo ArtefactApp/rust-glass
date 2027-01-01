@@ -3079,13 +3079,17 @@ impl Renderer {
             for (pi, p) in plan.passes.iter().enumerate() {
                 let mut by_kind = [0f32; 16];
                 let mut n = 0;
+                let mut images = String::new();
                 for item in &p.items {
-                    if let Item::Shapes { start, end, .. } = *item {
+                    if let Item::Shapes { start, end, image } = *item {
                         for sh in &plan.shapes[start as usize..end as usize] {
                             let r = shape_extent(sh).intersect(&Px::new(sh.clip)).intersect(&area);
                             if !r.empty() {
                                 by_kind[(sh.kind as usize).min(15)] += r.area() / 1000.0;
                                 n += 1;
+                                if sh.kind == 3 && r.area() > 100_000.0 {
+                                    images += &format!(" img{}:{:.0}x{:.0}", image.0, r.x1 - r.x0, r.y1 - r.y0);
+                                }
                             }
                         }
                     }
@@ -3100,7 +3104,7 @@ impl Renderer {
                 }
                 let kinds: Vec<String> =
                     by_kind.iter().enumerate().filter(|(_, v)| **v > 0.5).map(|(k, v)| format!("k{k}:{v:.0}")).collect();
-                line += &format!(" | p{pi} n{n} {} glass{}:{gl:.0}", kinds.join(","), p.glass.len());
+                line += &format!(" | p{pi} n{n} {} glass{}:{gl:.0}{images}", kinds.join(","), p.glass.len());
             }
             eprintln!("{line}");
         }
@@ -3729,6 +3733,9 @@ impl Renderer {
             for item in &p.items {
                 match *item {
                     Item::Shapes { start, end, image } => {
+                        if exp_skip(pi, 1) {
+                            continue;
+                        }
                         if mode != 1 {
                             mode = 1;
                             rp.set_pipeline(shape_pipe);
@@ -3743,6 +3750,9 @@ impl Renderer {
                     Item::Glass(index) => {
                         let on_wall = p.glass.get(gk).is_some_and(|u| u.wall);
                         gk += 1;
+                        if exp_skip(pi, 2) {
+                            continue;
+                        }
                         let g = &data.glasses[index as usize];
                         let vis = Px::new(g.bounds).intersect(&Px::new(g.clip)).intersect(&area);
                         let Some(lv) = (if on_wall { wall } else { level }) else { continue };
@@ -3895,6 +3905,30 @@ impl Renderer {
 
 /// Where render pass `part` writes when it begins and ends, if the frame is
 /// timed and room is left.
+/// Measuring only: `RUST_GLASS_EXP=shapes0,glass1,...` leaves out the
+/// shapes or the glass of the named passes (`shapes*` every pass), to see on a
+/// phone what a pass's drawing costs. Wrong pictures; never set otherwise.
+fn exp_skip(pass: usize, what: u8) -> bool {
+    static SET: std::sync::OnceLock<Vec<(u8, Option<usize>)>> = std::sync::OnceLock::new();
+    let set = SET.get_or_init(|| {
+        std::env::var("RUST_GLASS_EXP")
+            .unwrap_or_default()
+            .split(',')
+            .filter_map(|w| {
+                let (k, rest) = if let Some(r) = w.strip_prefix("shapes") {
+                    (1, r)
+                } else if let Some(r) = w.strip_prefix("glass") {
+                    (2, r)
+                } else {
+                    return None;
+                };
+                Some((k, if rest == "*" { None } else { rest.parse().ok() }))
+            })
+            .collect()
+    });
+    set.iter().any(|&(k, p)| k == what && p.is_none_or(|p| p == pass))
+}
+
 fn stamp<'a>(tm: Option<&'a Timing>, parts: &mut Vec<u8>, part: GpuPart) -> Option<wgpu::RenderPassTimestampWrites<'a>> {
     stamp_level(tm, parts, part, 0)
 }
