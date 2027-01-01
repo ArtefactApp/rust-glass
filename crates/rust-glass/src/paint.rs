@@ -241,6 +241,10 @@ pub(crate) struct CacheGroup {
     /// The part of the layer shown, in pixels at rest; the rest is cut
     /// away. `None` shows it whole.
     pub crop: Option<[f32; 4]>,
+    /// `under` is drawn under the layer too, moved, cut and rounded with
+    /// it: the page's own ground, for a page that is seen away from the
+    /// window's background (`Context::cached_layer_framed_on`).
+    pub ground: bool,
 }
 
 #[derive(Default)]
@@ -327,6 +331,10 @@ impl Paint {
         // A page pouring into its thumbnail lies over everything else,
         // whatever is being uncovered beneath it.
         let mut pouring = Vec::new();
+        // So does a page growing out of a card or shrinking into it, with
+        // its ground: it lay under the page it left, and under the shade
+        // over that page.
+        let mut lifted: Vec<(ShapeInst, ImageId)> = Vec::new();
         // The window's wallpaper: the backgrounds drawn before anything else.
         let mut leading = true;
         self.data.background = 0;
@@ -374,13 +382,22 @@ impl Paint {
                             pouring.push((s, g));
                         } else {
                             let d = &mut self.data;
-                            let at = d.shapes.len() as u32;
-                            d.shapes.push(s);
-                            d.cmds.push(Cmd::Shapes {
-                                start: at,
-                                end: at + 1,
-                                image: ImageId(LAYER_IMAGE | g as u32),
-                            });
+                            // Its ground, the same part of it, moved, scaled
+                            // and rounded the same way.
+                            if let (true, Some((image, u))) = (c.ground, c.under) {
+                                lifted.push((ground_shape(o, &c, u), image));
+                            }
+                            if c.ground {
+                                lifted.push((s, ImageId(LAYER_IMAGE | g as u32)));
+                            } else {
+                                let at = d.shapes.len() as u32;
+                                d.shapes.push(s);
+                                d.cmds.push(Cmd::Shapes {
+                                    start: at,
+                                    end: at + 1,
+                                    image: ImageId(LAYER_IMAGE | g as u32),
+                                });
+                            }
                         }
                     }
                     flatten_layer(&mut groups[g].data, l, &gshapes, !self.groups[g].still);
@@ -430,6 +447,12 @@ impl Paint {
         }
         self.data.gshapes = gshapes;
         self.data.groups = groups;
+        for (s, image) in lifted {
+            let d = &mut self.data;
+            let at = d.shapes.len() as u32;
+            d.shapes.push(s);
+            d.cmds.push(Cmd::Shapes { start: at, end: at + 1, image });
+        }
         for (s, g) in pouring {
             let d = &mut self.data;
             let at = d.shapes.len() as u32;
@@ -437,6 +460,28 @@ impl Paint {
             d.cmds.push(Cmd::Shapes { start: at, end: at + 1, image: ImageId(LAYER_IMAGE | g as u32) });
         }
         self.wallpaper = wallpaper;
+    }
+}
+
+/// The ground of cached layer `c` (the picture `u`, in pixels at rest,
+/// that lies under it), moved by `o`, scaled, cut and rounded as the layer.
+fn ground_shape(o: [f32; 2], c: &CacheGroup, u: [f32; 4]) -> ShapeInst {
+    let k = if c.scale > 0.0 { c.scale } else { 1.0 };
+    let part = c.crop.unwrap_or(u);
+    let (uw, uh) = ((u[2] - u[0]).max(1.0), (u[3] - u[1]).max(1.0));
+    ShapeInst {
+        rect: [o[0] + part[0] * k, o[1] + part[1] * k, o[0] + part[2] * k, o[1] + part[3] * k],
+        uv: [(part[0] - u[0]) / uw, (part[1] - u[1]) / uh, (part[2] - u[0]) / uw, (part[3] - u[1]) / uh],
+        color: [1.0, 1.0, 1.0, c.opacity],
+        color2: [1.0, 1.0, 1.0, c.opacity],
+        radius: [c.radius; 2],
+        stroke: 0.0,
+        soft: 0.0,
+        clip: [-1e9, -1e9, 1e9, 1e9],
+        kind: IMAGE,
+        mask: 0,
+        power: 2.0,
+        pad: 0.0,
     }
 }
 

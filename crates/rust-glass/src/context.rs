@@ -1239,6 +1239,29 @@ impl Context {
         self.cached_layer_inner(id, offset, opacity, backdrop, (k, radius), false, Some(part), f)
     }
 
+    /// [`Self::cached_layer_framed`] with `backdrop` drawn under the page
+    /// too, moved, cut and rounded with it: for a page seen away from the
+    /// window's background while it grows out of a card or shrinks into it,
+    /// whose ground showed what was behind it instead.
+    #[allow(clippy::too_many_arguments)]
+    pub fn cached_layer_framed_on<R>(
+        &mut self,
+        id: impl Hash,
+        part: Rect,
+        to: Rect,
+        radius: f32,
+        opacity: f32,
+        backdrop: (ImageId, Rect),
+        f: impl FnOnce(&mut Context) -> R,
+    ) -> R {
+        let index = self.paint.groups.len();
+        let out = self.cached_layer_framed(id, part, to, radius, opacity, Some(backdrop), f);
+        if let Some(g) = self.paint.groups.get_mut(index) {
+            g.ground = true;
+        }
+        out
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn cached_layer_inner<R>(
         &mut self,
@@ -1265,6 +1288,7 @@ impl Context {
         self.paint.groups.push(crate::paint::CacheGroup {
             id: Id::new(("cached layer", Id::new(id).0)).0,
             still: self.still > 0,
+            ground: false,
             offset: [total.x * ppp, total.y * ppp],
             opacity: alpha,
             scale: scaled.0,
